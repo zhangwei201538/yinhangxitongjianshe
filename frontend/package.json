@@ -1,0 +1,33 @@
+{
+  "name": "aether-ops-frontend",
+  "version": "2.6.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "type-check": "vue-tsc --noEmit",
+    "build": "vue-tsc --noEmit && vite build",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
+    "echarts": "5.6.0",
+    "@lucide/vue": "1.87.0",
+    "pinia": "3.0.4",
+    "vue": "3.5.47",
+    "vue-router": "4.6.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.1",
+    "@vue/test-utils": "2.6.0",
+    "happy-dom": "21.0.4",
+    "autoprefixer": "10.4.21",
+    "postcss": "8.4.49",
+    "tailwindcss": "3.4.19",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "3.2.7",
+    "vue-tsc": "3.3.14"
+  }
+}

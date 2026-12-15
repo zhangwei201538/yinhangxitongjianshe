@@ -1,0 +1,15 @@
+.venv
+.tools
+data
+.env
+.env.*
+!/.env.example
+*.zip
+.pytest_cache
+__pycache__
+**/__pycache__
+*.pyc
+frontend/node_modules
+frontend/dist
+tests
+docs

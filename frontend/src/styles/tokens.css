@@ -1,0 +1,240 @@
+/* ============================================================================
+ * 银行研发运维一体化平台 · 统一金融级 Design Tokens (Bank Ledger Pro v3.0)
+ * 默认：清爽浅色金融专业版 (:root, [data-theme="light"])
+ * 可选：深色值班监控版 ([data-theme="dark"], html.dark:not([data-theme="light"]))
+ * 内网离线可用：零外部字体/CDN 依赖，全部使用本地系统及企业标准字体栈
+ * ============================================================================ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* 1. Typography & Scale */
+  --font-sans: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, 'Courier New', monospace;
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.8125rem;    /* 13px */
+  --text-base: 0.875rem;   /* 14px */
+  --text-md: 0.9375rem;    /* 15px */
+  --text-lg: 1.125rem;     /* 18px */
+  --text-xl: 1.375rem;     /* 22px */
+  --text-2xl: 1.5rem;      /* 24px */
+
+  /* 2. Spacing & Layout Geometry (4px Base Grid) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-page: 1.25rem;
+  --shell-header-height: 3.25rem;
+  --shell-sidebar-width: 15rem;
+  --shell-context-height: 2.75rem;
+
+  /* 3. Radii & Elevation */
+  --radius-xs: 4px;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-overlay: 12px;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-overlay: 0 10px 28px rgba(15, 23, 42, 0.12);
+  --focus-ring: 0 0 0 3px rgba(22, 82, 142, 0.22);
+
+  /* 4. Surfaces & Canvas (Bank Professional Light) */
+  --color-bg: #f3f5f8;
+  --color-bg-soft: #eaeff5;
+  --color-surface: #ffffff;
+  --color-surface-raised: #f8fafc;
+  --color-surface-hover: #eef2f7;
+  --color-surface-sunken: #e9eef5;
+  --color-header-bg: #ffffff;
+  --color-sidebar-bg: #f8fafc;
+  --color-input-bg: #ffffff;
+  --color-input-focus-bg: #ffffff;
+  --color-code-bg: #f1f5f9;
+  --color-code-text: #1e293b;
+  --color-canvas-gradient: linear-gradient(180deg, #f3f5f8 0%, #edf1f6 100%);
+  --color-grid-line: rgba(15, 23, 42, 0.032);
+  --color-scrollbar-track: #edf1f6;
+  --color-scrollbar-thumb: rgba(100, 116, 139, 0.42);
+  --color-scrollbar-thumb-hover: rgba(71, 85, 105, 0.62);
+
+  /* 5. Borders & Hairlines */
+  --color-border: #d8e0ea;
+  --color-border-subtle: rgba(15, 23, 42, 0.08);
+  --color-border-strong: #b8c4d4;
+  --color-header-border: #dde3ec;
+  --color-sidebar-border: #dde3ec;
+  --color-input-border: #cbd5e1;
+  --color-input-border-hover: #94a3b8;
+
+  /* 6. Ink & Contrast Hierarchy */
+  --color-text: #111827;
+  --color-text-strong: #0b1220;
+  --color-muted: #4b5565;
+  --color-subtle: #6b7280;
+  --color-placeholder: #94a3b8;
+
+  /* 7. Institutional Brand & Secondary Data Anchor */
+  --color-brand: #16528e;
+  --color-brand-strong: #0f3e6e;
+  --color-brand-soft: rgba(22, 82, 142, 0.08);
+  --color-brand-border: rgba(22, 82, 142, 0.28);
+  --color-brand-ink: #ffffff;
+  --color-brand-active-fg: #0f3e6e;
+  --color-accent: #9a6332;
+
+  /* 8. Semantic Status & Badges */
+  --color-success: #15803d;
+  --color-warning: #b45309;
+  --color-danger: #be123c;
+  --color-info: #1d63b8;
+
+  --color-badge-success-fg: #166534;
+  --color-badge-success-bg: rgba(21, 128, 61, 0.09);
+  --color-badge-success-border: rgba(21, 128, 61, 0.28);
+
+  --color-badge-warning-fg: #92400e;
+  --color-badge-warning-bg: rgba(180, 83, 9, 0.09);
+  --color-badge-warning-border: rgba(180, 83, 9, 0.28);
+
+  --color-badge-danger-fg: #9f1239;
+  --color-badge-danger-bg: rgba(190, 18, 60, 0.09);
+  --color-badge-danger-border: rgba(190, 18, 60, 0.28);
+
+  --color-badge-info-fg: #1e40af;
+  --color-badge-info-bg: rgba(29, 99, 184, 0.09);
+  --color-badge-info-border: rgba(29, 99, 184, 0.26);
+
+  --color-badge-neutral-fg: #334155;
+  --color-badge-neutral-bg: rgba(15, 23, 42, 0.05);
+  --color-badge-neutral-border: rgba(15, 23, 42, 0.14);
+
+  /* 9. Three-Tier Environment Isolation Tokens */
+  --color-env-dev-fg: #1e40af;
+  --color-env-dev-bg: #eff6ff;
+  --color-env-dev-border: #bfdbfe;
+  --color-env-preprod-fg: #92400e;
+  --color-env-preprod-bg: #fffbeb;
+  --color-env-preprod-border: #fde68a;
+  --color-env-prod-fg: #9f1239;
+  --color-env-prod-bg: #fff1f2;
+  --color-env-prod-border: #fecdd3;
+
+  /* 10. Button & Tab Surface Tokens */
+  --color-btn-secondary-bg: #ffffff;
+  --color-btn-secondary-hover-bg: #f1f5f9;
+  --color-btn-secondary-fg: #1e293b;
+  --color-btn-secondary-border: #cbd5e1;
+  --color-callout-bg: rgba(22, 82, 142, 0.05);
+  --color-callout-border: rgba(22, 82, 142, 0.22);
+  --color-callout-fg: #1e3a5f;
+
+  /* 11. Backward-Compatible Aliases (AETHER-OPS v2.6 views) */
+  --bg-deep: var(--color-bg);
+  --bg-panel: var(--color-surface);
+  --border-glow: var(--color-brand-border);
+  --cyan: var(--color-brand);
+  --indigo: var(--color-accent);
+  --emerald: var(--color-success);
+  --amber: var(--color-warning);
+  --crimson: var(--color-danger);
+}
+
+/* ============================================================================
+ * 可选：深色值班监控版 (On-Call Duty Dark Mode)
+ * 同时兼容历史 <html class="dark"> 页面（直至各页面迁移至显式 data-theme）
+ * ============================================================================ */
+[data-theme='dark'],
+html.dark:not([data-theme='light']) {
+  color-scheme: dark;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --focus-ring: 0 0 0 3px rgba(75, 137, 204, 0.3);
+
+  --color-bg: #0b0e12;
+  --color-bg-soft: #0f1319;
+  --color-surface: #12171f;
+  --color-surface-raised: #171e28;
+  --color-surface-hover: #1c2531;
+  --color-surface-sunken: #090c10;
+  --color-header-bg: #0d1117;
+  --color-sidebar-bg: #0a111e;
+  --color-input-bg: #0e141c;
+  --color-input-focus-bg: #111821;
+  --color-code-bg: #0b1016;
+  --color-code-text: #cbd5e1;
+  --color-canvas-gradient: linear-gradient(180deg, #0b0e12 0%, #0d1117 100%);
+  --color-grid-line: rgba(148, 163, 184, 0.045);
+  --color-scrollbar-track: rgba(7, 11, 20, 0.75);
+  --color-scrollbar-thumb: rgba(100, 116, 139, 0.55);
+  --color-scrollbar-thumb-hover: rgba(148, 163, 184, 0.72);
+
+  --color-border: #2a3441;
+  --color-border-subtle: rgba(148, 163, 184, 0.14);
+  --color-border-strong: #3d4b5c;
+  --color-header-border: #1e2c41;
+  --color-sidebar-border: #1e2c41;
+  --color-input-border: #2e3947;
+  --color-input-border-hover: #3d4b5c;
+
+  --color-text: #e6ebf1;
+  --color-text-strong: #f8fbff;
+  --color-muted: #9aa7b6;
+  --color-subtle: #738193;
+  --color-placeholder: #6f7d8e;
+
+  --color-brand: #4b89cc;
+  --color-brand-strong: #679fd9;
+  --color-brand-soft: rgba(75, 137, 204, 0.14);
+  --color-brand-border: rgba(75, 137, 204, 0.35);
+  --color-brand-ink: #061322;
+  --color-brand-active-fg: #f8fbff;
+  --color-accent: #d08a52;
+
+  --color-success: #5fbf8f;
+  --color-warning: #e2a03f;
+  --color-danger: #e06c75;
+  --color-info: #60a5fa;
+
+  --color-badge-success-fg: #8ed2b0;
+  --color-badge-success-bg: rgba(95, 191, 143, 0.1);
+  --color-badge-success-border: rgba(95, 191, 143, 0.3);
+
+  --color-badge-warning-fg: #e7b65d;
+  --color-badge-warning-bg: rgba(251, 191, 36, 0.1);
+  --color-badge-warning-border: rgba(251, 191, 36, 0.3);
+
+  --color-badge-danger-fg: #eda1a7;
+  --color-badge-danger-bg: rgba(251, 113, 133, 0.1);
+  --color-badge-danger-border: rgba(251, 113, 133, 0.32);
+
+  --color-badge-info-fg: #a1b9d8;
+  --color-badge-info-bg: rgba(96, 165, 250, 0.1);
+  --color-badge-info-border: rgba(96, 165, 250, 0.28);
+
+  --color-badge-neutral-fg: #cbd5e1;
+  --color-badge-neutral-bg: rgba(148, 163, 184, 0.08);
+  --color-badge-neutral-border: rgba(148, 163, 184, 0.22);
+
+  --color-env-dev-fg: #93c5fd;
+  --color-env-dev-bg: rgba(59, 130, 246, 0.14);
+  --color-env-dev-border: rgba(96, 165, 250, 0.32);
+  --color-env-preprod-fg: #fcd34d;
+  --color-env-preprod-bg: rgba(245, 158, 11, 0.14);
+  --color-env-preprod-border: rgba(251, 191, 36, 0.32);
+  --color-env-prod-fg: #fda4af;
+  --color-env-prod-bg: rgba(244, 63, 94, 0.14);
+  --color-env-prod-border: rgba(251, 113, 133, 0.35);
+
+  --color-btn-secondary-bg: #171e28;
+  --color-btn-secondary-hover-bg: #202a37;
+  --color-btn-secondary-fg: #dbe6f4;
+  --color-btn-secondary-border: #2e3947;
+  --color-callout-bg: rgba(75, 137, 204, 0.08);
+  --color-callout-border: rgba(75, 137, 204, 0.28);
+  --color-callout-fg: #c7d5e8;
+}

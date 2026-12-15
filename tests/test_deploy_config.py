@@ -1,0 +1,145 @@
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _compose():
+    return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+
+def test_compose_uses_postgres_and_shared_secrets():
+    compose = _compose()
+    services = compose["services"]
+    for name in ("db", "redis", "aether-api", "celery-worker", "scheduler", "prometheus"):
+        assert name in services
+
+    api_env = services["aether-api"]["environment"]
+    worker_env = services["celery-worker"]["environment"]
+    assert api_env["OPS_DATABASE_URL"].startswith("postgresql+psycopg://")
+    assert worker_env["OPS_DATABASE_URL"] == api_env["OPS_DATABASE_URL"]
+    assert worker_env["OPS_SECRET_KEY"] == api_env["OPS_SECRET_KEY"]
+    # The worker decrypts credentials before opening SSH sessions.
+    assert worker_env["OPS_DATA_KEY"] == api_env["OPS_DATA_KEY"]
+    assert services["scheduler"]["environment"]["OPS_RUN_COLLECTOR"] == "true"
+    assert api_env["OPS_RUN_COLLECTOR"] == "false"
+    assert api_env["OPS_REDIS_URL"].startswith("redis://")
+    assert api_env["OPS_METRICS_TOKEN"].startswith("${")
+
+    # Redis must not be published to the host.
+    assert "ports" not in services["redis"]
+    # No literal secrets in the compose file.
+    serialized = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "change-this-production-secret-key" not in serialized
+    assert "admin123" not in serialized
+
+
+def test_dockerfile_is_multistage_nonroot_and_healthy():
+    text = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    assert text.count("FROM ") >= 3
+    assert "AS frontend-build" in text
+    assert "COPY --from=frontend-build" in text
+    assert "USER aether" in text
+    assert "HEALTHCHECK" in text and "/health/ready" in text
+    assert "USER root" not in text
+
+
+def test_forwarded_headers_only_trust_configured_proxies():
+    dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    # The wildcard must be gone; the default must be loopback only.
+    assert '--forwarded-allow-ips "*"' not in dockerfile
+    assert '"--forwarded-allow-ips", "*"' not in dockerfile
+    assert "${OPS_FORWARDED_ALLOW_IPS:-127.0.0.1}" in dockerfile
+
+    compose = _compose()
+    api_env = compose["services"]["aether-api"]["environment"]
+    assert api_env["OPS_FORWARDED_ALLOW_IPS"] == "${OPS_FORWARDED_ALLOW_IPS:-127.0.0.1}"
+
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "OPS_FORWARDED_ALLOW_IPS=127.0.0.1" in env_example
+    assert "OPS_FORWARDED_ALLOW_IPS=*" not in env_example
+
+    operations = (ROOT / "docs" / "OPERATIONS.md").read_text(encoding="utf-8")
+    assert "OPS_FORWARDED_ALLOW_IPS" in operations
+    assert "不要改为 `*`" in operations
+
+
+def test_scheduler_receives_collector_and_retention_tuning():
+    env = _compose()["services"]["scheduler"]["environment"]
+    expected = {
+        "OPS_MAX_METRIC_POINTS": "300",
+        "OPS_MAX_LOG_ENTRIES": "2000",
+        "OPS_AUDIT_RETENTION_DAYS": "180",
+        "OPS_RETENTION_EVERY_TICKS": "60",
+        "OPS_DEMO_MODE": "false",
+    }
+    for key, default in expected.items():
+        assert env[key] == f"${{{key}:-{default}}}"
+
+
+def test_celery_worker_receives_demo_mode_like_api_and_scheduler():
+    services = _compose()["services"]
+    for name in ("aether-api", "celery-worker", "scheduler"):
+        assert services[name]["environment"]["OPS_DEMO_MODE"] == "${OPS_DEMO_MODE:-false}"
+
+
+def test_api_and_worker_share_ssh_host_key_policy():
+    services = _compose()["services"]
+    expected = "${OPS_SSH_HOST_KEY_POLICY:-tofu}"
+    assert services["aether-api"]["environment"]["OPS_SSH_HOST_KEY_POLICY"] == expected
+    assert services["celery-worker"]["environment"]["OPS_SSH_HOST_KEY_POLICY"] == expected
+
+
+def test_env_example_documents_retention_and_host_key_policy():
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "OPS_RETENTION_EVERY_TICKS=60" in text
+    assert "OPS_SSH_HOST_KEY_POLICY=tofu" in text
+    assert "tofu" in text and "strict" in text
+    # The collector tuning comment must reflect that compose forwards the values.
+    assert "docker-compose passes these to the scheduler service" in text
+
+
+def test_compose_documents_known_hosts_persistence():
+    text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "known_hosts" in text
+    # Persistence must be documented as an opt-in comment, not an enabled mount.
+    assert "Do not enable unless the host file exists" in text
+
+
+def test_dockerignore_excludes_secrets_and_build_inputs():
+    text = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    for entry in (".venv", "data", ".env", "frontend/node_modules", "frontend/dist"):
+        assert entry in text
+
+
+def test_prometheus_scrape_uses_bearer_token_file():
+    config = yaml.safe_load((ROOT / "deploy" / "prometheus.yml").read_text(encoding="utf-8"))
+    scrape = config["scrape_configs"][0]
+    assert scrape["authorization"]["type"] == "Bearer"
+    assert scrape["authorization"]["credentials_file"] == "/tmp/metrics_token"
+    assert "credentials" not in scrape["authorization"]
+
+    entrypoint = (ROOT / "deploy" / "prometheus-entrypoint.sh").read_text(encoding="utf-8")
+    assert "OPS_METRICS_TOKEN" in entrypoint
+    assert "/tmp/metrics_token" in entrypoint
+
+
+def test_start_script_documents_modes_without_preemptive_exit():
+    text = (ROOT / "start.sh").read_text(encoding="utf-8")
+    assert "OPS_ADMIN_PASS" in text
+    assert "OPS_DEMO_MODE" in text
+    # Account safety is enforced by the application with a clear Chinese error;
+    # the launcher must not preemptively exit when the existing admin is already secure.
+    assert "exit 1" not in text
+    assert "if [ -z \"${OPS_ADMIN_PASS" not in text
+    assert "admin123" not in text
+    assert "ops123456" not in text
+
+
+def test_env_example_has_no_real_secrets():
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for marker in ("admin123", "ops123456", "change-this-production-secret-key", "demo_token"):
+        assert marker not in text
+    for required in ("OPS_SECRET_KEY=", "OPS_DATA_KEY=", "POSTGRES_PASSWORD=", "REDIS_PASSWORD=", "OPS_METRICS_TOKEN="):
+        assert required in text

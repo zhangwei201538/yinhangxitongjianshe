@@ -1,0 +1,306 @@
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from backend.api.permissions import assert_app_role
+from backend.core.database import get_db
+from backend.core.security import get_current_user
+from backend.models.bank_platform import ImagePromotion, ImageRecord, ReleaseBundle
+from backend.models.models import User
+from backend.services.audit_service import record_audit
+from backend.services.registry_service import (
+    VALID_ENVS,
+    promote_image,
+    register_dev_image,
+    serialize_image_promotion,
+    serialize_image_record,
+)
+from backend.services.release_bundle_service import (
+    freeze_release_bundle,
+    run_qa_secondary_diff,
+    serialize_release_bundle,
+)
+
+router = APIRouter(prefix="/registries", tags=["三环境镜像仓库与冻结发布包 (Registries & Bundles)"])
+
+
+# ---- Schemas ---------------------------------------------------------------------------------
+
+class DevImageRegisterBody(BaseModel):
+    app_id: int
+    env: str = Field("dev", min_length=2, max_length=32)
+    image_name: str = Field(..., min_length=1, max_length=256)
+    image_tag: str = Field(..., min_length=1, max_length=128)
+    image_digest: str = Field(..., min_length=10, max_length=128)
+    git_commit: Optional[str] = Field("", max_length=64)
+
+
+class ImagePromoteBody(BaseModel):
+    app_id: int
+    source_image_id: int
+    target_env: str = Field(..., min_length=2, max_length=32)
+    bundle_id: Optional[int] = None
+    expected_digest: Optional[str] = Field(None, max_length=128)
+
+
+class QASecondaryDiffBody(BaseModel):
+    app_id: int
+    version_ref: str = Field(..., min_length=1, max_length=128)
+    change_doc: str = ""
+    target_env: str = Field("preprod", min_length=2, max_length=32)
+
+
+class BundleFreezeBody(BaseModel):
+    app_id: int
+    version_ref: str = Field(..., min_length=1, max_length=128)
+    image_record_id: int
+    change_summary: str = Field("", max_length=4000)
+    change_doc: str = ""
+    package_media: Optional[List[dict]] = None
+
+
+# ---- Image Registry Endpoints ----------------------------------------------------------------
+
+@router.get("/images")
+def list_registry_images(
+    app_id: int = Query(..., ge=1),
+    env: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    env_norm: Optional[str] = None
+    if env is not None and env.strip() != "":
+        env_norm = env.strip().lower()
+        if env_norm not in VALID_ENVS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"不支持的环境标识: {env}，允许值: dev, preprod, prod",
+            )
+
+    assert_app_role(
+        db,
+        current_user,
+        app_id,
+        allowed_roles={"dev", "qa", "ops", "viewer"},
+        env=env_norm,
+    )
+
+    q = db.query(ImageRecord).filter(ImageRecord.app_id == app_id)
+    if env_norm is not None:
+        q = q.filter(ImageRecord.env == env_norm)
+    rows = q.order_by(ImageRecord.created_at.desc(), ImageRecord.id.desc()).all()
+    return [serialize_image_record(r) for r in rows]
+
+
+@router.post("/images", status_code=status.HTTP_201_CREATED)
+def register_image_endpoint(
+    payload: DevImageRegisterBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    env_norm = (payload.env or "").strip().lower()
+    # Review Focus #3: Hard block manual registration/push to prod or preprod registries.
+    if env_norm != "dev":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"严禁手工向 {env_norm} 镜像仓库直接注册或推送镜像，"
+                "仅允许登记 dev 开发镜像并通过晋级流程流转"
+            ),
+        )
+
+    assert_app_role(db, current_user, payload.app_id, allowed_roles={"dev", "ops"}, env="dev")
+
+    record = register_dev_image(
+        db,
+        app_id=payload.app_id,
+        image_name=payload.image_name,
+        image_tag=payload.image_tag,
+        image_digest=payload.image_digest,
+        git_commit=payload.git_commit,
+        actor=current_user,
+    )
+
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db,
+        username=current_user.username,
+        module="REGISTRY",
+        action="register_dev_image",
+        target=f"app:{payload.app_id}/{record.image_name}:{record.image_tag}",
+        detail=f"env=dev, digest={record.image_digest}, git_commit={record.git_commit}",
+        client_ip=client_ip,
+    )
+    return serialize_image_record(record)
+
+
+@router.post("/promote", status_code=status.HTTP_201_CREATED)
+def promote_image_endpoint(
+    payload: ImagePromoteBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    target_norm = (payload.target_env or "").strip().lower()
+    if target_norm == "prod":
+        assert_app_role(db, current_user, payload.app_id, allowed_roles={"ops"}, env="prod")
+    elif target_norm == "preprod":
+        assert_app_role(
+            db,
+            current_user,
+            payload.app_id,
+            allowed_roles={"dev", "qa", "ops"},
+            env="preprod",
+        )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的晋级目标环境: {payload.target_env}，允许值: preprod, prod",
+        )
+
+    promotion = promote_image(
+        db,
+        app_id=payload.app_id,
+        source_image_id=payload.source_image_id,
+        target_env=target_norm,
+        actor=current_user,
+        bundle_id=payload.bundle_id,
+        expected_digest=payload.expected_digest,
+    )
+
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db,
+        username=current_user.username,
+        module="REGISTRY",
+        action="promote_image",
+        target=f"app:{payload.app_id}/image:{promotion.source_image_id}->{promotion.target_image_id}",
+        detail=(
+            f"{promotion.source_env}->{promotion.target_env}, "
+            f"digest={promotion.image_digest}, bundle_id={promotion.bundle_id}, mode={promotion.mode}"
+        ),
+        client_ip=client_ip,
+    )
+    return serialize_image_promotion(promotion)
+
+
+@router.get("/promotions")
+def list_image_promotions(
+    app_id: int = Query(..., ge=1),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    assert_app_role(db, current_user, app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+    rows = (
+        db.query(ImagePromotion)
+        .filter(ImagePromotion.app_id == app_id)
+        .order_by(ImagePromotion.created_at.desc(), ImagePromotion.id.desc())
+        .all()
+    )
+    return [serialize_image_promotion(r) for r in rows]
+
+
+# ---- QA Secondary Diff & Frozen Release Bundle Endpoints -------------------------------------
+
+@router.post("/qa/secondary-diff")
+def qa_secondary_diff_endpoint(
+    payload: QASecondaryDiffBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    env_norm = (payload.target_env or "preprod").strip().lower()
+    if env_norm not in VALID_ENVS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的目标环境: {payload.target_env}，允许值: dev, preprod, prod",
+        )
+    assert_app_role(db, current_user, payload.app_id, allowed_roles={"qa", "ops"}, env=env_norm)
+
+    report = run_qa_secondary_diff(
+        db,
+        app_id=payload.app_id,
+        change_doc=payload.change_doc,
+        version_ref=payload.version_ref,
+        target_env=env_norm,
+    )
+
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db,
+        username=current_user.username,
+        module="RELEASE_BUNDLE",
+        action="qa_secondary_diff",
+        target=f"app:{payload.app_id}/version:{payload.version_ref}",
+        detail=f"env={env_norm}, verdict={report['verdict']}",
+        client_ip=client_ip,
+    )
+    return report
+
+
+@router.post("/bundles/freeze", status_code=status.HTTP_201_CREATED)
+def freeze_bundle_endpoint(
+    payload: BundleFreezeBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # Only QA role (or global admin via assert_app_role) can sign off and freeze a release bundle
+    assert_app_role(db, current_user, payload.app_id, allowed_roles={"qa"}, env="preprod")
+
+    bundle = freeze_release_bundle(
+        db,
+        app_id=payload.app_id,
+        version_ref=payload.version_ref,
+        image_record_id=payload.image_record_id,
+        change_summary=payload.change_summary,
+        change_doc=payload.change_doc,
+        qa_user=current_user,
+        package_media=payload.package_media,
+    )
+
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    record_audit(
+        db,
+        username=current_user.username,
+        module="RELEASE_BUNDLE",
+        action="freeze_release_bundle",
+        target=f"app:{payload.app_id}/bundle:{bundle.id}",
+        detail=(
+            f"version={bundle.version_ref}, digest={bundle.image_digest}, "
+            f"bundle_sha256={bundle.bundle_sha256}"
+        ),
+        client_ip=client_ip,
+    )
+    return serialize_release_bundle(bundle)
+
+
+@router.get("/bundles")
+def list_release_bundles(
+    app_id: int = Query(..., ge=1),
+    version_ref: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    assert_app_role(db, current_user, app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+    q = db.query(ReleaseBundle).filter(ReleaseBundle.app_id == app_id)
+    if version_ref is not None and version_ref.strip() != "":
+        q = q.filter(ReleaseBundle.version_ref == version_ref.strip())
+    rows = q.order_by(ReleaseBundle.created_at.desc(), ReleaseBundle.id.desc()).all()
+    return [serialize_release_bundle(b) for b in rows]
+
+
+@router.get("/bundles/{bundle_id}")
+def get_release_bundle_detail(
+    bundle_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    bundle = db.query(ReleaseBundle).filter(ReleaseBundle.id == bundle_id).first()
+    if bundle is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="冻结发布包不存在")
+    assert_app_role(db, current_user, bundle.app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+    return serialize_release_bundle(bundle)

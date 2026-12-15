@@ -1,0 +1,156 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Radar } from '@lucide/vue'
+import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
+import { safeNextPath } from '@/utils/auth'
+
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+const ui = useUiStore()
+
+const form = reactive({ username: '', password: '' })
+const errors = reactive({ username: '', password: '' })
+const loginError = ref('')
+const loading = ref(false)
+
+function nextPath(): string {
+  return safeNextPath(route.query.next)
+}
+
+const aamLoginHref = computed(
+  () => `/api/v1/auth/aam/login?next=${encodeURIComponent(nextPath())}`,
+)
+
+const AAM_ERRORS: Record<string, string> = {
+  aam_state_invalid: 'AAM 登录状态已失效，请重新发起登录',
+  aam_denied: 'AAM 授权未完成，请重新登录',
+  aam_email_not_allowed: 'AAM 账号邮箱域不在允许范围内',
+  aam_user_disabled: '该 AAM 账号在本地已被禁用',
+  aam_user_not_provisioned: '该 AAM 账号尚未在本地开通',
+  aam_token_failed: 'AAM 授权码校验失败，请重试',
+  aam_userinfo_failed: 'AAM 用户信息校验失败，请重试',
+  aam_provider_unreachable: 'AAM 身份服务暂时不可用，请稍后重试',
+  aam_config_invalid: 'AAM 登录配置不完整，请联系管理员',
+  aam_internal_error: 'AAM 登录处理异常，请稍后重试',
+}
+
+const aamErrorCode = typeof route.query.aam_error === 'string' ? route.query.aam_error : ''
+if (aamErrorCode) loginError.value = AAM_ERRORS[aamErrorCode] || 'AAM 登录验证失败，请重新登录'
+
+function validate(): boolean {
+  errors.username = form.username.trim() ? '' : '请输入用户名'
+  errors.password = form.password ? '' : '请输入密码'
+  return !errors.username && !errors.password
+}
+
+async function submit(): Promise<void> {
+  loginError.value = ''
+  if (!validate() || loading.value) return
+  loading.value = true
+  try {
+    const user = await auth.login(form.username.trim(), form.password)
+    ui.notify(`欢迎回来，${user.full_name || user.username}`, 'success')
+    void router.replace(nextPath())
+  } catch (error) {
+    loginError.value = (error as Error).message || '登录失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+function fillDemoAccount(username: string, password: string): void {
+  form.username = username
+  form.password = password
+  loginError.value = ''
+}
+</script>
+
+<template>
+  <div class="auth-shell">
+    <div class="flex flex-col items-center gap-1.5">
+      <div class="brand-mark flex h-10 w-10 items-center justify-center rounded-lg">
+        <Radar class="h-5 w-5 text-brand-300" aria-hidden="true" />
+      </div>
+      <div class="text-lg font-bold tracking-wide text-slate-50">AETHER-OPS</div>
+      <div class="text-xs text-slate-500">可观测性 · 运维管控 · 发布审核</div>
+    </div>
+
+    <section class="auth-card" aria-label="登录">
+      <h1 class="text-xl font-semibold tracking-tight text-slate-50">登录控制台</h1>
+      <p class="mt-1 text-xs leading-5 text-slate-400">使用已授权账号访问 AETHER-OPS。</p>
+
+      <form v-if="auth.localLoginEnabled" class="mt-6 space-y-4" @submit.prevent="submit">
+        <label for="login-username" class="field-label">
+          登录账号
+          <input
+            id="login-username"
+            v-model.trim="form.username"
+            type="text"
+            required
+            autocomplete="username"
+            spellcheck="false"
+            class="field-input w-full px-3 py-2.5 text-sm"
+            placeholder="请输入用户名"
+            :aria-invalid="Boolean(errors.username)"
+            :aria-describedby="errors.username ? 'login-username-error' : undefined"
+          />
+        </label>
+        <p v-if="errors.username" id="login-username-error" class="-mt-2 text-xs text-rose-300" role="alert">{{ errors.username }}</p>
+        <label for="login-password" class="field-label">
+          安全密码
+          <input
+            id="login-password"
+            v-model="form.password"
+            type="password"
+            required
+            autocomplete="current-password"
+            class="field-input w-full px-3 py-2.5 text-sm"
+            placeholder="请输入密码"
+            :aria-invalid="Boolean(errors.password)"
+            :aria-describedby="errors.password ? 'login-password-error' : undefined"
+          />
+        </label>
+        <p v-if="errors.password" id="login-password-error" class="-mt-2 text-xs text-rose-300" role="alert">{{ errors.password }}</p>
+        <p v-if="loginError" id="login-form-error" role="alert" class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-5 text-rose-300">
+          {{ loginError }}
+        </p>
+        <button type="submit" :disabled="loading" class="btn btn-primary w-full py-2.5 text-sm">
+          {{ loading ? '正在登录...' : '登录' }}
+        </button>
+      </form>
+
+      <div v-else class="mt-5 space-y-3 rounded-lg border border-brand-500/25 bg-brand-500/5 p-4 text-xs text-slate-300">
+        <p class="font-medium text-brand-200">当前已启用 {{ auth.aamProviderName }} 强制登录</p>
+        <p class="leading-5 text-slate-400">本地口令登录已停用，请通过 AAM 统一身份验证进入系统。</p>
+        <p v-if="loginError" role="alert" class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 leading-5 text-rose-300">{{ loginError }}</p>
+      </div>
+
+      <div v-if="auth.aamEnabled" class="mt-6 space-y-3 border-t border-slate-800 pt-5">
+        <div class="flex items-center gap-3 text-xs text-slate-500">
+          <span class="h-px flex-1 bg-slate-800"></span>
+          统一身份验证
+          <span class="h-px flex-1 bg-slate-800"></span>
+        </div>
+        <a :href="aamLoginHref" class="btn btn-secondary w-full py-2.5 text-sm" data-testid="aam-login">
+          使用 {{ auth.aamProviderName }} 登录
+        </a>
+        <p class="text-center text-xs leading-5 text-slate-500">
+          登录将在 {{ auth.aamProviderName }} 完成授权，并在本系统创建受 RBAC 约束的本地会话。
+        </p>
+      </div>
+
+      <div v-if="auth.demoMode && auth.localLoginEnabled" class="mt-6 border-t border-slate-800 pt-4">
+        <div class="mb-2 text-xs text-slate-500">演示账号快速填充</div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn btn-ghost btn-sm" @click="fillDemoAccount('admin', 'admin123')">admin</button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="fillDemoAccount('sre_ops', 'ops123456')">sre_ops</button>
+        </div>
+      </div>
+    </section>
+
+    <p class="text-xs text-slate-600">登录与操作将写入统一安全审计</p>
+  </div>
+</template>

@@ -1,0 +1,392 @@
+"""Minimal versioned schema migrations (no external dependency).
+
+`Base.metadata.create_all` creates missing *tables* but never alters existing ones. Anything beyond
+that (new columns, indexes, data fixes) must be added here as an append-only, idempotent step.
+Applied versions are recorded in `schema_migrations`; each step runs in its own transaction.
+
+Rules for adding a migration:
+  * append to MIGRATIONS with the next integer version - never edit or reorder released steps;
+  * make it idempotent (IF NOT EXISTS / column_exists checks) and portable across SQLite/PostgreSQL;
+  * add a test in tests/test_migrations.py.
+"""
+import logging
+import threading
+from typing import Callable, List, Tuple
+
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Connection, Engine
+
+from backend.core.time_utils import utc_now
+
+logger = logging.getLogger("uvicorn.error")
+
+# Serialize migrations inside one process and across processes. PostgreSQL uses an
+# advisory lock; file-backed SQLite uses BEGIN IMMEDIATE (single-writer lock).
+_MIGRATION_THREAD_LOCK = threading.Lock()
+_MIGRATION_ADVISORY_KEY = 727401
+
+
+def _is_memory_sqlite(engine: Engine) -> bool:
+    if engine.dialect.name != "sqlite":
+        return False
+    database = engine.url.database
+    return database in (None, "", ":memory:") or "memory" in str(engine.url.query)
+
+
+def column_exists(conn: Connection, table: str, column: str) -> bool:
+    cols = {c["name"] for c in inspect(conn).get_columns(table)}
+    return column in cols
+
+
+def add_column_if_missing(conn: Connection, table: str, column: str, ddl_type: str) -> None:
+    if not column_exists(conn, table, column):
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"))
+
+
+# ---- migration steps -------------------------------------------------------------------------
+def _m001_baseline(conn: Connection) -> None:
+    """Baseline: schema as created by create_all at v2.4. Nothing to do."""
+
+
+def _m002_metric_retention_index(conn: Connection) -> None:
+    """Speeds up per-asset retention purge and history queries."""
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_metric_snapshots_asset_id_id ON metric_snapshots (asset_id, id)"))
+
+
+def _m003_audit_created_index(conn: Connection) -> None:
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_audit_logs_module_created ON audit_logs (module, created_at)"))
+
+
+def _m004_alert_rule_for_seconds(conn: Connection) -> None:
+    if inspect(conn).has_table("alert_rules"):
+        add_column_if_missing(conn, "alert_rules", "for_seconds", "INTEGER NOT NULL DEFAULT 0")
+
+
+def _m005_alert_rule_notify_on_resolve(conn: Connection) -> None:
+    """规则恢复通知开关：默认开启，历史规则自动获得恢复通知能力。"""
+    if inspect(conn).has_table("alert_rules"):
+        add_column_if_missing(conn, "alert_rules", "notify_on_resolve", "BOOLEAN NOT NULL DEFAULT TRUE")
+
+
+def _m006_batch_job_result_asset_index(conn: Connection) -> None:
+    """Batch results are queried/filtered by asset; add the missing FK index."""
+    if inspect(conn).has_table("batch_job_results"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_batch_job_results_asset_id "
+                "ON batch_job_results (asset_id)"
+            )
+        )
+
+
+def _m007_user_aam_subject(conn: Connection) -> None:
+    """Bind AAM/OIDC identities to users by immutable subject."""
+    if inspect(conn).has_table("users"):
+        add_column_if_missing(conn, "users", "aam_subject", "VARCHAR(255)")
+        conn.execute(
+            text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_aam_subject ON users (aam_subject)")
+        )
+
+
+def _m008_release_audit_scoped_assets(conn: Connection) -> None:
+    """Move release assets/history to release-date-aware tables (application + date + key)."""
+    inspector = inspect(conn)
+    if inspector.has_table("release_audit_env_assets") and inspector.has_table("release_audit_assets"):
+        old_cols = {c["name"] for c in inspector.get_columns("release_audit_assets")}
+        date_expr = "release_date" if "release_date" in old_cols else "''"
+        conn.execute(
+            text(
+                "INSERT INTO release_audit_env_assets"
+                "(id, category, service_name, release_date, item_key, item_value, status, updated_at) "
+                f"SELECT id, category, service_name, {date_expr}, item_key, item_value, status, updated_at "
+                "FROM release_audit_assets WHERE true ON CONFLICT DO NOTHING"
+            )
+        )
+    inspector = inspect(conn)
+    if inspector.has_table("release_audit_env_history") and inspector.has_table("release_audit_asset_history"):
+        old_cols = {c["name"] for c in inspector.get_columns("release_audit_asset_history")}
+        old_date_expr = "old_release_date" if "old_release_date" in old_cols else "''"
+        new_date_expr = "new_release_date" if "new_release_date" in old_cols else "''"
+        conn.execute(
+            text(
+                "INSERT INTO release_audit_env_history"
+                "(id, asset_id, old_category, old_service_name, old_release_date, old_item_key, "
+                "old_item_value, old_status, new_category, new_service_name, new_release_date, "
+                "new_item_key, new_item_value, new_status, changed_at) "
+                "SELECT id, asset_id, old_category, old_service_name, "
+                f"{old_date_expr}, old_item_key, old_item_value, old_status, new_category, "
+                f"new_service_name, {new_date_expr}, new_item_key, new_item_value, new_status, changed_at "
+                "FROM release_audit_asset_history WHERE true ON CONFLICT DO NOTHING"
+            )
+        )
+
+
+def _m009_release_date_columns(conn: Connection) -> None:
+    """Add release date to existing pipelines and audit runs."""
+    inspector = inspect(conn)
+    if inspector.has_table("release_audit_pipelines"):
+        add_column_if_missing(conn, "release_audit_pipelines", "release_date", "VARCHAR(10) NOT NULL DEFAULT ''")
+    if inspector.has_table("release_audit_runs"):
+        add_column_if_missing(conn, "release_audit_runs", "release_date", "VARCHAR(10) NOT NULL DEFAULT ''")
+
+
+def _m010_bank_platform_app_rbac_indexes(conn: Connection) -> None:
+    """Composite indexes for app-scoped RBAC lookups, permission approvals, and announcements."""
+    inspector = inspect(conn)
+    if inspector.has_table("app_permissions"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_app_permissions_user_app "
+                "ON app_permissions (user_id, app_id)"
+            )
+        )
+    if inspector.has_table("permission_requests"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_permission_requests_status_app "
+                "ON permission_requests (status, app_id)"
+            )
+        )
+    if inspector.has_table("app_announcements"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_app_announcements_app_created "
+                "ON app_announcements (app_id, created_at)"
+            )
+        )
+
+
+def _m011_bank_platform_variable_indexes(conn: Connection) -> None:
+    """Composite indexes for hierarchical variable lookups and Excel import logs."""
+    inspector = inspect(conn)
+    if inspector.has_table("app_variables"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_app_variables_app_scope_key "
+                "ON app_variables (app_id, scope_type, scope_ref, key)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_app_variables_app_type_level "
+                "ON app_variables (app_id, var_type, level, target_node_id)"
+            )
+        )
+    if inspector.has_table("variable_import_logs"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_variable_import_logs_app_created "
+                "ON variable_import_logs (app_id, created_at)"
+            )
+        )
+
+
+def _m012_bank_platform_registry_bundle_indexes(conn: Connection) -> None:
+    """Composite indexes for 3-tier image registry, promotions, and frozen release bundles."""
+    inspector = inspect(conn)
+    if inspector.has_table("image_records"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_image_records_app_env_created "
+                "ON image_records (app_id, env, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_image_records_app_digest "
+                "ON image_records (app_id, image_digest)"
+            )
+        )
+    if inspector.has_table("image_promotions"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_image_promotions_app_created "
+                "ON image_promotions (app_id, created_at)"
+            )
+        )
+    if inspector.has_table("release_bundles"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_release_bundles_app_version "
+                "ON release_bundles (app_id, version_ref)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_release_bundles_app_frozen "
+                "ON release_bundles (app_id, is_frozen, created_at)"
+            )
+        )
+
+
+def _m013_bank_platform_visual_pipeline_indexes(conn: Connection) -> None:
+    """Composite indexes for visual pipelines, runs, and step execution ordering."""
+    inspector = inspect(conn)
+    if inspector.has_table("visual_pipelines"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_visual_pipelines_app_created "
+                "ON visual_pipelines (app_id, created_at)"
+            )
+        )
+    if inspector.has_table("pipeline_runs"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_pipeline_runs_app_status_started "
+                "ON pipeline_runs (app_id, status, started_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_pipeline_runs_pipeline_started "
+                "ON pipeline_runs (pipeline_id, started_at)"
+            )
+        )
+    if inspector.has_table("pipeline_step_runs"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_pipeline_step_runs_run_order "
+                "ON pipeline_step_runs (run_id, stage_index, step_index)"
+            )
+        )
+
+
+def _m014_bank_platform_collab_wiki_packages_indexes(conn: Connection) -> None:
+    """Composite indexes for alert collaborations, notifications, app wiki, and software packages."""
+    inspector = inspect(conn)
+    if inspector.has_table("alert_collaborations"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_alert_collaborations_app_status_created "
+                "ON alert_collaborations (app_id, status, created_at)"
+            )
+        )
+    if inspector.has_table("collaboration_comments"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_collaboration_comments_collab_created "
+                "ON collaboration_comments (collaboration_id, created_at)"
+            )
+        )
+    if inspector.has_table("notifications"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_notifications_user_read_created "
+                "ON notifications (user_id, is_read, created_at)"
+            )
+        )
+    if inspector.has_table("wiki_pages"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_wiki_pages_app_cat_updated "
+                "ON wiki_pages (app_id, category, updated_at)"
+            )
+        )
+    if inspector.has_table("software_packages"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_software_packages_cat_status_baseline "
+                "ON software_packages (category, status, is_baseline)"
+            )
+        )
+    if inspector.has_table("software_downloads"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_software_downloads_pkg_downloaded "
+                "ON software_downloads (package_id, downloaded_at)"
+            )
+        )
+
+
+MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
+    (1, "baseline", _m001_baseline),
+    (2, "metric_retention_index", _m002_metric_retention_index),
+    (3, "audit_module_created_index", _m003_audit_created_index),
+    (4, "alert_rule_for_seconds", _m004_alert_rule_for_seconds),
+    (5, "alert_rule_notify_on_resolve", _m005_alert_rule_notify_on_resolve),
+    (6, "batch_job_result_asset_index", _m006_batch_job_result_asset_index),
+    (7, "user_aam_subject", _m007_user_aam_subject),
+    (8, "release_audit_scoped_assets", _m008_release_audit_scoped_assets),
+    (9, "release_date_columns", _m009_release_date_columns),
+    (10, "bank_platform_app_rbac_indexes", _m010_bank_platform_app_rbac_indexes),
+    (11, "bank_platform_variable_indexes", _m011_bank_platform_variable_indexes),
+    (12, "bank_platform_registry_bundle_indexes", _m012_bank_platform_registry_bundle_indexes),
+    (13, "bank_platform_visual_pipeline_indexes", _m013_bank_platform_visual_pipeline_indexes),
+    (14, "bank_platform_collab_wiki_packages_indexes", _m014_bank_platform_collab_wiki_packages_indexes),
+]
+
+
+def _apply_pending(conn: Connection) -> List[int]:
+    """Create the version table and apply pending steps on an open transaction."""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, name VARCHAR(128) NOT NULL, applied_at VARCHAR(40) NOT NULL)"
+        )
+    )
+    done = {row[0] for row in conn.execute(text("SELECT version FROM schema_migrations"))}
+
+    applied: List[int] = []
+    for version, name, fn in sorted(MIGRATIONS, key=lambda m: m[0]):
+        if version in done:
+            continue
+        # Savepoint per step: a bad step only rolls itself back (the caller still
+        # rolls back the outer transaction, so failed runs are retried next start).
+        savepoint = conn.begin_nested()
+        try:
+            fn(conn)
+            # Idempotent version insert: safe even if another process inserted it
+            # before this transaction acquired its lock.
+            conn.execute(
+                text(
+                    "INSERT INTO schema_migrations (version, name, applied_at) "
+                    "VALUES (:v, :n, :t) ON CONFLICT (version) DO NOTHING"
+                ),
+                {"v": version, "n": name, "t": utc_now().isoformat()},
+            )
+        except Exception:
+            savepoint.rollback()
+            raise
+        savepoint.commit()
+        applied.append(version)
+        logger.info("[MIGRATION] applied v%s %s", version, name)
+    return applied
+
+
+def run_migrations(engine: Engine) -> List[int]:
+    """Apply pending migrations in order. Returns the list of versions applied now.
+
+    Concurrent startup is serialized: PostgreSQL uses `pg_advisory_lock`, file-backed
+    SQLite uses `BEGIN IMMEDIATE`; in-memory SQLite is per-test and needs no DB lock.
+    """
+    with _MIGRATION_THREAD_LOCK:
+        if engine.dialect.name == "postgresql":
+            with engine.connect() as conn:
+                conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_ADVISORY_KEY})
+                conn.commit()
+                try:
+                    with conn.begin():
+                        applied = _apply_pending(conn)
+                finally:
+                    conn.execute(
+                        text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_ADVISORY_KEY}
+                    )
+                    conn.commit()
+            return applied
+
+        if engine.dialect.name == "sqlite" and not _is_memory_sqlite(engine):
+            with engine.connect() as conn:
+                # Acquire the database write lock before reading the version table so
+                # two containers cannot apply the same migration concurrently.
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                try:
+                    applied = _apply_pending(conn)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            return applied
+
+        with engine.begin() as conn:
+            applied = _apply_pending(conn)
+        return applied
