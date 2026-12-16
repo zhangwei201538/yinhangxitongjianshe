@@ -536,6 +536,52 @@ class WikiPage(Base):
     application = relationship("Application", back_populates="wiki_pages")
 
 
+class WikiPageVersion(Base):
+    """每次内容变更留下的不可变快照：支持查看历史与按版本恢复。"""
+
+    __tablename__ = "wiki_page_versions"
+    __table_args__ = (
+        UniqueConstraint("page_id", "version", name="uq_wiki_page_versions_page_version"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    page_id = Column(
+        Integer, ForeignKey("wiki_pages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    app_id = Column(
+        Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version = Column(Integer, nullable=False)
+    title = Column(String(200), nullable=False, default="")
+    content_md = Column(Text, default="")
+    content_size = Column(Integer, nullable=False, default=0)
+    updated_by = Column(String(64), default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+
+class WikiImage(Base):
+    """Wiki 页面内上传的图片元数据；文件本身存放在 UPLOAD_DIR/wiki/<app_id>/<page_id>/ 下。"""
+
+    __tablename__ = "wiki_images"
+    __table_args__ = (
+        UniqueConstraint("page_id", "name", name="uq_wiki_images_page_name"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    app_id = Column(
+        Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    page_id = Column(
+        Integer, ForeignKey("wiki_pages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(80), nullable=False)
+    original_name = Column(String(255), default="")
+    content_type = Column(String(64), nullable=False, default="")
+    size = Column(Integer, nullable=False, default=0)
+    uploaded_by = Column(String(64), default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+
 class SoftwarePackage(Base):
     """行内软件与升级包制品库：支持 ≤500MB 流式上传与多 GB NAS/内网 URL 登记双模式。"""
 
