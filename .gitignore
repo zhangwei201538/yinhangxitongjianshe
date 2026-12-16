@@ -28,3 +28,6 @@ frontend/dist/
 .tools/
 
 .superpowers/
+
+# 代理本地计划缓存（zcode）
+.zcode/
