@@ -188,4 +188,6 @@ class AuditLog(Base):
     detail = Column(Text, default="")
     client_ip = Column(String(64), default="127.0.0.1")
     status = Column(String(16), default="success")  # success / failed
+    # The application an entry concerns, when there is one; lets audit logs be filtered per app.
+    app_id = Column(Integer, ForeignKey("applications.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=utc_now, index=True)

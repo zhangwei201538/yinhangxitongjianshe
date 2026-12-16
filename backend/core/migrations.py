@@ -318,6 +318,14 @@ def _m015_bank_platform_role_owners(conn: Connection) -> None:
     )
 
 
+def _m016_audit_logs_app_id(conn: Connection) -> None:
+    """Audit rows may name the application they concern so logs can be filtered per app."""
+    if not inspect(conn).has_table("audit_logs"):
+        return
+    add_column_if_missing(conn, "audit_logs", "app_id", "INTEGER")
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_audit_logs_app_id ON audit_logs (app_id)"))
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -334,6 +342,7 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (13, "bank_platform_visual_pipeline_indexes", _m013_bank_platform_visual_pipeline_indexes),
     (14, "bank_platform_collab_wiki_packages_indexes", _m014_bank_platform_collab_wiki_packages_indexes),
     (15, "bank_platform_role_owners", _m015_bank_platform_role_owners),
+    (16, "audit_logs_app_id", _m016_audit_logs_app_id),
 ]
 
 

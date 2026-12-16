@@ -14,7 +14,6 @@ from backend.api.permissions import (
     APP_ENVS,
     _perm_env_set,
     assert_app_role,
-    get_app_owner_ids,
     get_app_owner_roles,
     get_user_active_permissions,
     get_user_authorized_app_ids,
@@ -613,6 +612,7 @@ def create_application(
         target=f"app:{app_obj.code}",
         detail=f"name={app_obj.name}, servers={len(server_items)}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return _serialize_app_detail(app_obj, servers=_list_bound_servers(db, app_obj.id))
 
@@ -666,6 +666,7 @@ def update_application(
             detail=f"fields={sorted(f for f in data if f in ADMIN_ONLY_APP_FIELDS)}",
             client_ip=_client_ip(request),
             status="failed",
+            app_id=app_obj.id,
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -702,6 +703,7 @@ def update_application(
         target=f"app:{app_obj.code}",
         detail=f"updated_fields={updated_fields}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return _serialize_app_detail(app_obj, servers=_list_bound_servers(db, app_id))
 
@@ -817,6 +819,7 @@ def bind_application_servers(
         target=f"app:{app_obj.code}",
         detail=f"count={len(items)}, replace={payload.replace}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return _list_bound_servers(db, app_id)
 
@@ -859,6 +862,7 @@ def update_application_architecture(
         target=f"app:{app_obj.code}",
         detail=f"type={arch_type}, length={len(app_obj.architecture_mermaid or '')}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return {
         "app_id": app_obj.id,
@@ -920,6 +924,7 @@ async def upload_application_architecture_image(
         target=f"app:{app_obj.code}",
         detail=f"filename={stored_name}, size={len(content)}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return {
         "app_id": app_obj.id,
@@ -1012,6 +1017,7 @@ def create_application_announcement(
         target=f"app:{app_obj.code}",
         detail=f"title={item.title}, planned_update_time={utc_iso_z(item.planned_update_time)}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return _serialize_announcement(item)
 
@@ -1086,6 +1092,7 @@ def update_application_announcement(
         target=f"app:{app_obj.code}/announcement:{item.id}",
         detail=f"title={item.title}, env={item.env}",
         client_ip=_client_ip(request),
+        app_id=app_obj.id,
     )
     return _serialize_announcement(item)
 
@@ -1114,5 +1121,6 @@ def delete_application_announcement(
         target=f"app:{app_obj.code}/announcement:{ann_id}",
         detail=f"title={title}",
         client_ip=_client_ip(request),
+        app_id=app_obj.id,
     )
     return {"deleted": True, "id": ann_id}

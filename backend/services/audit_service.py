@@ -15,6 +15,7 @@ def record_audit(
     detail: str = "",
     client_ip: str = "127.0.0.1",
     status: str = "success",
+    app_id: Optional[int] = None,
 ) -> AuditLog:
     entry = AuditLog(
         # PostgreSQL enforces VARCHAR(64); unauthenticated login attempts can
@@ -26,6 +27,7 @@ def record_audit(
         detail=str(detail)[:4000],
         client_ip=client_ip or "127.0.0.1",
         status=status,
+        app_id=app_id,
         created_at=utc_now(),
     )
     db.add(entry)

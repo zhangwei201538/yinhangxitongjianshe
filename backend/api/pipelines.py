@@ -148,6 +148,7 @@ def _record_denial(
     action: str,
     target: str,
     reason: str,
+    app_id: Optional[int] = None,
 ) -> None:
     """Leave a trace when a release control refuses an action (SoD conflict, wrong state...)."""
     record_audit(
@@ -159,6 +160,7 @@ def _record_denial(
         detail=reason,
         client_ip=_client_ip(request),
         status="failed",
+        app_id=app_id,
     )
 
 
@@ -171,7 +173,15 @@ def _record_gate_denial(
     run: PipelineRun,
     reason: str,
 ) -> None:
-    _record_denial(db, request, actor=actor, action=action, target=f"app:{run.app_id}/run:{run.id}", reason=reason)
+    _record_denial(
+        db,
+        request,
+        actor=actor,
+        action=action,
+        target=f"app:{run.app_id}/run:{run.id}",
+        reason=reason,
+        app_id=run.app_id,
+    )
 
 
 def _deploy_commands(stages: Optional[List[dict]]) -> List[str]:
@@ -212,16 +222,21 @@ def _guard_deploy_commands(
         action="deploy_command_denied",
         target=f"app:{app_id}",
         reason=reason,
+        app_id=app_id,
     )
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
 
 
-def _resolve_execution_mode(mode: str, actor: User, *, db: Session, request: Request, target: str) -> str:
+def _resolve_execution_mode(
+    mode: str, actor: User, *, db: Session, request: Request, target: str, app_id: Optional[int] = None
+) -> str:
     try:
         return _validate_execution_mode(mode, actor)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_403_FORBIDDEN:
-            _record_denial(db, request, actor=actor, action="live_mode_denied", target=target, reason=str(exc.detail))
+            _record_denial(
+                db, request, actor=actor, action="live_mode_denied", target=target, reason=str(exc.detail), app_id=app_id
+            )
         raise
 
 
@@ -410,6 +425,7 @@ def cancel_run_endpoint(
         target=f"app:{updated.app_id}/run:{updated.id}",
         detail=f"version={updated.version_ref}, reason={(payload.reason or '').strip()}",
         client_ip=_client_ip(request),
+        app_id=updated.app_id,
     )
     return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
 
@@ -458,6 +474,7 @@ def qa_signoff_endpoint(
         target=f"app:{updated.app_id}/run:{updated.id}",
         detail=f"version={updated.version_ref}, bundle_id={updated.bundle_id}, status={updated.status}",
         client_ip=_client_ip(request),
+        app_id=updated.app_id,
     )
     return _dispatch_run(db, updated, current_user, ctx, slot_reserved=False)
 
@@ -500,6 +517,7 @@ def ops_approve_endpoint(
             f"status={updated.status}（生产晋级与部署转入后台执行）"
         ),
         client_ip=_client_ip(request),
+        app_id=updated.app_id,
     )
     return _dispatch_run(db, updated, current_user, ctx, slot_reserved=False)
 
@@ -551,6 +569,7 @@ def rollback_run_endpoint(
         target=f"app:{updated.app_id}/run:{updated.id}",
         detail=f"version={updated.version_ref}, reason={reason}",
         client_ip=_client_ip(request),
+        app_id=updated.app_id,
     )
     return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
 
@@ -600,6 +619,7 @@ def create_pipeline(
         db=db,
         request=request,
         target=f"app:{payload.app_id}/pipeline:{payload.name.strip()}",
+        app_id=payload.app_id,
     )
     _guard_deploy_commands(
         db,
@@ -638,6 +658,7 @@ def create_pipeline(
         target=f"app:{app_obj.code}/pipeline:{pipeline.id}",
         detail=f"name={pipeline.name}, template={tpl_key}, mode={mode}",
         client_ip=_client_ip(request),
+        app_id=payload.app_id,
     )
     return serialize_pipeline(pipeline, app_obj)
 
@@ -680,6 +701,7 @@ def update_pipeline(
             db=db,
             request=request,
             target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
+            app_id=pipeline.app_id,
         )
     if payload.stages is not None:
         _guard_deploy_commands(
@@ -712,6 +734,7 @@ def update_pipeline(
         target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
         detail=f"name={pipeline.name}, mode={pipeline.execution_mode}",
         client_ip=_client_ip(request),
+        app_id=pipeline.app_id,
     )
     return serialize_pipeline(pipeline, app_obj)
 
@@ -748,6 +771,7 @@ def delete_pipeline(
         target=f"app:{app_id}/pipeline:{pipeline_id}",
         detail=f"name={name}",
         client_ip=_client_ip(request),
+        app_id=app_id,
     )
     return {"deleted": True, "id": pipeline_id}
 
@@ -775,7 +799,15 @@ def trigger_pipeline_run_endpoint(
     # Queue bound: refuse before creating anything that would wait.
     if not reserve_run_slot():
         reason = f"流水线执行队列已满（上限 {run_queue_limit()} 个排队/执行中的运行）"
-        _record_denial(db, request, actor=current_user, action="trigger_denied", target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}", reason=reason)
+        _record_denial(
+            db,
+            request,
+            actor=current_user,
+            action="trigger_denied",
+            target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
+            reason=reason,
+            app_id=pipeline.app_id,
+        )
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"{reason}，请稍后重试")
     try:
         run, ctx = create_pipeline_run(
@@ -808,5 +840,6 @@ def trigger_pipeline_run_endpoint(
             + (f", preprod_image_id={payload.preprod_image_id}" if payload.preprod_image_id else "")
         ),
         client_ip=_client_ip(request),
+        app_id=result["app_id"],
     )
     return result

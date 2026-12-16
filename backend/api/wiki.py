@@ -283,6 +283,7 @@ def create_wiki_page(
         target=f"app:{app_obj.code}/wiki:{page.slug}",
         detail=f"page_id={page.id}, category={page.category}, title={page.title}",
         client_ip=client_ip,
+        app_id=page.app_id,
     )
     return serialize_wiki_page(page)
 
@@ -368,6 +369,7 @@ def update_wiki_page(
         target=f"app_id:{page.app_id}/wiki:{page.slug}",
         detail=f"page_id={page.id}, version={page.version}",
         client_ip=client_ip,
+        app_id=page.app_id,
     )
     return serialize_wiki_page(page)
 
@@ -398,6 +400,7 @@ def delete_wiki_page(
         target=f"app_id:{app_id}/wiki:{slug}",
         detail=f"deleted page_id={page_id}",
         client_ip=client_ip,
+        app_id=app_id,
     )
     return {"deleted": True, "id": page_id}
 
@@ -494,6 +497,7 @@ def restore_wiki_page_version(
         target=f"app:{page.app_id}/wiki:{page.slug}",
         detail=f"page_id={page.id}, restored_from={version}, version={page.version}",
         client_ip=request.client.host if request.client else "127.0.0.1",
+        app_id=page.app_id,
     )
     return serialize_wiki_page(page)
 
@@ -557,6 +561,7 @@ def upload_wiki_image(
         target=f"app:{page.app_id}/wiki:{page.slug}",
         detail=f"page_id={page.id}, name={name}, content_type={content_type}, size={len(raw)}",
         client_ip=request.client.host if request.client else "127.0.0.1",
+        app_id=page.app_id,
     )
     url = f"{settings.API_PREFIX}/wiki/{page.id}/images/{name}"
     return {

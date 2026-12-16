@@ -152,6 +152,7 @@ def register_image_endpoint(
         target=f"app:{payload.app_id}/{record.image_name}:{record.image_tag}",
         detail=f"env=dev, digest={record.image_digest}, git_commit={record.git_commit}",
         client_ip=client_ip,
+        app_id=payload.app_id,
     )
     return serialize_image_record(record)
 
@@ -176,6 +177,7 @@ def promote_image_endpoint(
             detail="独立晋级接口不允许目标环境为 prod，生产晋级必须通过已审批的流水线运行",
             client_ip=request.client.host if request.client else "127.0.0.1",
             status="failed",
+            app_id=payload.app_id,
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -217,6 +219,7 @@ def promote_image_endpoint(
             f"digest={promotion.image_digest}, bundle_id={promotion.bundle_id}, mode={promotion.mode}"
         ),
         client_ip=client_ip,
+        app_id=payload.app_id,
     )
     return serialize_image_promotion(promotion)
 
@@ -271,6 +274,7 @@ def qa_secondary_diff_endpoint(
         target=f"app:{payload.app_id}/version:{payload.version_ref}",
         detail=f"env={env_norm}, verdict={report['verdict']}",
         client_ip=client_ip,
+        app_id=payload.app_id,
     )
     return report
 
@@ -328,6 +332,7 @@ def freeze_bundle_endpoint(
             f"bundle_sha256={bundle.bundle_sha256}"
         ),
         client_ip=client_ip,
+        app_id=payload.app_id,
     )
     return serialize_release_bundle(bundle)
 
@@ -399,6 +404,7 @@ def export_release_bundle(
         target=f"app:{bundle.app_id}/bundle:{bundle.id}",
         detail=f"version={bundle.version_ref}, sha256={(bundle.bundle_sha256 or '')[:12]}",
         client_ip=request.client.host if request.client else "127.0.0.1",
+        app_id=bundle.app_id,
     )
     return JSONResponse(
         content=jsonable_encoder(payload),

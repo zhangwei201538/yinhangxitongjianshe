@@ -145,3 +145,16 @@ def test_schema_and_migrations_compile_for_postgresql():
         source = inspect.getsource(fn).upper()
         assert "PRAGMA" not in source
         assert "AUTOINCREMENT" not in source
+
+
+def test_audit_logs_app_id_migration_is_idempotent():
+    eng = _engine()
+    _prepare(eng)
+    run_migrations(eng)
+    with eng.connect() as c:
+        assert column_exists(c, "audit_logs", "app_id")
+        idx = {r[0] for r in c.execute(text("SELECT name FROM sqlite_master WHERE type='index'"))}
+        assert "ix_audit_logs_app_id" in idx
+    # Running the step again on an already-migrated table is a no-op, not an error.
+    with eng.begin() as c:
+        migrations._m016_audit_logs_app_id(c)

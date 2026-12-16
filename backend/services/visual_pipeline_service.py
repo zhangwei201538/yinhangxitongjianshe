@@ -12,14 +12,17 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.database import SessionLocal
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
+    AppPermission,
     Application,
     ImageRecord,
+    Notification,
     PipelineRun,
     PipelineStepRun,
     ReleaseBundle,
@@ -61,6 +64,52 @@ IMAGE_PRODUCING_STEP_TYPES = {"push_dev_image", "promote_image"}
 def pipeline_live_enabled() -> bool:
     """Platform switch for real execution. Off by default: a pipeline can only run as a drill."""
     return bool(getattr(settings, "PIPELINE_LIVE_ENABLED", False))
+
+
+def run_link_path(run_id: int) -> str:
+    return f"/dev-release?tab=pipeline&run={run_id}"
+
+
+def notify_users(
+    db: Session, *, user_ids, title: str, content: str = "", link_path: str, category: str = "pipeline"
+) -> None:
+    """Queue in-app notifications; they are persisted by the caller's next commit."""
+    now = utc_now()
+    for user_id in sorted({uid for uid in user_ids if uid}):
+        db.add(
+            Notification(
+                user_id=user_id,
+                category=category,
+                title=title[:200],
+                content=(content or "")[:1000],
+                link_path=link_path,
+                is_read=False,
+                created_at=now,
+            )
+        )
+
+
+def app_role_member_ids(db: Session, app_id: int, role: str, *, exclude=()) -> List[int]:
+    """Active holders of a role on the application, minus the users in ``exclude``."""
+    now = utc_now()
+    excluded = set(exclude)
+    rows = (
+        db.query(AppPermission.user_id)
+        .filter(
+            AppPermission.app_id == app_id,
+            AppPermission.role == role,
+            AppPermission.is_active == True,  # noqa: E712
+            or_(AppPermission.expires_at.is_(None), AppPermission.expires_at > now),
+        )
+        .distinct()
+        .all()
+    )
+    return [row[0] for row in rows if row[0] is not None and row[0] not in excluded]
+
+
+def _app_code(db: Session, app_id: int) -> str:
+    app_obj = db.query(Application).filter(Application.id == app_id).first()
+    return app_obj.code if app_obj else str(app_id)
 
 
 # ---- 后台执行池 ---------------------------------------------------------------------------------
@@ -213,7 +262,17 @@ def mark_interrupted_runs(db: Session) -> int:
             target=f"app:{run.app_id}/run:{run.id}",
             detail="服务重启时该运行仍处于 running，已标记为 failed（步骤结果未知）",
             status="failed",
+            app_id=run.app_id,
         )
+        notify_users(
+            db,
+            user_ids=[run.submitted_by],
+            title=f"发布失败：{_app_code(db, run.app_id)} {run.version_ref}",
+            content=f"流水线运行 #{run.id} 因服务重启被中断，已标记为失败；请核实后重新发起",
+            link_path=run_link_path(run.id),
+        )
+    if runs:
+        db.commit()
     return len(runs)
 
 
@@ -771,6 +830,14 @@ def _fail_run(
     if run.status == "running":
         run.status = "failed"
     run.finished_at = run.finished_at or utc_now()
+    if run.status == "failed":
+        notify_users(
+            db,
+            user_ids=[run.submitted_by],
+            title=f"发布失败：{_app_code(db, app_id)} {run.version_ref}",
+            content=f"流水线运行 #{run.id} 失败：{error_line}",
+            link_path=run_link_path(run.id),
+        )
     db.commit()
     record_audit(
         db,
@@ -780,6 +847,7 @@ def _fail_run(
         target=f"app:{app_id}/run:{run.id}",
         detail=f"step={step.step_name if step is not None else '-'}; {error_line}"[:1000],
         status="failed",
+        app_id=app_id,
     )
 
 
@@ -868,6 +936,13 @@ def _advance_pipeline_steps(
             step.output_json = json.dumps(manual_output(existing_out), ensure_ascii=False)
             _append_log(step, "[GATE] 等待测试角色 (QA) 执行文档二次比对、签核并冻结发布包（强制 SoD）")
             run.status = "waiting_qa"
+            notify_users(
+                db,
+                user_ids=app_role_member_ids(db, run.app_id, "qa", exclude={run.submitted_by}),
+                title=f"发布单待测试签核：{app_obj.code} {run.version_ref}",
+                content=f"流水线运行 #{run.id} 已通过前置步骤，等待测试签核并冻结发布包",
+                link_path=run_link_path(run.id),
+            )
             db.commit()
             db.refresh(run)
             return run
@@ -878,6 +953,15 @@ def _advance_pipeline_steps(
             step.output_json = json.dumps(manual_output(_safe_json_loads(step.output_json, {})), ensure_ascii=False)
             _append_log(step, "[GATE] 等待运维角色 (Ops) 审批冻结发布包并触发生产部署（强制 SoD）")
             run.status = "waiting_approval"
+            notify_users(
+                db,
+                user_ids=app_role_member_ids(
+                    db, run.app_id, "ops", exclude={run.submitted_by, run.qa_signed_by}
+                ),
+                title=f"发布单待运维审批：{app_obj.code} {run.version_ref}",
+                content=f"流水线运行 #{run.id} 已完成测试签核并冻结发布包，等待运维审批后执行生产部署",
+                link_path=run_link_path(run.id),
+            )
             db.commit()
             db.refresh(run)
             return run
@@ -911,6 +995,13 @@ def _advance_pipeline_steps(
         return run
     run.status = "succeeded"
     run.finished_at = utc_now()
+    notify_users(
+        db,
+        user_ids=[run.submitted_by],
+        title=f"发布完成：{app_obj.code} {run.version_ref}",
+        content=f"流水线运行 #{run.id} 已成功完成，可在运行详情查看步骤结果与发布包",
+        link_path=run_link_path(run.id),
+    )
     db.commit()
     db.refresh(run)
     return run
@@ -1284,6 +1375,13 @@ def cancel_pipeline_run(
     target = next((st for st in reversed(steps) if st.status != "running"), None)
     if target is not None:
         _append_log(target, note)
+    notify_users(
+        db,
+        user_ids=[run.submitted_by],
+        title=f"发布已取消：{_app_code(db, run.app_id)} {run.version_ref}",
+        content=f"{actor.username} 取消了流水线运行 #{run.id}，原因：{(reason or '').strip() or '未填写'}",
+        link_path=run_link_path(run.id),
+    )
     db.commit()
     db.refresh(run)
     return run

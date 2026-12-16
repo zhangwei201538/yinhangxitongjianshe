@@ -79,7 +79,7 @@ def _dispatch_mention_notifications(
                 category="mention",
                 title=f"{actor_username} 在告警协同「{collab.title}」中 @了你",
                 content=(snippet or "")[:1000],
-                link_path=f"/collaborations/{collab.id}",
+                link_path=f"/monitor-collab?collab={collab.id}",
                 is_read=False,
                 created_at=now,
             )

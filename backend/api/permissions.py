@@ -10,7 +10,7 @@ from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
-from backend.models.bank_platform import AppPermission, Application, PermissionRequest
+from backend.models.bank_platform import AppPermission, Application, Notification, PermissionRequest
 from backend.models.models import User
 from backend.services.audit_service import record_audit
 
@@ -349,6 +349,28 @@ def submit_permission_request(
     db.commit()
     db.refresh(req)
 
+    # Tell the people who can approve it: the application's owners and global admins.
+    reviewer_ids = set(get_app_owner_ids(app_obj))
+    reviewer_ids.update(
+        row[0]
+        for row in db.query(User.id).filter(User.role == "admin", User.is_active == True).all()  # noqa: E712
+    )
+    reviewer_ids.discard(current_user.id)
+    for reviewer_id in sorted(reviewer_ids):
+        db.add(
+            Notification(
+                user_id=reviewer_id,
+                category="permission",
+                title=f"权限申请待审批：{current_user.username} 申请 {app_obj.code} 的 {role} 权限（{req.envs}）",
+                content=req.reason or "",
+                link_path="/governance?tab=approve",
+                is_read=False,
+                created_at=now,
+            )
+        )
+    if reviewer_ids:
+        db.commit()
+
     client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
@@ -358,6 +380,7 @@ def submit_permission_request(
         target=f"app:{app_obj.code}",
         detail=f"role={role}, envs={req.envs}, duration_days={req.duration_days}",
         client_ip=client_ip,
+        app_id=app_obj.id,
     )
     return _serialize_request(req, {app_obj.id: app_obj})
 
@@ -425,6 +448,7 @@ def review_permission_request(
             detail="申请人不得审批本人提交的权限申请",
             client_ip=_client_ip(request),
             status="failed",
+            app_id=req.app_id,
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -531,6 +555,22 @@ def review_permission_request(
     req.reviewer_username = current_user.username
     req.review_comment = (payload.comment or "").strip()
     req.reviewed_at = now
+    decision_word = "已通过" if decision == "approved" else "已驳回"
+    db.add(
+        Notification(
+            user_id=req.applicant_user_id,
+            category="permission",
+            title=f"权限申请{decision_word}：{app_code} {req.role}（{req.envs}）",
+            content=(
+                f"审批人 {current_user.username}：{req.review_comment}"
+                if req.review_comment
+                else f"审批人 {current_user.username}"
+            ),
+            link_path="/dashboard?panel=permission-requests",
+            is_read=False,
+            created_at=now,
+        )
+    )
     db.commit()
     db.refresh(req)
     if granted_perm is not None:
@@ -545,6 +585,7 @@ def review_permission_request(
         target=f"app:{app_code}/user:{req.applicant_username}",
         detail=f"req_id={req.id}, role={req.role}, envs={req.envs}, comment={req.review_comment}",
         client_ip=client_ip,
+        app_id=req.app_id,
     )
 
     app_map = {app_obj.id: app_obj} if app_obj else {}
@@ -649,5 +690,6 @@ def revoke_app_grant(
         target=f"app:{app_obj.code}/user:{holder_name}",
         detail=f"grant_id={grant.id}, role={role_label}, envs={envs_label}, reason={reason}",
         client_ip=_client_ip(request),
+        app_id=grant.app_id,
     )
     return {"revoked": True, "id": grant.id, "revoked_by": current_user.username}
