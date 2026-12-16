@@ -201,28 +201,19 @@ def test_live_run_without_executors_fails_instead_of_pretending(monkeypatch):
         admin_headers = _admin(client)
         pipeline_id = _create_pipeline(client, admin_headers, app_id, "live 无执行器", mode="live").json()["id"]
 
-        trigger = client.post(
-            f"/api/v1/pipelines/{pipeline_id}/runs",
-            headers=_login(client, dev_name),
-            json={"version_ref": "v1.0.0", "change_summary": "live 测试", "change_doc": "JVM_XMX=2g"},
-        )
-        # The request is refused with the reason; the failed run is still on record.
-        assert trigger.status_code == 501, trigger.text
-        assert "没有可用的执行器" in trigger.json()["detail"]
+        dev_headers = _login(client, dev_name)
+        run_id = _trigger(client, dev_headers, pipeline_id)
+        # The request is accepted; the run then fails at the first step, which nothing can execute.
+        assert _settled(client, dev_headers, run_id)["status"] == "failed"
 
-        runs = client.get(f"/api/v1/pipelines/runs?pipeline_id={pipeline_id}", headers=admin_headers).json()
-        assert len(runs) == 1
-        assert runs[0]["status"] == "failed"
-        detail = client.get(RUN_PATH.format(runs[0]["id"]), headers=admin_headers).json()
-        assert detail["status"] == "failed"
-
-        steps = client.get(f"/api/v1/pipelines/runs/{runs[0]['id']}/steps", headers=admin_headers).json()
+        steps = client.get(f"/api/v1/pipelines/runs/{run_id}/steps", headers=admin_headers).json()
         build_step = steps[0]
         assert build_step["step_type"] == "git_build"
         assert build_step["status"] == "failed"
         assert build_step["output"]["executor_status"] == "not_configured"
         assert build_step["simulated"] is False
         assert build_step["executor"] == "not_configured"
+        assert "没有可用的执行器" in build_step["logs"]
         # Nothing after the first step ran.
         assert all(step["status"] == "pending" and step["executor"] == "" for step in steps[1:])
 
@@ -240,18 +231,23 @@ def test_simulation_run_labels_every_step_honestly():
         dev_name, qa_name, ops_name = _three_roles(app_id, suffix)
         pipeline_id = _create_pipeline(client, _login(client, dev_name), app_id, "演练标识").json()["id"]
 
-        run_id = _trigger(client, _login(client, dev_name), pipeline_id)
-        _settled(client, _admin(client), run_id)
+        dev_headers = _login(client, dev_name)
+        admin_headers = _admin(client)
+        run_id = _trigger(client, dev_headers, pipeline_id)
+        assert _settled(client, dev_headers, run_id)["status"] == "waiting_qa"
         signed = client.post(
             f"/api/v1/pipelines/runs/{run_id}/qa-signoff", headers=_login(client, qa_name), json={"comment": "通过"}
         )
         assert signed.status_code == 200, signed.text
+        assert _settled(client, dev_headers, run_id)["status"] == "waiting_approval"
         approved = client.post(
             f"/api/v1/pipelines/runs/{run_id}/ops-approve", headers=_login(client, ops_name), json={"comment": "通过"}
         )
         assert approved.status_code == 200, approved.text
+        final = _settled(client, dev_headers, run_id)
+        assert final["status"] == "succeeded"
 
-        steps = client.get(f"/api/v1/pipelines/runs/{run_id}/steps", headers=_admin(client)).json()
+        steps = client.get(f"/api/v1/pipelines/runs/{run_id}/steps", headers=admin_headers).json()
         assert isinstance(steps, list) and len(steps) >= 8
         done = [step for step in steps if step["status"] == "succeeded"]
         assert len(done) == len(steps)
@@ -277,7 +273,7 @@ def test_simulation_run_labels_every_step_honestly():
 
         # A drill must not announce a production release as if it happened.
         announcements = client.get(f"/api/v1/apps/{app_id}/announcements", headers=_admin(client)).json()
-        drill = next(a for a in announcements if a["id"] == approved.json()["announcement_id"])
+        drill = next(a for a in announcements if a["id"] == final["announcement_id"])
         assert "演练" in drill["title"]
         assert "未发生真实部署" in drill["content"]
 
@@ -309,6 +305,10 @@ def test_run_reports_allowed_actions_for_the_caller():
             f"/api/v1/pipelines/runs/{run_id}/qa-signoff", headers=qa_headers, json={"comment": "通过"}
         )
         assert signed.status_code == 200, signed.text
+        # The rest of the run goes to the background: nothing can be signed off or approved yet.
+        assert signed.json()["status"] == "running"
+        assert signed.json()["allowed_actions"] == []
+        assert _settled(client, dev_headers, run_id)["status"] == "waiting_approval"
         assert actions(qa_headers) == []
         assert actions(dev_headers) == []
         assert actions(ops_headers) == ["ops_approve"]
@@ -317,6 +317,8 @@ def test_run_reports_allowed_actions_for_the_caller():
             f"/api/v1/pipelines/runs/{run_id}/ops-approve", headers=ops_headers, json={"comment": "通过"}
         )
         assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "running"
+        assert _settled(client, dev_headers, run_id)["status"] == "succeeded"
         assert actions(ops_headers) == ["rollback"]
         assert actions(dev_headers) == []
 

@@ -10,6 +10,7 @@
   变更文档（`release_bundle_service.py:141-147,387-392`）。
 """
 import json
+import time
 import uuid
 
 from fastapi.testclient import TestClient
@@ -297,6 +298,18 @@ def _latest_steps(client: TestClient, headers: dict, pipeline_id: int) -> list[d
     return client.get(f"/api/v1/pipelines/runs/{runs[0]['id']}/steps", headers=headers).json()
 
 
+def _settled(client: TestClient, headers: dict, run_id: int) -> dict:
+    """Poll the run until the background executor leaves it alone (status is no longer `running`)."""
+    deadline = time.monotonic() + 15
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/pipelines/runs/{run_id}", headers=headers).json()
+        if detail.get("status") != "running":
+            return detail
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} did not settle: {detail.get('status')}")
+
+
 def _ready_pipeline(client: TestClient, suffix: str, name: str) -> tuple[int, dict, str]:
     """Application with one variable, the three roles, and a standard pipeline."""
     app_id, app_code = _create_app(client, suffix)
@@ -317,12 +330,13 @@ def test_ai_audit_step_blocks_on_a_registered_asset_that_violates_a_redline():
 
         ReleaseAuditDatabase(actor="test").upsert_asset("cmc_etcd", app_code, "log.level", "DEBUG")
         trigger = _trigger(client, dev_headers, pipeline_id, "v9.0.0", "JVM_XMX=2g")
-        assert trigger.status_code == 400, trigger.text
-        assert "BLOCK" in trigger.json()["detail"]
+        assert trigger.status_code == 201, trigger.text
+        assert _settled(client, dev_headers, trigger.json()["id"])["status"] == "failed"
 
         steps = _steps(client, dev_headers, pipeline_id)
         audit = _audit_step(steps)
         assert audit["status"] == "failed"
+        assert "综合结论=BLOCK" in audit["logs"]
         report = audit["output"]["audit"]
         assert report["verdict"] == "BLOCK"
         # The variables themselves are consistent: the stop comes from the red-line policy.
@@ -349,7 +363,8 @@ def test_ai_audit_step_blocks_on_a_redline_declared_in_the_document():
 
         # The document and the platform agree on DEBUG, and DEBUG is still a red line.
         trigger = _trigger(client, dev_headers, pipeline_id, "v9.0.1", "JVM_XMX=2g\nlog.level=DEBUG")
-        assert trigger.status_code == 400, trigger.text
+        assert trigger.status_code == 201, trigger.text
+        assert _settled(client, dev_headers, trigger.json()["id"])["status"] == "failed"
         report = _audit_step(_latest_steps(client, dev_headers, pipeline_id))["output"]["audit"]
         assert report["verdict"] == "BLOCK"
         assert report["variable_diff"]["verdict"] == "PASS"
@@ -367,8 +382,9 @@ def test_ai_audit_step_reports_which_redlines_could_not_be_checked():
         # instead of reporting a clean pass.
         run = _trigger(client, dev_headers, pipeline_id, "v9.1.0", "JVM_XMX=2g")
         assert run.status_code == 201, run.text
-        assert run.json()["status"] == "waiting_qa"
-        audit = _audit_step(run.json()["steps"])
+        settled = _settled(client, dev_headers, run.json()["id"])
+        assert settled["status"] == "waiting_qa"
+        audit = _audit_step(settled["steps"])
         assert audit["status"] == "succeeded"
         report = audit["output"]["audit"]
         assert report["verdict"] == "WARN"
@@ -393,7 +409,7 @@ def test_ai_audit_step_reports_which_redlines_could_not_be_checked():
         store.upsert_asset("zk", app_code, "zk.nodes", "node-1,node-2,node-3")
         second = _trigger(client, dev_headers, pipeline_id, "v9.1.1", "JVM_XMX=2g")
         assert second.status_code == 201, second.text
-        report = _audit_step(second.json()["steps"])["output"]["audit"]
+        report = _audit_step(_settled(client, dev_headers, second.json()["id"])["steps"])["output"]["audit"]
         assert report["redlines"]["evaluated"] == ["红线-03", "红线-06"]
         assert report["redlines"]["findings"] == []
         assert report["evidence"]["asset_count"] == 2
@@ -408,7 +424,8 @@ def test_ai_audit_step_stops_the_run_on_a_variable_mismatch():
         pipeline_id, dev_headers, _ = _ready_pipeline(client, suffix, "变量不一致")
 
         trigger = _trigger(client, dev_headers, pipeline_id, "v9.3.0", "JVM_XMX=4g")
-        assert trigger.status_code == 400, trigger.text
+        assert trigger.status_code == 201, trigger.text
+        assert _settled(client, dev_headers, trigger.json()["id"])["status"] == "failed"
         steps = _steps(client, dev_headers, pipeline_id)
         report = _audit_step(steps)["output"]["audit"]
         assert report["verdict"] == "BLOCK"
@@ -459,11 +476,17 @@ def test_llm_assist_only_raises_and_fails_safe(monkeypatch):
             pipeline_id, dev_headers, _ = _ready_pipeline(client, suffix, "大模型补充研判")
             doc = "JVM_XMX=2g\n```\nDB_PASSWORD=PromptLeak#5\n```"
 
+            def audited(version: str, change_doc: str) -> dict:
+                triggered = _trigger(client, dev_headers, pipeline_id, version, change_doc)
+                assert triggered.status_code == 201, triggered.text
+                settled = _settled(client, dev_headers, triggered.json()["id"])
+                return _audit_step(settled["steps"])
+
             # 1. The model escalates: the step fails on the higher verdict.
             _ScriptedLLM.replies = [_tool_call(), _final("BLOCK")]
-            escalated = _trigger(client, dev_headers, pipeline_id, "v9.2.0", doc)
-            assert escalated.status_code == 400, escalated.text
-            report = _audit_step(_latest_steps(client, dev_headers, pipeline_id))["output"]["audit"]
+            step = audited("v9.2.0", doc)
+            assert step["status"] == "failed"
+            report = step["output"]["audit"]
             assert report["verdict"] == "BLOCK"
             assert report["variable_diff"]["verdict"] == "PASS"
             assert report["redlines"]["verdict"] == "WARN"
@@ -472,26 +495,26 @@ def test_llm_assist_only_raises_and_fails_safe(monkeypatch):
 
             # 2. The model passes: it cannot lower the deterministic result.
             _ScriptedLLM.replies = [_tool_call(), _final("PASS")]
-            kept = _trigger(client, dev_headers, pipeline_id, "v9.2.1", doc)
-            assert kept.status_code == 201, kept.text
-            report = _audit_step(kept.json()["steps"])["output"]["audit"]
+            step = audited("v9.2.1", doc)
+            assert step["status"] == "succeeded"
+            report = step["output"]["audit"]
             assert report["verdict"] == "WARN"
             assert report["llm"]["verdict"] == "PASS"
 
             # 3. The model is unreachable: the deterministic verdict stands.
             _ScriptedLLM.replies = [LLMClientError("连接超时")]
-            fallback = _trigger(client, dev_headers, pipeline_id, "v9.2.2", doc)
-            assert fallback.status_code == 201, fallback.text
-            report = _audit_step(fallback.json()["steps"])["output"]["audit"]
+            step = audited("v9.2.2", doc)
+            assert step["status"] == "succeeded"
+            report = step["output"]["audit"]
             assert report["verdict"] == "WARN"
             assert report["llm"]["mode"] == "fallback"
             assert "连接超时" in report["llm"]["note"]
 
             # 4. A block found deterministically does not spend a model call.
             prompts_so_far = len(_ScriptedLLM.prompts)
-            blocked = _trigger(client, dev_headers, pipeline_id, "v9.2.3", "JVM_XMX=4g")
-            assert blocked.status_code == 400, blocked.text
-            report = _audit_step(_latest_steps(client, dev_headers, pipeline_id))["output"]["audit"]
+            step = audited("v9.2.3", "JVM_XMX=4g")
+            assert step["status"] == "failed"
+            report = step["output"]["audit"]
             assert report["verdict"] == "BLOCK"
             assert report["llm"]["mode"] == "skipped"
             assert len(_ScriptedLLM.prompts) == prompts_so_far

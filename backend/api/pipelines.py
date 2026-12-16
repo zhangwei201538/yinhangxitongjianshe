@@ -19,7 +19,10 @@ from backend.services.audit_service import record_audit
 from backend.services.visual_pipeline_service import (
     ROLLBACKABLE_RUN_STATUSES,
     VALID_EXECUTION_MODES,
+    abandon_pipeline_run,
     cancel_pipeline_run,
+    create_pipeline_run,
+    dispatch_pipeline_run,
     enforce_sod_for_ops,
     enforce_sod_for_qa,
     list_pipeline_templates,
@@ -27,12 +30,14 @@ from backend.services.visual_pipeline_service import (
     ops_approve_pipeline_run,
     pipeline_live_enabled,
     qa_signoff_pipeline_run,
+    release_run_slot,
+    reserve_run_slot,
     resolve_stages_from_input,
     rollback_pipeline_run,
+    run_queue_limit,
     serialize_pipeline,
     serialize_pipeline_run,
     serialize_step_run,
-    trigger_pipeline_run,
     validate_and_normalize_stages,
 )
 
@@ -220,6 +225,26 @@ def _serialize_run(
     )
 
 
+def _dispatch_run(db: Session, run: PipelineRun, actor: User, ctx: dict, *, slot_reserved: bool) -> dict:
+    """Return the run as committed (``running``), then hand the rest of it to the background.
+
+    The payload is built first on purpose: once the executor starts, the run may reach its next
+    gate before the response is written, and the response must still describe what this request did.
+    """
+    payload = _serialize_run(db, run, actor, include_steps=True, include_bundle=True)
+    try:
+        dispatch_pipeline_run(run.id, actor.id, ctx, slot_reserved=slot_reserved)
+    except Exception as exc:  # noqa: BLE001
+        if slot_reserved:
+            release_run_slot()
+        abandon_pipeline_run(db, run=run, actor_name=actor.username, reason=f"后台执行器不可用: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="流水线后台执行器不可用，请稍后重试",
+        ) from exc
+    return payload
+
+
 # ---- Templates & Catalog ---------------------------------------------------------------------
 
 @router.get("/templates")
@@ -355,7 +380,7 @@ def qa_signoff_endpoint(
             detail="该发布单已有变更文档，测试签核时不可替换；如需修改请重新发起发布",
         )
 
-    updated = qa_signoff_pipeline_run(
+    updated, ctx = qa_signoff_pipeline_run(
         db,
         run=run,
         actor=current_user,
@@ -373,7 +398,7 @@ def qa_signoff_endpoint(
         detail=f"version={updated.version_ref}, bundle_id={updated.bundle_id}, status={updated.status}",
         client_ip=_client_ip(request),
     )
-    return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
+    return _dispatch_run(db, updated, current_user, ctx, slot_reserved=False)
 
 
 @router.post("/runs/{run_id}/ops-approve")
@@ -396,7 +421,7 @@ def ops_approve_endpoint(
         raise
     assert_app_role(db, current_user, run.app_id, allowed_roles={"ops"}, env="prod")
 
-    updated = ops_approve_pipeline_run(
+    updated, ctx = ops_approve_pipeline_run(
         db,
         run=run,
         actor=current_user,
@@ -410,12 +435,12 @@ def ops_approve_endpoint(
         action="ops_approve_and_deploy",
         target=f"app:{updated.app_id}/run:{updated.id}",
         detail=(
-            f"version={updated.version_ref}, prod_image_id={updated.prod_image_id}, "
-            f"bundle_id={updated.bundle_id}, announcement_id={updated.announcement_id}, status={updated.status}"
+            f"version={updated.version_ref}, bundle_id={updated.bundle_id}, "
+            f"status={updated.status}（生产晋级与部署转入后台执行）"
         ),
         client_ip=_client_ip(request),
     )
-    return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
+    return _dispatch_run(db, updated, current_user, ctx, slot_reserved=False)
 
 
 @router.post("/runs/{run_id}/rollback")
@@ -670,25 +695,37 @@ def trigger_pipeline_run_endpoint(
             detail="平台未开启真实执行模式（PIPELINE_LIVE_ENABLED=false），真实执行流水线不可触发",
         )
 
-    run = trigger_pipeline_run(
-        db,
-        pipeline=pipeline,
-        version_ref=payload.version_ref,
-        change_summary=payload.change_summary,
-        change_doc=payload.change_doc,
-        actor=current_user,
-        image_tag=payload.image_tag,
-        git_commit=payload.git_commit,
-        package_media=payload.package_media,
-    )
+    # Queue bound: refuse before creating anything that would wait.
+    if not reserve_run_slot():
+        reason = f"流水线执行队列已满（上限 {run_queue_limit()} 个排队/执行中的运行）"
+        _record_denial(db, request, actor=current_user, action="trigger_denied", target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}", reason=reason)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"{reason}，请稍后重试")
+    try:
+        run, ctx = create_pipeline_run(
+            db,
+            pipeline=pipeline,
+            version_ref=payload.version_ref,
+            change_summary=payload.change_summary,
+            change_doc=payload.change_doc,
+            actor=current_user,
+            image_tag=payload.image_tag,
+            git_commit=payload.git_commit,
+            package_media=payload.package_media,
+        )
+    except Exception:
+        release_run_slot()
+        raise
 
+    # What happens next (build, audit, promotion...) runs in the background; poll the run and
+    # its steps for progress, and use allowed_actions to know what can still be done with it.
+    result = _dispatch_run(db, run, current_user, ctx, slot_reserved=True)
     record_audit(
         db,
         username=current_user.username,
         module="PIPELINE",
         action="trigger_pipeline_run",
-        target=f"app:{run.app_id}/pipeline:{pipeline.id}/run:{run.id}",
-        detail=f"version={run.version_ref}, mode={run.execution_mode}, status={run.status}",
+        target=f"app:{result['app_id']}/pipeline:{pipeline.id}/run:{result['id']}",
+        detail=f"version={result['version_ref']}, mode={result['execution_mode']}, status={result['status']}",
         client_ip=_client_ip(request),
     )
-    return _serialize_run(db, run, current_user, include_steps=True, include_bundle=True)
+    return result

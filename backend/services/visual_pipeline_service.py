@@ -6,12 +6,16 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.core.database import SessionLocal
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
     Application,
@@ -21,6 +25,7 @@ from backend.models.bank_platform import (
     VisualPipeline,
 )
 from backend.models.models import User
+from backend.services.audit_service import record_audit
 from backend.services.executors import (
     EXECUTOR_SIMULATION,
     build_runtime_context,
@@ -37,18 +42,174 @@ from backend.services.release_bundle_service import (
     serialize_release_bundle,
 )
 
+logger = logging.getLogger("uvicorn.error")
+
 VALID_EXECUTION_MODES = {"simulation", "live"}
 
 # 回滚只对已结束的发布单开放：进行中的发布应先取消，等待门禁的发布应由门禁方处理。
 ROLLBACKABLE_RUN_STATUSES = {"succeeded", "failed"}
 
-# 步骤尚未结束时可能处于的状态；取消时这些步骤会被标记为 skipped。
+# 步骤尚未结束时可能处于的状态；取消或中断时这些步骤会被标记为 skipped。
 UNFINISHED_STEP_STATUSES = {"pending", "waiting", "running"}
 
 
 def pipeline_live_enabled() -> bool:
     """Platform switch for real execution. Off by default: a pipeline can only run as a drill."""
     return bool(getattr(settings, "PIPELINE_LIVE_ENABLED", False))
+
+
+# ---- 后台执行池 ---------------------------------------------------------------------------------
+# 运行在后台线程里执行：请求只负责创建发布单或处理门禁，然后立即返回。
+# 每一步结束都提交一次，进度与日志因此随时可读，取消也能在步骤之间生效。
+
+_RUN_POOL_LOCK = threading.Lock()
+_RUN_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_RUN_INFLIGHT_LOCK = threading.Lock()
+_RUN_INFLIGHT = 0
+
+
+def run_queue_limit() -> int:
+    """Runs that may wait in the background queue at once; further triggers are refused."""
+    return max(1, int(getattr(settings, "PIPELINE_MAX_QUEUED_RUNS", 20)))
+
+
+def get_inflight_run_count() -> int:
+    with _RUN_INFLIGHT_LOCK:
+        return _RUN_INFLIGHT
+
+
+def reserve_run_slot() -> bool:
+    """Atomically reserve a queue slot; False means the queue is full."""
+    global _RUN_INFLIGHT
+    with _RUN_INFLIGHT_LOCK:
+        if _RUN_INFLIGHT >= run_queue_limit():
+            return False
+        _RUN_INFLIGHT += 1
+        return True
+
+
+def release_run_slot() -> None:
+    global _RUN_INFLIGHT
+    with _RUN_INFLIGHT_LOCK:
+        if _RUN_INFLIGHT > 0:
+            _RUN_INFLIGHT -= 1
+
+
+def _get_run_executor() -> ThreadPoolExecutor:
+    global _RUN_EXECUTOR
+    with _RUN_POOL_LOCK:
+        if _RUN_EXECUTOR is None:
+            _RUN_EXECUTOR = ThreadPoolExecutor(
+                max_workers=max(1, int(getattr(settings, "PIPELINE_MAX_CONCURRENT_RUNS", 4))),
+                thread_name_prefix="pipeline-run",
+            )
+        return _RUN_EXECUTOR
+
+
+def shutdown_pipeline_executor(wait: bool = True) -> None:
+    """Stop accepting runs; used on application shutdown."""
+    global _RUN_EXECUTOR
+    with _RUN_POOL_LOCK:
+        executor = _RUN_EXECUTOR
+        _RUN_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=wait, cancel_futures=False)
+
+
+def dispatch_pipeline_run(run_id: int, actor_id: int, ctx: Optional[dict] = None, *, slot_reserved: bool = False) -> None:
+    """Hand the rest of a run to the background executor.
+
+    The caller must have committed the run (status ``running``) before calling this. A reserved
+    queue slot, if any, is released when the run stops executing.
+    """
+    _get_run_executor().submit(_run_in_background, run_id, actor_id, ctx, slot_reserved)
+
+
+def _run_in_background(run_id: int, actor_id: int, ctx: Optional[dict], slot_reserved: bool) -> None:
+    db: Session = SessionLocal()
+    try:
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
+        if run is None or run.status != "running":
+            return
+        actor_obj = db.query(User).filter(User.id == actor_id).first()
+        pipeline = db.query(VisualPipeline).filter(VisualPipeline.id == run.pipeline_id).first()
+        app_obj = db.query(Application).filter(Application.id == run.app_id).first()
+        if actor_obj is None or pipeline is None or app_obj is None:
+            raise RuntimeError(f"流水线运行缺少关联数据: run_id={run_id}, actor_id={actor_id}, pipeline_id={run.pipeline_id}")
+        if ctx is None:
+            ctx = build_runtime_context(run, app_obj, load_run_steps(db, run.id))
+        _advance_pipeline_steps(db, run=run, pipeline=pipeline, app_obj=app_obj, actor=actor_obj, ctx=ctx)
+    except HTTPException as exc:
+        # A step refused the release; the run is already on record as failed with its reason.
+        logger.warning("流水线运行失败 run_id=%s: %s", run_id, exc.detail)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("流水线后台执行异常 run_id=%s: %s", run_id, exc, exc_info=True)
+        _fail_run_in_fresh_session(run_id, actor_id, exc)
+    finally:
+        db.close()
+        if slot_reserved:
+            release_run_slot()
+
+
+def _fail_run_in_fresh_session(run_id: int, actor_id: int, error: object) -> None:
+    """Last resort when the background executor itself died: the run must not stay ``running``."""
+    db: Session = SessionLocal()
+    try:
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id, PipelineRun.status == "running").first()
+        if run is None:
+            return
+        actor_obj = db.query(User).filter(User.id == actor_id).first()
+        _fail_run(
+            db,
+            run=run,
+            actor_name=actor_obj.username if actor_obj else "system",
+            app_id=run.app_id,
+            step=None,
+            error_line=f"[ERROR] 后台执行异常: {error}",
+        )
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.error("流水线运行失败状态写入失败 run_id=%s", run_id, exc_info=True)
+    finally:
+        db.close()
+
+
+def mark_interrupted_runs(db: Session) -> int:
+    """Fail runs left ``running`` by a stopped process; nothing is executing them any more.
+
+    Assumes one API process (the deployment's default). Runs that are still in flight in another
+    live worker would be cut off, so scale-out behind several workers needs lease-based recovery.
+    """
+    now = utc_now()
+    runs = db.query(PipelineRun).filter(PipelineRun.status == "running").all()
+    for run in runs:
+        run.status = "failed"
+        run.finished_at = now
+        for st in load_run_steps(db, run.id):
+            if st.status == "running":
+                st.status = "failed"
+                st.finished_at = now
+                _append_log(st, "[INTERRUPTED] 服务重启，步骤执行被中断；该步骤的结果未知，按失败处理")
+                out = _safe_json_loads(st.output_json, {})
+                if not isinstance(out, dict):
+                    out = {}
+                out["interrupted"] = True
+                st.output_json = json.dumps(out, ensure_ascii=False)
+            elif st.status in {"pending", "waiting"}:
+                st.status = "skipped"
+                st.finished_at = now
+    db.commit()
+    for run in runs:
+        record_audit(
+            db,
+            username="system",
+            module="PIPELINE",
+            action="pipeline_run_interrupted",
+            target=f"app:{run.app_id}/run:{run.id}",
+            detail="服务重启时该运行仍处于 running，已标记为 failed（步骤结果未知）",
+            status="failed",
+        )
+    return len(runs)
 
 
 # 步骤配置白名单：只收录引擎真正读取的键。尚未生效的配置项不入表——不提供"看着可配、实际无效"的开关。
@@ -545,17 +706,34 @@ def _fail_step(step: PipelineStepRun, error_line: str) -> None:
     _finish_step(step, "failed")
 
 
-def _fail_run(db: Session, *, run: PipelineRun, step: Optional[PipelineStepRun], error_line: str) -> None:
-    """Persist a failed run together with the step that caused it.
+def _fail_run(
+    db: Session,
+    *,
+    run: PipelineRun,
+    actor_name: str,
+    app_id: int,
+    step: Optional[PipelineStepRun],
+    error_line: str,
+) -> None:
+    """Persist a failed run together with the step that caused it, and leave an audit trail.
 
-    Everything the earlier steps did in this transaction is kept: the record must show how far
-    the run got, not just that it failed.
+    Everything the earlier steps did is kept: the record must show how far the run got, not just
+    that it failed. The run executes in the background, so this audit is the caller-facing trace.
     """
     if step is not None and step.status != "failed":
         _fail_step(step, error_line)
     run.status = "failed"
     run.finished_at = utc_now()
     db.commit()
+    record_audit(
+        db,
+        username=actor_name,
+        module="PIPELINE",
+        action="pipeline_run_failed",
+        target=f"app:{app_id}/run:{run.id}",
+        detail=f"step={step.step_name if step is not None else '-'}; {error_line}"[:1000],
+        status="failed",
+    )
 
 
 def _execute_single_step(
@@ -575,7 +753,9 @@ def _execute_single_step(
     step.status = "running"
     step.actor_user_id = actor.id
     step.started_at = step.started_at or utc_now()
-    db.flush()
+    # Commit before executing: the step is visibly in progress, and no write lock is held while
+    # an executor runs, so a cancel can be recorded while the step is still going.
+    db.commit()
 
     mode = run.execution_mode or "simulation"
     executor = get_executor(step.step_type, mode)
@@ -599,12 +779,14 @@ def _execute_single_step(
     step.output_json = json.dumps(outcome.output, ensure_ascii=False)
     if outcome.status != "succeeded":
         _finish_step(step, "failed")
+        db.commit()
         raise HTTPException(
             status_code=outcome.failure_status,
             detail=outcome.failure_detail or outcome.logs.splitlines()[-1],
         )
     _finish_step(step, "succeeded")
-    db.flush()
+    # One transaction per step: progress and logs are readable as the run goes along.
+    db.commit()
 
 
 def _advance_pipeline_steps(
@@ -616,11 +798,17 @@ def _advance_pipeline_steps(
     actor: User,
     ctx: dict,
 ) -> PipelineRun:
+    """Execute the run's remaining steps until a gate, the end, a failure or a stop request."""
     stages = _safe_json_loads(pipeline.stages_json, [])
     cfg_map = _stage_step_config_map(stages)
     steps = load_run_steps(db, run.id)
 
     for step in steps:
+        # Re-read what another session may have changed: a cancel while a step was executing.
+        db.refresh(run)
+        if run.status != "running":
+            return run
+        db.refresh(step)
         if step.status in {"succeeded", "skipped"}:
             continue
 
@@ -659,15 +847,21 @@ def _advance_pipeline_steps(
                 ctx=ctx,
             )
         except HTTPException as exc:
-            _fail_run(db, run=run, step=step, error_line=f"[ERROR] {exc.detail}")
+            _fail_run(
+                db, run=run, actor_name=actor.username, app_id=run.app_id, step=step, error_line=f"[ERROR] {exc.detail}"
+            )
             raise
         except Exception as exc:  # noqa: BLE001
-            _fail_run(db, run=run, step=step, error_line=f"[ERROR] {exc}")
+            _fail_run(db, run=run, actor_name=actor.username, app_id=run.app_id, step=step, error_line=f"[ERROR] {exc}")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"流水线步骤 {step.step_name} 执行失败: {exc}",
             ) from exc
 
+    db.refresh(run)
+    if run.status != "running":
+        # Stopped after its last step finished; the recorded state stands.
+        return run
     run.status = "succeeded"
     run.finished_at = utc_now()
     db.commit()
@@ -702,7 +896,7 @@ def enforce_sod_for_ops(run: PipelineRun, actor: User) -> None:
 
 # ---- Public Service Functions ----------------------------------------------------------------
 
-def trigger_pipeline_run(
+def create_pipeline_run(
     db: Session,
     *,
     pipeline: VisualPipeline,
@@ -713,7 +907,8 @@ def trigger_pipeline_run(
     image_tag: Optional[str] = None,
     git_commit: Optional[str] = None,
     package_media: Optional[List[dict]] = None,
-) -> PipelineRun:
+) -> tuple[PipelineRun, dict]:
+    """Put a new run and its step rows on record. Nothing is executed here."""
     ver_norm = (version_ref or "").strip()
     if not ver_norm:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="version_ref 不能为空")
@@ -764,14 +959,11 @@ def trigger_pipeline_run(
         "image_digest": "",
         "package_media": package_media or [],
     }
-    return _advance_pipeline_steps(
-        db,
-        run=run,
-        pipeline=pipeline,
-        app_obj=app_obj,
-        actor=actor,
-        ctx=ctx,
-    )
+    # Nothing has executed yet: the run is on record as ``running`` and the caller hands it to
+    # the background executor with ``dispatch_pipeline_run(run.id, actor.id, ctx)``.
+    db.commit()
+    db.refresh(run)
+    return run, ctx
 
 
 def qa_signoff_pipeline_run(
@@ -782,7 +974,7 @@ def qa_signoff_pipeline_run(
     comment: str = "",
     change_doc_override: Optional[str] = None,
     package_media_override: Optional[List[dict]] = None,
-) -> PipelineRun:
+) -> tuple[PipelineRun, dict]:
     # Review Focus #2: Hard SoD check (applies to global admin as well)
     enforce_sod_for_qa(run, actor)
 
@@ -864,16 +1056,12 @@ def qa_signoff_pipeline_run(
         ),
         ensure_ascii=False,
     )
-    db.flush()
 
-    return _advance_pipeline_steps(
-        db,
-        run=run,
-        pipeline=pipeline,
-        app_obj=app_obj,
-        actor=actor,
-        ctx=ctx,
-    )
+    # The gate is done; the rest of the run executes in the background.
+    run.status = "running"
+    db.commit()
+    db.refresh(run)
+    return run, ctx
 
 
 def ops_approve_pipeline_run(
@@ -882,7 +1070,7 @@ def ops_approve_pipeline_run(
     run: PipelineRun,
     actor: User,
     comment: str = "",
-) -> PipelineRun:
+) -> tuple[PipelineRun, dict]:
     # Review Focus #2: Hard SoD check (applies to global admin as well)
     enforce_sod_for_ops(run, actor)
 
@@ -927,16 +1115,19 @@ def ops_approve_pipeline_run(
         ),
         ensure_ascii=False,
     )
-    db.flush()
 
-    return _advance_pipeline_steps(
-        db,
-        run=run,
-        pipeline=pipeline,
-        app_obj=app_obj,
-        actor=actor,
-        ctx=ctx,
-    )
+    # Production promotion and deployment execute in the background.
+    run.status = "running"
+    db.commit()
+    db.refresh(run)
+    return run, ctx
+
+
+def abandon_pipeline_run(db: Session, *, run: PipelineRun, actor_name: str, reason: str) -> None:
+    """Fail a run that is on record as ``running`` but could not be handed to the executor."""
+    if run.status != "running":
+        return
+    _fail_run(db, run=run, actor_name=actor_name, app_id=run.app_id, step=None, error_line=f"[ERROR] {reason}")
 
 
 def _skip_unfinished_steps(steps: List[PipelineStepRun], now) -> None:
@@ -983,7 +1174,11 @@ def cancel_pipeline_run(
     actor: User,
     reason: str = "",
 ) -> PipelineRun:
-    """Stop a run that is still executing: what has not run is skipped and marked as such."""
+    """Stop a run that is still executing.
+
+    Steps that have not started are skipped. A step in flight is left to finish on its host
+    (its effect cannot be undone from here); the run stops after it.
+    """
     if run.status != "running":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -994,12 +1189,18 @@ def cancel_pipeline_run(
     run.finished_at = now
 
     steps = load_run_steps(db, run.id)
-    _skip_unfinished_steps(steps, now)
-    if steps:
-        _append_log(
-            steps[-1],
-            f"[CANCEL] {actor.username} 取消运行，原因：{(reason or '').strip() or '未填写'}",
-        )
+    step_in_flight = any(st.status == "running" for st in steps)
+    for st in steps:
+        if st.status in {"pending", "waiting"}:
+            st.status = "skipped"
+            st.finished_at = now
+    # Note the cancel on a step nobody else is writing to: the engine appends to the step in flight.
+    note = f"[CANCEL] {actor.username} 取消运行，原因：{(reason or '').strip() or '未填写'}"
+    if step_in_flight:
+        note += "；正在执行的步骤结束后停止，其后步骤不再执行"
+    target = next((st for st in reversed(steps) if st.status != "running"), None)
+    if target is not None:
+        _append_log(target, note)
     db.commit()
     db.refresh(run)
     return run
@@ -1049,6 +1250,15 @@ def serialize_step_run(step: PipelineStepRun, user_map: Optional[Dict[int, str]]
     }
 
 
+def _was_interrupted(steps: List[PipelineStepRun]) -> bool:
+    """A run stopped by a process restart; the flag sits on the step that was executing."""
+    for st in steps:
+        out = _safe_json_loads(st.output_json, {})
+        if isinstance(out, dict) and out.get("interrupted"):
+            return True
+    return False
+
+
 def serialize_pipeline_run(
     db: Session,
     run: PipelineRun,
@@ -1065,6 +1275,7 @@ def serialize_pipeline_run(
         for st in steps:
             if st.actor_user_id is not None:
                 user_ids.add(st.actor_user_id)
+    interrupted = _was_interrupted(steps or load_run_steps(db, run.id)) if (include_steps or run.status == "failed") else False
 
     user_map: Dict[int, str] = {}
     if user_ids:
@@ -1089,6 +1300,7 @@ def serialize_pipeline_run(
         "change_doc": redacted_doc,
         "status": run.status,
         "execution_mode": run.execution_mode or "simulation",
+        "interrupted": interrupted,
         "allowed_actions": list(allowed_actions or []),
         "submitted_by": run.submitted_by,
         "submitted_by_username": user_map.get(run.submitted_by, "") if run.submitted_by else "",

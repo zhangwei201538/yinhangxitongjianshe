@@ -28,6 +28,7 @@ from backend.services.log_service import log_relay_loop
 from backend.services.monitor_service import background_monitor_loop, get_prometheus_metrics_bytes
 from backend.services.seed_service import seed_initial_data
 from backend.services.syslog_service import start_syslog_receiver
+from backend.services.visual_pipeline_service import mark_interrupted_runs, shutdown_pipeline_executor
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -45,6 +46,10 @@ async def lifespan(_app: FastAPI):
     try:
         seed_initial_data(db)
         encrypt_legacy_credentials(db)
+        # Runs that were executing when this process last stopped are nobody's to finish.
+        interrupted = mark_interrupted_runs(db)
+        if interrupted:
+            logger.warning("[PIPELINE] 服务启动时发现 %s 个运行仍处于 running，已标记为 failed", interrupted)
     finally:
         db.close()
 
@@ -79,6 +84,8 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        # Let a run that is executing finish its current step before the process goes away.
+        shutdown_pipeline_executor(wait=True)
         relay_task = _app.state.log_relay_task
         if relay_task is not None:
             relay_task.cancel()

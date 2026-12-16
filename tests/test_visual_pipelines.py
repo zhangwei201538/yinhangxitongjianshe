@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from fastapi.testclient import TestClient
@@ -13,6 +14,18 @@ def _login(client: TestClient, username: str, password: str) -> dict:
     resp = client.post("/api/v1/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def _settled(client: TestClient, headers: dict, run_id: int) -> dict:
+    """Poll the run until the background executor leaves it alone (status is no longer `running`)."""
+    deadline = time.monotonic() + 15
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/pipelines/runs/{run_id}", headers=headers).json()
+        if detail.get("status") != "running":
+            return detail
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} did not settle: {detail.get('status')}")
 
 
 def _create_user(username: str, password: str = "Pass1234!", role: str = "viewer") -> int:
@@ -225,8 +238,8 @@ def test_create_pipeline_from_bank_template_and_run_simulation_end_to_end():
             },
         )
         assert r_trigger.status_code == 201, r_trigger.text
-        run_after_dev = r_trigger.json()
-        run_id = run_after_dev["id"]
+        run_id = r_trigger.json()["id"]
+        run_after_dev = _settled(client, dev_headers, run_id)
         assert run_after_dev["status"] == "waiting_qa"
         assert run_after_dev["submitted_by"] == dev_uid
         assert run_after_dev["dev_image_id"] is not None
@@ -241,7 +254,7 @@ def test_create_pipeline_from_bank_template_and_run_simulation_end_to_end():
             json={"comment": "准生产回归与二次比对通过，同意冻结发布包"},
         )
         assert r_qa.status_code == 200, r_qa.text
-        run_after_qa = r_qa.json()
+        run_after_qa = _settled(client, dev_headers, run_id)
         assert run_after_qa["status"] == "waiting_approval"
         assert run_after_qa["qa_signed_by"] == qa_uid
         assert run_after_qa["bundle_id"] is not None
@@ -253,7 +266,7 @@ def test_create_pipeline_from_bank_template_and_run_simulation_end_to_end():
             json={"comment": "审批通过，按发布窗口执行生产部署"},
         )
         assert r_ops.status_code == 200, r_ops.text
-        run_final = r_ops.json()
+        run_final = _settled(client, dev_headers, run_id)
         assert run_final["status"] == "succeeded"
         assert run_final["ops_approved_by"] == ops_uid
         assert run_final["prod_image_id"] is not None
@@ -352,7 +365,7 @@ def test_sod_blocks_same_user_from_dev_qa_ops_same_release():
         )
         assert r_run_admin.status_code == 201, r_run_admin.text
         admin_run_id = r_run_admin.json()["id"]
-        assert r_run_admin.json()["status"] == "waiting_qa"
+        assert _settled(client, admin_headers, admin_run_id)["status"] == "waiting_qa"
 
         # Global admin MUST be blocked from QA signoff on their own submitted run (403)
         r_admin_qa = client.post(
@@ -369,7 +382,7 @@ def test_sod_blocks_same_user_from_dev_qa_ops_same_release():
             json={"comment": "测试签核通过"},
         )
         assert r_qa_ok.status_code == 200, r_qa_ok.text
-        assert r_qa_ok.json()["status"] == "waiting_approval"
+        assert _settled(client, admin_headers, admin_run_id)["status"] == "waiting_approval"
 
         # Global admin (submitted_by) MUST be blocked from ops-approve on the same run (403)
         r_admin_ops = client.post(
@@ -394,7 +407,7 @@ def test_sod_blocks_same_user_from_dev_qa_ops_same_release():
             json={"comment": "独立运维审批通过"},
         )
         assert r_ops_ok.status_code == 200, r_ops_ok.text
-        assert r_ops_ok.json()["status"] == "succeeded"
+        assert _settled(client, admin_headers, admin_run_id)["status"] == "succeeded"
 
         # ---- Scenario B: Non-admin user holding dev + qa + ops roles ----
         r_run_multi = client.post(
@@ -408,6 +421,7 @@ def test_sod_blocks_same_user_from_dev_qa_ops_same_release():
         )
         assert r_run_multi.status_code == 201, r_run_multi.text
         multi_run_id = r_run_multi.json()["id"]
+        assert _settled(client, multi_headers, multi_run_id)["status"] == "waiting_qa"
 
         # Same multi-role user cannot QA signoff their own submission (403)
         r_multi_qa = client.post(
@@ -485,7 +499,9 @@ def test_custom_pipeline_cannot_bypass_qa_and_ops_gates_for_prod():
                 "change_doc": "无",
             },
         )
-        assert r_run_deploy.status_code == 403, r_run_deploy.text
+        assert r_run_deploy.status_code == 201, r_run_deploy.text
+        # The run is created; the deployment step then refuses to run without the gates.
+        assert _settled(client, admin_headers, r_run_deploy.json()["id"])["status"] == "failed"
 
         # Verify failed step recorded the HTTPException detail in step.logs
         r_runs = client.get(
@@ -540,5 +556,6 @@ def test_custom_pipeline_cannot_bypass_qa_and_ops_gates_for_prod():
                 "change_doc": "无",
             },
         )
-        assert r_run_ann.status_code == 403, r_run_ann.text
+        assert r_run_ann.status_code == 201, r_run_ann.text
+        assert _settled(client, admin_headers, r_run_ann.json()["id"])["status"] == "failed"
 

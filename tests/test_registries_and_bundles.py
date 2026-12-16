@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from fastapi import HTTPException
@@ -15,6 +16,18 @@ def _login(client: TestClient, username: str, password: str) -> dict:
     resp = client.post("/api/v1/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def _settled(client: TestClient, headers: dict, run_id: int) -> dict:
+    """Poll the run until the background executor leaves it alone (status is no longer `running`)."""
+    deadline = time.monotonic() + 15
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/pipelines/runs/{run_id}", headers=headers).json()
+        if detail.get("status") != "running":
+            return detail
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} did not settle: {detail.get('status')}")
 
 
 def _create_user(username: str, password: str = "Pass1234!", role: str = "viewer") -> int:
@@ -349,6 +362,7 @@ def test_promote_preserves_digest_and_rejects_mismatch():
         run_id = r_run.json()["id"]
         # The run promoted v2 to preprod itself; point the run's preprod image at v1's bundle target
         # is not possible, so a mismatch arises naturally: the bundle was frozen for v1's digest.
+        assert _settled(client, dev_headers, run_id)["status"] == "waiting_qa"
         r_qa = client.post(
             f"/api/v1/pipelines/runs/{run_id}/qa-signoff",
             headers=qa_headers,

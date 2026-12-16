@@ -7,6 +7,7 @@
 - 删除流水线会级联删除运行历史。
 - 回滚没有状态前置条件，理由不必填。
 """
+import time
 import uuid
 
 from fastapi.testclient import TestClient
@@ -24,6 +25,18 @@ def _login(client: TestClient, username: str, password: str = PASSWORD) -> dict:
     resp = client.post("/api/v1/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def _settled(client: TestClient, headers: dict, run_id: int) -> dict:
+    """Poll the run until the background executor leaves it alone (status is no longer `running`)."""
+    deadline = time.monotonic() + 15
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/pipelines/runs/{run_id}", headers=headers).json()
+        if detail.get("status") != "running":
+            return detail
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} did not settle: {detail.get('status')}")
 
 
 def _admin(client: TestClient) -> dict:
@@ -186,12 +199,14 @@ def _run_to_waiting_approval(client: TestClient, app_id: int, suffix: str) -> tu
     )
     assert run.status_code == 201, run.text
     run_id = run.json()["id"]
+    assert _settled(client, dev_headers, run_id)["status"] == "waiting_qa"
 
     qa_headers = _login(client, f"gate_qa_{suffix}")
     signed = client.post(
         f"/api/v1/pipelines/runs/{run_id}/qa-signoff", headers=qa_headers, json={"comment": "通过"}
     )
     assert signed.status_code == 200, signed.text
+    assert _settled(client, dev_headers, run_id)["status"] == "waiting_approval"
 
     ops_headers = _login(client, f"gate_ops_{suffix}")
     return pipeline_id, run_id, ops_headers, qa_headers
@@ -274,13 +289,14 @@ def test_qa_signoff_cannot_replace_an_existing_change_doc():
             json={"app_id": app_id, "name": f"文档覆盖测试 {suffix}", "template_key": "bank_paas_standard"},
         )
         pipeline_id = pipeline.json()["id"]
+        dev_headers = _login(client, f"gate_dev2_{suffix}")
         run = client.post(
             f"/api/v1/pipelines/{pipeline_id}/runs",
-            headers=_login(client, f"gate_dev2_{suffix}"),
+            headers=dev_headers,
             json={"version_ref": "v1.0.0", "change_summary": "s", "change_doc": "JVM_XMX=2g"},
         )
         run_id = run.json()["id"]
-        assert run.json()["status"] == "waiting_qa"
+        assert _settled(client, dev_headers, run_id)["status"] == "waiting_qa"
 
         # The run already carries a document, so a replacement at sign-off time is refused...
         replaced = client.post(
@@ -323,7 +339,7 @@ def test_rollback_requires_finished_run_and_reason():
     suffix = uuid.uuid4().hex[:6]
     with TestClient(app) as client:
         app_id = _create_app(client, suffix)
-        pipeline_id, run_id, ops_headers, _ = _run_to_waiting_approval(client, app_id, suffix)
+        pipeline_id, run_id, ops_headers, dev_headers = _run_to_waiting_approval(client, app_id, suffix)
 
         # Still waiting for approval: not a finished run, so rollback is refused.
         too_early = client.post(
@@ -335,7 +351,8 @@ def test_rollback_requires_finished_run_and_reason():
             f"/api/v1/pipelines/runs/{run_id}/ops-approve", headers=ops_headers, json={"comment": "通过"}
         )
         assert approved.status_code == 200, approved.text
-        assert approved.json()["status"] == "succeeded"
+        assert approved.json()["status"] == "running"
+        assert _settled(client, dev_headers, run_id)["status"] == "succeeded"
 
         no_reason = client.post(f"/api/v1/pipelines/runs/{run_id}/rollback", headers=ops_headers, json={"reason": "  "})
         assert no_reason.status_code == 400, no_reason.text
