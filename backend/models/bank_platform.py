@@ -29,6 +29,19 @@ class Application(Base):
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     owner_username = Column(String(64), default="")
+    # 三角色负责人（规范 §7.1）：开发 / 测试 / 运维负责人均可审批本应用的权限申请
+    dev_owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    dev_owner_username = Column(String(64), default="")
+    qa_owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    qa_owner_username = Column(String(64), default="")
+    ops_owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    ops_owner_username = Column(String(64), default="")
     description = Column(Text, default="")
 
     # 三环境容器镜像库地址

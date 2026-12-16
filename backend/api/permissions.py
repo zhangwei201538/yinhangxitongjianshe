@@ -1,11 +1,13 @@
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, List, Optional, Set, Union
+from typing import Dict, Iterable, List, Optional, Set, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import AppPermission, Application, PermissionRequest
@@ -87,6 +89,47 @@ def get_user_authorized_app_ids(db: Session, user: User) -> Optional[Set[int]]:
         return None
     perms = get_user_active_permissions(db, user.id)
     return {perm.app_id for perm in perms}
+
+
+# 应用负责人：总负责人（兼容字段）与 dev / qa / ops 三角色负责人，均可审批本应用的权限申请。
+ROLE_OWNER_FIELDS = (
+    ("owner", "owner_user_id", "owner_username"),
+    ("dev", "dev_owner_user_id", "dev_owner_username"),
+    ("qa", "qa_owner_user_id", "qa_owner_username"),
+    ("ops", "ops_owner_user_id", "ops_owner_username"),
+)
+_OWNER_ID_COLUMNS = tuple(getattr(Application, id_field) for _, id_field, _ in ROLE_OWNER_FIELDS)
+
+
+def get_app_owner_ids(app_obj: Application) -> Set[int]:
+    return {
+        owner_id
+        for _, id_field, _ in ROLE_OWNER_FIELDS
+        if (owner_id := getattr(app_obj, id_field, None)) is not None
+    }
+
+
+def get_app_owner_roles(app_obj: Application, user_id: int) -> List[str]:
+    return [role for role, id_field, _ in ROLE_OWNER_FIELDS if getattr(app_obj, id_field, None) == user_id]
+
+
+def can_review_app(user: User, app_obj: Optional[Application]) -> bool:
+    """Reviewer = global admin or one of the application's owners."""
+    if user.role == "admin":
+        return True
+    return app_obj is not None and user.id in get_app_owner_ids(app_obj)
+
+
+def assert_app_reviewer(db: Session, user: User, app_id: int) -> Application:
+    app_obj = db.query(Application).filter(Application.id == app_id).first()
+    if app_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="应用不存在")
+    if not can_review_app(user, app_obj):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅管理员或该应用负责人（开发/测试/运维负责人）可执行此操作",
+        )
+    return app_obj
 
 
 def assert_app_role(
@@ -171,6 +214,14 @@ class PermissionReviewBody(BaseModel):
     expires_at: Optional[datetime] = None
 
 
+class GrantRevokeBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "127.0.0.1"
+
+
 def _serialize_request(req: PermissionRequest, app_map: dict[int, Application]) -> dict:
     app_obj = app_map.get(req.app_id)
     return {
@@ -195,20 +246,29 @@ def _serialize_request(req: PermissionRequest, app_map: dict[int, Application]) 
     }
 
 
-def _serialize_permission(perm: AppPermission, app_map: dict[int, Application]) -> dict:
+def _serialize_permission(
+    perm: AppPermission,
+    app_map: dict[int, Application],
+    user_map: Optional[Dict[int, User]] = None,
+    *,
+    now: Optional[datetime] = None,
+) -> dict:
     app_obj = app_map.get(perm.app_id)
+    user = user_map.get(perm.user_id) if user_map else None
     return {
         "id": perm.id,
         "app_id": perm.app_id,
         "app_code": app_obj.code if app_obj else "",
         "app_name": app_obj.name if app_obj else "",
         "user_id": perm.user_id,
+        "username": user.username if user else "",
         "role": perm.role,
         "envs": perm.envs,
         "env_list": sorted(_perm_env_set(perm.envs)),
         "granted_by": perm.granted_by or "",
         "expires_at": utc_iso_z(perm.expires_at),
         "is_active": perm.is_active,
+        "is_expired": not is_permission_active(perm, now),
         "created_at": utc_iso_z(perm.created_at),
         "updated_at": utc_iso_z(perm.updated_at),
     }
@@ -309,12 +369,9 @@ def list_pending_permission_requests(
 ):
     q = db.query(PermissionRequest).filter(PermissionRequest.status == "pending")
     if current_user.role != "admin":
-        owned_app_ids = [
-            row[0]
-            for row in db.query(Application.id)
-            .filter(Application.owner_user_id == current_user.id)
-            .all()
-        ]
+        # Owners of an application (legacy owner or dev/qa/ops role owner) review its requests.
+        owner_clause = or_(*[column == current_user.id for column in _OWNER_ID_COLUMNS])
+        owned_app_ids = [row[0] for row in db.query(Application.id).filter(owner_clause).all()]
         if not owned_app_ids:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -340,8 +397,26 @@ def review_permission_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="权限申请单不存在")
 
     app_obj = db.query(Application).filter(Application.id == req.app_id).first()
-    is_owner = app_obj is not None and app_obj.owner_user_id == current_user.id
-    if current_user.role != "admin" and not is_owner:
+    app_code = app_obj.code if app_obj else str(req.app_id)
+
+    # 同单职责分离：申请人不得审批本人提交的申请，全局 admin 也不例外。
+    if req.applicant_user_id == current_user.id:
+        record_audit(
+            db,
+            username=current_user.username,
+            module="PERMISSION",
+            action="review_permission_denied",
+            target=f"app:{app_code}/request:{req.id}",
+            detail="申请人不得审批本人提交的权限申请",
+            client_ip=_client_ip(request),
+            status="failed",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="不得审批本人提交的权限申请，请交由应用负责人或其他管理员处理",
+        )
+
+    if not can_review_app(current_user, app_obj):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="仅管理员或该应用负责人可审批此权限申请",
@@ -446,8 +521,7 @@ def review_permission_request(
     if granted_perm is not None:
         db.refresh(granted_perm)
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    app_code = app_obj.code if app_obj else str(req.app_id)
+    client_ip = _client_ip(request)
     record_audit(
         db,
         username=current_user.username,
@@ -472,4 +546,93 @@ def list_my_active_permissions(
 ):
     perms = get_user_active_permissions(db, current_user.id)
     app_map = _load_app_map(db, [p.app_id for p in perms])
-    return [_serialize_permission(p, app_map) for p in perms]
+    user_map = {current_user.id: current_user}
+    return [_serialize_permission(p, app_map, user_map) for p in perms]
+
+
+def _load_user_map(db: Session, user_ids: Iterable[Optional[int]]) -> Dict[int, User]:
+    ids = list({uid for uid in user_ids if uid is not None})
+    if not ids:
+        return {}
+    return {row.id: row for row in db.query(User).filter(User.id.in_(ids)).all()}
+
+
+@router.get("/apps/{app_id}/grants")
+def list_app_grants(
+    app_id: int,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List every still-active grant row of one application, so owners can audit and revoke."""
+    app_obj = assert_app_reviewer(db, current_user, app_id)
+    query = (
+        db.query(AppPermission)
+        .filter(AppPermission.app_id == app_id, AppPermission.is_active == True)  # noqa: E712
+        .order_by(AppPermission.role.asc(), AppPermission.user_id.asc(), AppPermission.id.asc())
+    )
+    now = utc_now()
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(query, current_page, size)
+    else:
+        rows, total = query.all(), None
+
+    app_map = {app_obj.id: app_obj}
+    user_map = _load_user_map(db, [row.user_id for row in rows])
+    items = [_serialize_permission(row, app_map, user_map, now=now) for row in rows]
+    if total is None:
+        return items
+    return paged_envelope(items, current_page, size, total)
+
+
+@router.post("/grants/{grant_id}/revoke")
+def revoke_app_grant(
+    grant_id: int,
+    payload: GrantRevokeBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    grant = db.query(AppPermission).filter(AppPermission.id == grant_id).first()
+    if grant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="授权记录不存在")
+
+    app_obj = assert_app_reviewer(db, current_user, grant.app_id)
+    reason = payload.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="撤销授权必须填写原因")
+
+    # Same separation as approval: an owner cannot revoke the grant they hold themselves.
+    if grant.user_id == current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="负责人不得撤销本人持有的应用授权，请交由管理员处理",
+        )
+    if not grant.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该授权已被撤销，不可重复操作",
+        )
+
+    holder = db.query(User).filter(User.id == grant.user_id).first()
+    holder_name = holder.username if holder else str(grant.user_id)
+    role_label = grant.role
+    envs_label = grant.envs
+
+    grant.is_active = False
+    grant.updated_at = utc_now()
+    db.commit()
+
+    record_audit(
+        db,
+        username=current_user.username,
+        module="PERMISSION",
+        action="revoke_permission",
+        target=f"app:{app_obj.code}/user:{holder_name}",
+        detail=f"grant_id={grant.id}, role={role_label}, envs={envs_label}, reason={reason}",
+        client_ip=_client_ip(request),
+    )
+    return {"revoked": True, "id": grant.id, "revoked_by": current_user.username}

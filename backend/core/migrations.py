@@ -298,6 +298,26 @@ def _m014_bank_platform_collab_wiki_packages_indexes(conn: Connection) -> None:
         )
 
 
+def _m015_bank_platform_role_owners(conn: Connection) -> None:
+    """Add dev/qa/ops role owners to applications; backfill from the legacy single owner."""
+    if not inspect(conn).has_table("applications"):
+        return
+    for role in ("dev", "qa", "ops"):
+        add_column_if_missing(conn, "applications", f"{role}_owner_user_id", "INTEGER")
+        add_column_if_missing(conn, "applications", f"{role}_owner_username", "VARCHAR(64) DEFAULT ''")
+    # Existing installs only knew one owner: treat that person as all three role owners
+    # until an admin narrows it. A NULL legacy owner stays NULL.
+    conn.execute(
+        text(
+            "UPDATE applications SET "
+            "dev_owner_user_id = owner_user_id, dev_owner_username = owner_username, "
+            "qa_owner_user_id = owner_user_id, qa_owner_username = owner_username, "
+            "ops_owner_user_id = owner_user_id, ops_owner_username = owner_username "
+            "WHERE dev_owner_user_id IS NULL AND owner_user_id IS NOT NULL"
+        )
+    )
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -313,6 +333,7 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (12, "bank_platform_registry_bundle_indexes", _m012_bank_platform_registry_bundle_indexes),
     (13, "bank_platform_visual_pipeline_indexes", _m013_bank_platform_visual_pipeline_indexes),
     (14, "bank_platform_collab_wiki_packages_indexes", _m014_bank_platform_collab_wiki_packages_indexes),
+    (15, "bank_platform_role_owners", _m015_bank_platform_role_owners),
 ]
 
 

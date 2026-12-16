@@ -27,6 +27,7 @@ notifications_router = APIRouter(prefix="/notifications", tags=["站内消息通
 
 COLLAB_STATUSES = {"open", "investigating", "resolved"}
 COLLAB_SEVERITIES = {"info", "warning", "critical"}
+COLLAB_WRITE_ROLES = {"dev", "qa", "ops"}
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.-])@([A-Za-z0-9_.-]{2,64})")
 
 
@@ -299,6 +300,9 @@ def create_collaboration(
         assignee = db.query(User).filter(User.id == payload.assignee_user_id).first()
         if not assignee:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="指定处理人不存在")
+
+    # Viewer can read collaborations but must not open one.
+    assert_app_role(db, current_user, app_id, allowed_roles=COLLAB_WRITE_ROLES)
 
     now = utc_now()
     collab = AlertCollaboration(
