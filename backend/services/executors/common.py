@@ -5,16 +5,25 @@
 """
 from __future__ import annotations
 
-from typing import List
+from typing import Any, Dict, List
 
 from fastapi import HTTPException, status
 
 from backend.core.time_utils import utc_now
 from backend.models.bank_platform import AppAnnouncement, AppServer, ImageRecord
 from backend.models.models import ServerAsset
-from backend.services.executors.base import StepOutcome, live_output, simulation_output
+from backend.release_audit.auditor import ReleaseAuditAgent
+from backend.release_audit.db import ReleaseAuditDatabase
+from backend.release_audit.llm_client import LLMClientError
+from backend.release_audit.rag import HybridRAGEngine
+from backend.services.executors.base import StepOutcome, blocked_output, live_output, simulation_output
+from backend.services.executors.redline import max_verdict, run_redline_policies
 from backend.services.registry_service import promote_image
-from backend.services.release_bundle_service import _redact_secrets_in_text, run_qa_secondary_diff
+from backend.services.release_bundle_service import (
+    _redact_secrets_in_text,
+    redact_change_doc,
+    run_qa_secondary_diff,
+)
 from backend.services.variable_service import resolve_effective_variables
 
 # 人工门禁：由测试 / 运维角色操作，不由执行器执行。
@@ -50,12 +59,20 @@ def current_image_digest(db, run, ctx: dict) -> str:
 
 
 def ai_doc_audit(db, *, run, step_config, app_obj, actor, ctx) -> StepOutcome:
-    """Compare the change document against the platform's effective variables for the target env."""
+    """Pre-audit the change document before anything is promoted.
+
+    Three real checks, and the verdict only ever goes up:
+    1. variables in the document against the platform's effective variables for the target env;
+    2. red lines 01-06 against the service's registered assets and the document itself;
+    3. when the platform enabled it, a constrained LLM review that may raise the verdict.
+    BLOCK fails the step; red lines are not optional.
+    """
     target_env = str(step_config.get("target_env") or "preprod").strip().lower()
+    change_doc = run.change_doc or ""
     diff_report = run_qa_secondary_diff(
         db,
         app_id=run.app_id,
-        change_doc=run.change_doc or "",
+        change_doc=change_doc,
         version_ref=run.version_ref,
         target_env=target_env,
     )
@@ -66,22 +83,125 @@ def ai_doc_audit(db, *, run, step_config, app_obj, actor, ctx) -> StepOutcome:
         version_ref=run.version_ref,
         mask_secrets=True,
     )
-    verdict = diff_report["verdict"]
-    summary = diff_report["summary"]
-    return live_output(
-        [
-            f"[AUDIT] 变更文档比对完成 (env={target_env}, version={run.version_ref})",
-            f"[AUDIT] 结论={verdict}, 文档参数={summary['doc_keys_count']}, "
-            f"匹配={summary['matched_count']}, 不一致={summary['mismatched_count']}, "
-            f"平台生效变量数={len(effective_vars)}",
-        ],
-        {
-            "target_env": target_env,
-            "verdict": verdict,
-            "summary": summary,
-            "effective_variable_count": len(effective_vars),
+    redlines = run_redline_policies(service_name=app_obj.code, change_doc=change_doc)
+    audit: Dict[str, Any] = {
+        "verdict": max_verdict(diff_report["verdict"], redlines["verdict"]),
+        "variable_diff": {
+            "verdict": diff_report["verdict"],
+            "summary": diff_report["summary"],
+            "mismatched": diff_report["diffs"]["mismatched"],
+            "missing_in_platform": diff_report["diffs"]["missing_in_platform"],
+            "unverifiable": diff_report["diffs"]["unverifiable"],
         },
-    )
+        # Which red lines were really checked is part of the result, not a footnote.
+        "redlines": {
+            "verdict": redlines["verdict"],
+            "evaluated": redlines["evaluated"],
+            "not_evaluated": redlines["not_evaluated"],
+            "findings": redlines["findings"],
+        },
+        "evidence": redlines["evidence"],
+    }
+
+    summary = diff_report["summary"]
+    log_lines = [
+        f"[AUDIT] 变更文档变量比对完成 (env={target_env}, version={run.version_ref})",
+        f"[AUDIT] 结论={diff_report['verdict']}, 文档参数={summary['doc_keys_count']}, "
+        f"匹配={summary['matched_count']}, 不一致={summary['mismatched_count']}, "
+        f"平台缺失={summary['missing_in_platform_count']}, 无法核对={summary['unverifiable_count']}, "
+        f"平台生效变量数={len(effective_vars)}",
+        (
+            f"[AUDIT] 红线策略复核：命中 {len(redlines['findings'])} 项，"
+            f"已核验 {len(redlines['evaluated'])} 项，未核验 {len(redlines['not_evaluated'])} 项"
+        ),
+    ]
+    for finding in redlines["findings"]:
+        log_lines.append(
+            f"[AUDIT]   命中 {finding['redline']} ({finding['severity']}) "
+            f"{finding['category']}/{finding['key']}: {finding['note']}"
+        )
+    for item in redlines["not_evaluated"]:
+        log_lines.append(f"[AUDIT]   未核验 {item['redline']}（{item['title']}）: {item['reason']}")
+
+    reasons = _block_reasons(audit)
+    if reasons:
+        audit["llm"] = {"mode": "skipped", "verdict": None, "note": "确定性结论已为 BLOCK，未调用大模型"}
+    else:
+        # The model is shown the redacted document only: it never sees a secret value.
+        audit["llm"] = llm_assist(
+            service_name=app_obj.code,
+            redacted_doc=redact_change_doc(db, run.app_id, change_doc),
+            diffs=redlines["findings"],
+        )
+        if audit["llm"]["verdict"]:
+            audit["verdict"] = max_verdict(audit["verdict"], audit["llm"]["verdict"])
+            reasons = _block_reasons(audit)
+    log_lines.append(f"[AUDIT] 大模型补充研判: {audit['llm']['note']}")
+
+    output = {
+        "target_env": target_env,
+        "verdict": audit["verdict"],
+        "summary": summary,
+        "audit": audit,
+    }
+    log_lines.append(f"[AUDIT] 综合结论={audit['verdict']}")
+    if audit["verdict"] == "BLOCK":
+        return blocked_output(log_lines, output, detail="AI 变更文档预审结论为 BLOCK：" + "；".join(reasons))
+    return live_output(log_lines, output)
+
+
+def _block_reasons(audit: Dict[str, Any]) -> List[str]:
+    """Why the audit is blocked, in the caller's terms (empty when it is not)."""
+    reasons: List[str] = []
+    if audit["variable_diff"]["verdict"] == "BLOCK":
+        reasons.append("变更文档与平台生效变量不一致、缺失或自相矛盾")
+    hits = [f"{item['redline']}（{item['key']}）" for item in audit["redlines"]["findings"] if item["severity"] == "HIGH"]
+    if hits:
+        reasons.append("命中红线 " + "、".join(hits))
+    if audit.get("llm", {}).get("verdict") == "BLOCK":
+        reasons.append("大模型补充研判提升为 BLOCK")
+    return reasons
+
+
+def llm_assist(*, service_name: str, redacted_doc: str, diffs: List[dict]) -> Dict[str, Any]:
+    """Run the constrained LLM review when the release-audit module has it enabled.
+
+    ``verdict`` is None when the model's conclusion was not accepted; ``mode`` says whether the
+    model was disabled, answered, or failed (in which case the deterministic verdict stands).
+    """
+    store = ReleaseAuditDatabase(actor="pipeline-audit")
+    settings = store.get_settings()
+    if settings.get("llm_mode") != "openai_compatible" or not settings.get("llm_api_key"):
+        return {
+            "mode": "disabled",
+            "verdict": None,
+            "note": "未启用（结论完全由变量比对与红线策略生成）",
+        }
+    traces: List[dict] = []
+    try:
+        verdict, content = ReleaseAuditAgent(store, HybridRAGEngine(store)).assess_with_llm(
+            service_name=service_name,
+            deploy_doc="",
+            param_doc=redacted_doc,
+            diffs=diffs,
+            traces=traces,
+        )
+    except LLMClientError as exc:
+        return {
+            "mode": "fallback",
+            "verdict": None,
+            "note": f"调用失败，已按本地确定性结论处理（{exc}）",
+        }
+    note = (content or "").strip()[:1500]
+    if verdict is None:
+        note = "模型结论未被采纳（未完成环境核对或未按规范给出结论）" + (f"；模型输出：{note}" if note else "")
+    return {
+        "mode": "remote",
+        "verdict": verdict,
+        "model": settings.get("llm_model", ""),
+        "tool_calls": sum(1 for trace in traces if trace.get("type") == "tool_call"),
+        "note": note,
+    }
 
 
 def promote_image_step(db, *, run, step_config, app_obj, actor, ctx) -> StepOutcome:

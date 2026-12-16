@@ -32,6 +32,7 @@ from backend.services.executors.base import manual_output
 from backend.services.release_bundle_service import (
     _redact_secrets_in_text,
     freeze_release_bundle,
+    redact_change_doc,
     run_qa_secondary_diff,
     serialize_release_bundle,
 )
@@ -581,28 +582,27 @@ def _execute_single_step(
     if executor is None:
         # Nothing can run this step here. Say so and fail it; never invent a success.
         outcome = not_configured_outcome(step.step_type, mode)
-        step.logs = (step.logs + "\n" if step.logs else "") + outcome.logs
-        step.output_json = json.dumps(outcome.output, ensure_ascii=False)
-        _finish_step(step, "failed")
-        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=outcome.logs.splitlines()[0])
-
-    try:
-        outcome = executor(db, run=run, step_config=step_config, app_obj=app_obj, actor=actor, ctx=ctx)
-    except HTTPException as exc:
-        _fail_step(step, f"[ERROR] {exc.detail}")
-        raise
-    except Exception as exc:  # noqa: BLE001
-        _fail_step(step, f"[ERROR] {exc}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"流水线步骤 {step.step_name} 执行失败: {exc}",
-        ) from exc
+    else:
+        try:
+            outcome = executor(db, run=run, step_config=step_config, app_obj=app_obj, actor=actor, ctx=ctx)
+        except HTTPException as exc:
+            _fail_step(step, f"[ERROR] {exc.detail}")
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _fail_step(step, f"[ERROR] {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"流水线步骤 {step.step_name} 执行失败: {exc}",
+            ) from exc
 
     step.logs = (step.logs + "\n" if step.logs else "") + outcome.logs
     step.output_json = json.dumps(outcome.output, ensure_ascii=False)
     if outcome.status != "succeeded":
         _finish_step(step, "failed")
-        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=outcome.logs.splitlines()[0])
+        raise HTTPException(
+            status_code=outcome.failure_status,
+            detail=outcome.failure_detail or outcome.logs.splitlines()[-1],
+        )
     _finish_step(step, "succeeded")
     db.flush()
 
@@ -1077,7 +1077,7 @@ def serialize_pipeline_run(
         if bundle is not None:
             bundle_payload = serialize_release_bundle(bundle)
 
-    redacted_doc = _redact_secrets_in_text(db, run.app_id, run.change_doc or "")
+    redacted_doc = redact_change_doc(db, run.app_id, run.change_doc or "")
     redacted_summary = _redact_secrets_in_text(db, run.app_id, run.change_summary or "")
 
     result = {

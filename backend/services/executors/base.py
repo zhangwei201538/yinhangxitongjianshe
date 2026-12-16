@@ -16,7 +16,7 @@ through :func:`not_configured_outcome` and let the engine fail the step.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 EXECUTOR_LIVE = "live"
 EXECUTOR_SIMULATION = "simulation"
@@ -33,15 +33,32 @@ NOT_CONFIGURED_HINTS: Dict[str, str] = {
 
 @dataclass
 class StepOutcome:
-    """Result of one executed step. ``status`` is ``succeeded`` or ``failed``."""
+    """Result of one executed step.
+
+    ``status`` is ``succeeded`` or ``failed``. A failed step may say how the engine should refuse
+    it: ``failure_status`` is the HTTP status and ``failure_detail`` the message for the caller.
+    """
 
     status: str
     logs: str
     output: Dict[str, Any] = field(default_factory=dict)
+    failure_status: int = 501
+    failure_detail: Optional[str] = None
 
 
 def live_output(log_lines: List[str], output: Dict[str, Any]) -> StepOutcome:
     return StepOutcome("succeeded", "\n".join(log_lines), {"executor": EXECUTOR_LIVE, "simulated": False, **output})
+
+
+def blocked_output(log_lines: List[str], output: Dict[str, Any], *, detail: str, status: int = 400) -> StepOutcome:
+    """A real check ran and refused the release: the step fails with the caller-facing reason."""
+    return StepOutcome(
+        "failed",
+        "\n".join(log_lines),
+        {"executor": EXECUTOR_LIVE, "simulated": False, **output},
+        failure_status=status,
+        failure_detail=detail,
+    )
 
 
 def simulation_output(log_lines: List[str], output: Dict[str, Any]) -> StepOutcome:
@@ -74,4 +91,6 @@ def not_configured_outcome(step_type: str, mode: str) -> StepOutcome:
             "simulated": False,
             "step_type": step_type,
         },
+        failure_status=501,
+        failure_detail=f"步骤在{label}模式下没有可用的执行器，未执行任何操作",
     )

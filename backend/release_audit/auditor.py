@@ -386,6 +386,33 @@ class ReleaseAuditAgent:
             report_md=report_md,
         )
 
+    def assess_with_llm(
+        self,
+        *,
+        service_name: str,
+        deploy_doc: str,
+        param_doc: str,
+        diffs: list[dict[str, Any]],
+        traces: list[dict[str, Any]],
+        release_date: str = "",
+        pipeline: dict[str, Any] | None = None,
+    ) -> tuple[str | None, str]:
+        """受约束的大模型补充研判，供已有确定性结论的调用方复用（例如流水线的变更文档预审）。
+
+        与 run_audit 共用同一套约束：模型只能提升风险等级，且必须先成功调用环境核对工具，
+        否则返回 None；调用失败抛出 LLMClientError，由调用方按本地确定性结论处理。
+        """
+        return self._run_real_llm_loop(
+            settings=self.db.get_settings(),
+            service_name=service_name,
+            release_date=release_date,
+            pipeline=pipeline,
+            deploy_doc=deploy_doc,
+            param_doc=param_doc,
+            diffs=diffs,
+            traces=traces,
+        )
+
     # ---------- 文档与 Diff ----------
     @staticmethod
     def _finding(
