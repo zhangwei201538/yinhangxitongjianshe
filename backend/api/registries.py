@@ -146,20 +146,35 @@ def promote_image_endpoint(
 ):
     target_norm = (payload.target_env or "").strip().lower()
     if target_norm == "prod":
-        assert_app_role(db, current_user, payload.app_id, allowed_roles={"ops"}, env="prod")
-    elif target_norm == "preprod":
-        assert_app_role(
+        # 生产镜像只能由已通过测试签核 + 运维审批的流水线运行晋级。
+        # 独立接口没有任何 SoD 记录，因此对所有人（含 admin）关闭。
+        record_audit(
             db,
-            current_user,
-            payload.app_id,
-            allowed_roles={"dev", "qa", "ops"},
-            env="preprod",
+            username=current_user.username,
+            module="REGISTRY",
+            action="promote_denied",
+            target=f"app:{payload.app_id}/image:{payload.source_image_id}->prod",
+            detail="独立晋级接口不允许目标环境为 prod，生产晋级必须通过已审批的流水线运行",
+            client_ip=request.client.host if request.client else "127.0.0.1",
+            status="failed",
         )
-    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="生产镜像晋级必须通过已审批的流水线运行，不允许在此直接晋级到 prod",
+        )
+    if target_norm != "preprod":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"不支持的晋级目标环境: {payload.target_env}，允许值: preprod, prod",
         )
+
+    assert_app_role(
+        db,
+        current_user,
+        payload.app_id,
+        allowed_roles={"dev", "qa", "ops"},
+        env="preprod",
+    )
 
     promotion = promote_image(
         db,
@@ -251,13 +266,33 @@ def freeze_bundle_endpoint(
     # Only QA role (or global admin via assert_app_role) can sign off and freeze a release bundle
     assert_app_role(db, current_user, payload.app_id, allowed_roles={"qa"}, env="preprod")
 
+    change_doc = (payload.change_doc or "").strip()
+    if not change_doc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="冻结发布包必须提供变更文档，变更文档是测试二次比对的依据",
+        )
+    # 比对结论为 BLOCK 时不得冻结：声明值与平台不一致、缺失或文档自相矛盾。
+    pre_check = run_qa_secondary_diff(
+        db,
+        app_id=payload.app_id,
+        change_doc=change_doc,
+        version_ref=payload.version_ref,
+        target_env="preprod",
+    )
+    if pre_check["verdict"] == "BLOCK":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="测试文档二次比对结论为 BLOCK（存在参数不一致、缺失或冲突），不能冻结发布包",
+        )
+
     bundle = freeze_release_bundle(
         db,
         app_id=payload.app_id,
         version_ref=payload.version_ref,
         image_record_id=payload.image_record_id,
         change_summary=payload.change_summary,
-        change_doc=payload.change_doc,
+        change_doc=change_doc,
         qa_user=current_user,
         package_media=payload.package_media,
     )

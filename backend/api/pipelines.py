@@ -13,6 +13,7 @@ from backend.models.bank_platform import Application, PipelineRun, VisualPipelin
 from backend.models.models import User
 from backend.services.audit_service import record_audit
 from backend.services.visual_pipeline_service import (
+    ROLLBACKABLE_RUN_STATUSES,
     VALID_EXECUTION_MODES,
     enforce_sod_for_ops,
     enforce_sod_for_qa,
@@ -69,7 +70,7 @@ class OpsApproveBody(BaseModel):
 
 
 class RollbackBody(BaseModel):
-    reason: str = Field("", max_length=2000)
+    reason: str = Field(..., min_length=1, max_length=2000)
 
 
 # ---- Helpers ---------------------------------------------------------------------------------
@@ -90,6 +91,28 @@ def _validate_execution_mode(mode: str) -> str:
             detail=f"不支持的执行模式: {mode}，允许值: simulation, live",
         )
     return norm
+
+
+def _record_gate_denial(
+    db: Session,
+    request: Request,
+    *,
+    actor: User,
+    action: str,
+    run: PipelineRun,
+    reason: str,
+) -> None:
+    """Leave a trace when a release gate refuses an action (SoD conflict, wrong state...)."""
+    record_audit(
+        db,
+        username=actor.username,
+        module="PIPELINE",
+        action=action,
+        target=f"app:{run.app_id}/run:{run.id}",
+        detail=reason,
+        client_ip=request.client.host if request.client else "127.0.0.1",
+        status="failed",
+    )
 
 
 # ---- Templates & Catalog ---------------------------------------------------------------------
@@ -159,8 +182,21 @@ def qa_signoff_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
 
     # Review Focus #2: Hard SoD check BEFORE/REGARDLESS of global admin role
-    enforce_sod_for_qa(run, current_user)
+    try:
+        enforce_sod_for_qa(run, current_user)
+    except HTTPException as exc:
+        _record_gate_denial(
+            db, request, actor=current_user, action="qa_signoff_denied", run=run, reason=str(exc.detail)
+        )
+        raise
     assert_app_role(db, current_user, run.app_id, allowed_roles={"qa"}, env="preprod")
+
+    # 运行已携带变更文档时，签核环节不得替换它：冻结包必须与被审核的文档一致。
+    if payload.change_doc is not None and (run.change_doc or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该发布单已有变更文档，测试签核时不可替换；如需修改请重新发起发布",
+        )
 
     updated = qa_signoff_pipeline_run(
         db,
@@ -197,7 +233,13 @@ def ops_approve_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
 
     # Review Focus #2: Hard SoD check BEFORE/REGARDLESS of global admin role
-    enforce_sod_for_ops(run, current_user)
+    try:
+        enforce_sod_for_ops(run, current_user)
+    except HTTPException as exc:
+        _record_gate_denial(
+            db, request, actor=current_user, action="ops_approve_denied", run=run, reason=str(exc.detail)
+        )
+        raise
     assert_app_role(db, current_user, run.app_id, allowed_roles={"ops"}, env="prod")
 
     updated = ops_approve_pipeline_run(
@@ -237,11 +279,31 @@ def rollback_run_endpoint(
 
     assert_app_role(db, current_user, run.app_id, allowed_roles={"ops"}, env="prod")
 
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="回滚必须填写原因",
+        )
+    if run.status not in ROLLBACKABLE_RUN_STATUSES:
+        _record_gate_denial(
+            db,
+            request,
+            actor=current_user,
+            action="rollback_denied",
+            run=run,
+            reason=f"状态为 {run.status} 的发布单不可回滚，仅已结束（succeeded/failed）的发布单可回滚",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"当前发布单状态为 {run.status}，仅已结束（succeeded/failed）的发布单可回滚",
+        )
+
     updated = rollback_pipeline_run(
         db,
         run=run,
         actor=current_user,
-        reason=payload.reason,
+        reason=reason,
     )
 
     client_ip = request.client.host if request.client else "127.0.0.1"
@@ -251,7 +313,7 @@ def rollback_run_endpoint(
         module="PIPELINE",
         action="rollback_pipeline_run",
         target=f"app:{updated.app_id}/run:{updated.id}",
-        detail=f"version={updated.version_ref}, reason={payload.reason}",
+        detail=f"version={updated.version_ref}, reason={reason}",
         client_ip=client_ip,
     )
     return serialize_pipeline_run(db, updated, include_steps=True, include_bundle=True)
@@ -403,6 +465,13 @@ def delete_pipeline(
     if pipeline is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="可视化流水线不存在")
     assert_app_role(db, current_user, pipeline.app_id, allowed_roles={"dev", "ops"})
+
+    # 运行记录是发布审计链的一部分；删除流水线不得连带抹掉历史。
+    if db.query(PipelineRun.id).filter(PipelineRun.pipeline_id == pipeline_id).first() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该流水线已有运行记录，不可删除（运行历史属于发布审计记录）；如需停用请将执行模式保持不变并停止触发",
+        )
 
     app_id = pipeline.app_id
     name = pipeline.name

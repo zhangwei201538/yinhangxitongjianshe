@@ -32,6 +32,9 @@ from backend.services.variable_service import resolve_effective_variables
 
 VALID_EXECUTION_MODES = {"simulation", "live"}
 
+# 回滚只对已结束的发布单开放：进行中的发布应先取消，等待门禁的发布应由门禁方处理。
+ROLLBACKABLE_RUN_STATUSES = {"succeeded", "failed"}
+
 # 可点选积木步骤目录（前端零手写 YAML，直接点选/排序积木块）
 STEP_CATALOG: List[dict] = [
     {
