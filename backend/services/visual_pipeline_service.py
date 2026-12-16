@@ -19,6 +19,7 @@ from backend.core.database import SessionLocal
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
     Application,
+    ImageRecord,
     PipelineRun,
     PipelineStepRun,
     ReleaseBundle,
@@ -26,6 +27,7 @@ from backend.models.bank_platform import (
 )
 from backend.models.models import User
 from backend.services.audit_service import record_audit
+from backend.services.command_guard import assess_command
 from backend.services.executors import (
     EXECUTOR_SIMULATION,
     build_runtime_context,
@@ -51,6 +53,9 @@ ROLLBACKABLE_RUN_STATUSES = {"succeeded", "failed"}
 
 # 步骤尚未结束时可能处于的状态；取消或中断时这些步骤会被标记为 skipped。
 UNFINISHED_STEP_STATUSES = {"pending", "waiting", "running"}
+
+# These steps produce the image records a run is built on; without them a run needs an existing one.
+IMAGE_PRODUCING_STEP_TYPES = {"push_dev_image", "promote_image"}
 
 
 def pipeline_live_enabled() -> bool:
@@ -239,6 +244,10 @@ STEP_CONFIG_SCHEMAS: Dict[str, Dict[str, dict]] = {
         "deploy_mode": {"type": "enum", "values": ["paas_rolling", "batch_ssh"], "default": "paas_rolling"},
         "target_env": {"type": "enum", "values": ["dev", "preprod", "prod"], "default": "prod"},
         "hotfix": {"type": "bool", "default": False},
+        # Only a global admin may set or change a deploy command: it runs on real hosts.
+        "deploy_command": {"type": "text", "max_length": 2000, "default": ""},
+        "batch_ratio": {"type": "int", "min_value": 1, "max_value": 100, "default": 100},
+        "health_check_port": {"type": "int", "min_value": 1, "max_value": 65535, "default": None},
     },
     "publish_announcement": {
         "env": {"type": "enum", "values": ["dev", "preprod", "prod"], "default": "prod"},
@@ -566,12 +575,44 @@ def _validate_step_config(step_type: str, raw_cfg: Any, *, where: str) -> dict:
             cfg[key] = rule["default"]
             continue
         value = cfg[key]
-        if rule["type"] == "bool":
+        rule_type = rule["type"]
+        if rule_type == "bool":
             if not isinstance(value, bool):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"{where} ({step_type}) 配置 {key} 必须为布尔值",
                 )
+            continue
+        if rule_type == "int":
+            if value is None and rule.get("default", 0) is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or not (
+                rule["min_value"] <= value <= rule["max_value"]
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"{where} ({step_type}) 配置 {key} 必须为 {rule['min_value']} 到 "
+                        f"{rule['max_value']} 之间的整数"
+                    ),
+                )
+            continue
+        if rule_type == "text":
+            if not isinstance(value, str) or len(value) > rule["max_length"]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{where} ({step_type}) 配置 {key} 必须为不超过 {rule['max_length']} 字的文本",
+                )
+            if key == "deploy_command" and value.strip():
+                # A deploy command runs unattended: it cannot be one the batch engine would hold
+                # back for an interactive confirmation, nor one it refuses outright.
+                level, reasons = assess_command(value)
+                if level != "ok":
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"{where} 部署命令不可用：" + "；".join(reasons),
+                    )
+            cfg[key] = value.strip()
             continue
         norm = str(value).strip().lower()
         if norm not in rule["values"]:
@@ -722,8 +763,14 @@ def _fail_run(
     """
     if step is not None and step.status != "failed":
         _fail_step(step, error_line)
-    run.status = "failed"
-    run.finished_at = utc_now()
+    try:
+        db.refresh(run)
+    except Exception:  # noqa: BLE001 - the run row may not be persisted yet
+        pass
+    # A run the user cancelled stays cancelled; the failed step explains how it ended.
+    if run.status == "running":
+        run.status = "failed"
+    run.finished_at = run.finished_at or utc_now()
     db.commit()
     record_audit(
         db,
@@ -907,8 +954,13 @@ def create_pipeline_run(
     image_tag: Optional[str] = None,
     git_commit: Optional[str] = None,
     package_media: Optional[List[dict]] = None,
+    preprod_image_id: Optional[int] = None,
 ) -> tuple[PipelineRun, dict]:
-    """Put a new run and its step rows on record. Nothing is executed here."""
+    """Put a new run and its step rows on record. Nothing is executed here.
+
+    A pipeline that neither builds nor promotes an image must be given one that already exists in
+    preprod (built outside the pipeline); the QA gate then verifies and freezes that artifact.
+    """
     ver_norm = (version_ref or "").strip()
     if not ver_norm:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="version_ref 不能为空")
@@ -921,6 +973,32 @@ def create_pipeline_run(
     if not stages:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="流水线未配置任何执行阶段")
 
+    step_types = {step.get("step_type") for stage in stages for step in stage.get("steps", [])}
+    produces_image = bool(step_types & IMAGE_PRODUCING_STEP_TYPES)
+    attached_image: Optional[ImageRecord] = None
+    if preprod_image_id is not None:
+        if produces_image:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="该流水线会自行构建或晋级镜像，运行以它自己的镜像为准，触发时不可指定 preprod_image_id",
+            )
+        attached_image = db.query(ImageRecord).filter(
+            ImageRecord.id == preprod_image_id,
+            ImageRecord.app_id == pipeline.app_id,
+            ImageRecord.env == "preprod",
+        ).first()
+        if attached_image is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="preprod_image_id 必须是本应用已登记在准生产 (preprod) 的镜像记录",
+            )
+    elif not produces_image and (pipeline.execution_mode or "simulation") == "live":
+        # A real deployment has nothing to deploy otherwise; refuse now instead of at the gate.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该流水线没有构建或晋级镜像的步骤，触发真实执行时必须指定 preprod_image_id",
+        )
+
     now = utc_now()
     run = PipelineRun(
         pipeline_id=pipeline.id,
@@ -932,6 +1010,7 @@ def create_pipeline_run(
         execution_mode=pipeline.execution_mode or "simulation",
         submitted_by=actor.id,
         started_at=now,
+        preprod_image_id=attached_image.id if attached_image else None,
     )
     db.add(run)
     db.flush()
@@ -953,10 +1032,14 @@ def create_pipeline_run(
 
     ctx = {
         "app_code": app_obj.code,
-        "image_name": app_obj.code,
+        "image_name": attached_image.image_name if attached_image else app_obj.code,
         "image_tag": (image_tag or ver_norm).strip(),
-        "git_commit": (git_commit or f"sim-{run.id:04d}").strip(),
-        "image_digest": "",
+        "git_commit": (
+            git_commit
+            or (attached_image.git_commit if attached_image else None)
+            or f"sim-{run.id:04d}"
+        ).strip(),
+        "image_digest": attached_image.image_digest if attached_image else "",
         "package_media": package_media or [],
     }
     # Nothing has executed yet: the run is on record as ``running`` and the caller hands it to

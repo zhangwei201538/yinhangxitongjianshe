@@ -75,6 +75,8 @@ class PipelineTriggerBody(BaseModel):
     image_tag: Optional[str] = Field(None, max_length=128)
     git_commit: Optional[str] = Field(None, max_length=64)
     package_media: Optional[List[dict]] = None
+    # For pipelines that neither build nor promote an image: the preprod image to release.
+    preprod_image_id: Optional[int] = Field(None, ge=1)
 
 
 class QASignoffBody(BaseModel):
@@ -170,6 +172,48 @@ def _record_gate_denial(
     reason: str,
 ) -> None:
     _record_denial(db, request, actor=actor, action=action, target=f"app:{run.app_id}/run:{run.id}", reason=reason)
+
+
+def _deploy_commands(stages: Optional[List[dict]]) -> List[str]:
+    """Deploy commands carried by a stages definition (read from the raw request or stored JSON)."""
+    commands: List[str] = []
+    for stage in stages or []:
+        if not isinstance(stage, dict):
+            continue
+        for step in stage.get("steps", []) or []:
+            if isinstance(step, dict) and step.get("step_type") == "paas_or_batch_deploy":
+                command = (step.get("config") or {}).get("deploy_command")
+                if isinstance(command, str) and command.strip():
+                    commands.append(command.strip())
+    return commands
+
+
+def _guard_deploy_commands(
+    db: Session,
+    request: Request,
+    *,
+    actor: User,
+    app_id: int,
+    new_commands: List[str],
+    stored_commands: List[str],
+) -> None:
+    """Only a global admin may introduce or change a deploy command: it runs on real hosts.
+
+    Everyone else may keep the commands already configured (reorder steps, drop some) but cannot
+    add or alter one.
+    """
+    if actor.role == "admin" or sorted(new_commands) == sorted(stored_commands):
+        return
+    reason = "部署命令只能由全局管理员配置：应用级角色不得新增或修改 deploy_command"
+    _record_denial(
+        db,
+        request,
+        actor=actor,
+        action="deploy_command_denied",
+        target=f"app:{app_id}",
+        reason=reason,
+    )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
 
 
 def _resolve_execution_mode(mode: str, actor: User, *, db: Session, request: Request, target: str) -> str:
@@ -540,6 +584,14 @@ def create_pipeline(
         request=request,
         target=f"app:{payload.app_id}/pipeline:{payload.name.strip()}",
     )
+    _guard_deploy_commands(
+        db,
+        request,
+        actor=current_user,
+        app_id=payload.app_id,
+        new_commands=_deploy_commands(payload.stages),
+        stored_commands=[],
+    )
     tpl_key, stages = resolve_stages_from_input(
         template_key=payload.template_key,
         stages=payload.stages,
@@ -613,6 +665,14 @@ def update_pipeline(
             target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
         )
     if payload.stages is not None:
+        _guard_deploy_commands(
+            db,
+            request,
+            actor=current_user,
+            app_id=pipeline.app_id,
+            new_commands=_deploy_commands(payload.stages),
+            stored_commands=_deploy_commands(json.loads(pipeline.stages_json or "[]")),
+        )
         norm_stages = validate_and_normalize_stages(payload.stages)
         pipeline.stages_json = json.dumps(norm_stages, ensure_ascii=False)
         if payload.template_key is not None:
@@ -711,6 +771,7 @@ def trigger_pipeline_run_endpoint(
             image_tag=payload.image_tag,
             git_commit=payload.git_commit,
             package_media=payload.package_media,
+            preprod_image_id=payload.preprod_image_id,
         )
     except Exception:
         release_run_slot()
@@ -725,7 +786,10 @@ def trigger_pipeline_run_endpoint(
         module="PIPELINE",
         action="trigger_pipeline_run",
         target=f"app:{result['app_id']}/pipeline:{pipeline.id}/run:{result['id']}",
-        detail=f"version={result['version_ref']}, mode={result['execution_mode']}, status={result['status']}",
+        detail=(
+            f"version={result['version_ref']}, mode={result['execution_mode']}, status={result['status']}"
+            + (f", preprod_image_id={payload.preprod_image_id}" if payload.preprod_image_id else "")
+        ),
         client_ip=_client_ip(request),
     )
     return result

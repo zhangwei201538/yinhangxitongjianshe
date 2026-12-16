@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, Optional
 
-from backend.services.executors import common, simulation
+from backend.services.executors import batch_deploy, common, simulation
 from backend.services.executors.base import (
     EXECUTOR_LIVE,
     EXECUTOR_MANUAL,
@@ -37,7 +37,10 @@ SHARED_EXECUTORS: Dict[str, StepExecutor] = {
 }
 
 # 仅真实执行模式可用的执行器（接入新的真实执行器时在这里登记）。
-LIVE_ONLY_EXECUTORS: Dict[str, StepExecutor] = {}
+# 批量部署在真实模式下真的会到主机上执行；K8s 滚动发布尚无执行器，按未接入处理。
+LIVE_ONLY_EXECUTORS: Dict[str, StepExecutor] = {
+    "paas_or_batch_deploy": batch_deploy.live_batch_deploy,
+}
 
 EXECUTION_MODES = ("simulation", "live")
 
