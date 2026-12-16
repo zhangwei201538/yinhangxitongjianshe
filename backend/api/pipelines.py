@@ -5,7 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend.api.permissions import assert_app_role, get_user_authorized_app_ids
+from backend.api.permissions import (
+    assert_app_role,
+    get_user_authorized_app_ids,
+    get_user_role_env_grants,
+)
 from backend.core.database import get_db
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_now
@@ -15,20 +19,29 @@ from backend.services.audit_service import record_audit
 from backend.services.visual_pipeline_service import (
     ROLLBACKABLE_RUN_STATUSES,
     VALID_EXECUTION_MODES,
+    cancel_pipeline_run,
     enforce_sod_for_ops,
     enforce_sod_for_qa,
     list_pipeline_templates,
+    load_run_steps,
     ops_approve_pipeline_run,
+    pipeline_live_enabled,
     qa_signoff_pipeline_run,
     resolve_stages_from_input,
     rollback_pipeline_run,
     serialize_pipeline,
     serialize_pipeline_run,
+    serialize_step_run,
     trigger_pipeline_run,
     validate_and_normalize_stages,
 )
 
 router = APIRouter(prefix="/pipelines", tags=["可视化流水线与发布执行引擎 (Visual Pipelines)"])
+
+# 查看运行详情的角色。门禁动作（签核、审批、回滚、取消）另有各自的角色与环境要求。
+RUN_VIEWER_ROLES = {"dev", "qa", "ops", "viewer"}
+# 可以取消运行的角色与环境：与触发运行相同。
+RUN_CANCEL_ROLES = {"dev", "ops"}
 
 
 # ---- Schemas ---------------------------------------------------------------------------------
@@ -73,6 +86,10 @@ class RollbackBody(BaseModel):
     reason: str = Field(..., min_length=1, max_length=2000)
 
 
+class CancelBody(BaseModel):
+    reason: str = Field("", max_length=2000)
+
+
 # ---- Helpers ---------------------------------------------------------------------------------
 
 def _load_app_map(db: Session, app_ids: List[int]) -> dict[int, Application]:
@@ -83,14 +100,59 @@ def _load_app_map(db: Session, app_ids: List[int]) -> dict[int, Application]:
     return {r.id: r for r in rows}
 
 
-def _validate_execution_mode(mode: str) -> str:
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "127.0.0.1"
+
+
+def _load_run(db: Session, run_id: int) -> PipelineRun:
+    run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
+    return run
+
+
+def _validate_execution_mode(mode: str, actor: User) -> str:
     norm = (mode or "simulation").strip().lower()
     if norm not in VALID_EXECUTION_MODES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"不支持的执行模式: {mode}，允许值: simulation, live",
         )
+    if norm == "live":
+        # 真实执行会改动外部系统：平台开关默认关闭，打开后也只有全局管理员可以使用。
+        if not pipeline_live_enabled():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="平台未开启真实执行模式（PIPELINE_LIVE_ENABLED=false），流水线只能以演练模式运行",
+            )
+        if actor.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="真实执行模式仅全局管理员可设置",
+            )
     return norm
+
+
+def _record_denial(
+    db: Session,
+    request: Request,
+    *,
+    actor: User,
+    action: str,
+    target: str,
+    reason: str,
+) -> None:
+    """Leave a trace when a release control refuses an action (SoD conflict, wrong state...)."""
+    record_audit(
+        db,
+        username=actor.username,
+        module="PIPELINE",
+        action=action,
+        target=target,
+        detail=reason,
+        client_ip=_client_ip(request),
+        status="failed",
+    )
 
 
 def _record_gate_denial(
@@ -102,16 +164,59 @@ def _record_gate_denial(
     run: PipelineRun,
     reason: str,
 ) -> None:
-    """Leave a trace when a release gate refuses an action (SoD conflict, wrong state...)."""
-    record_audit(
+    _record_denial(db, request, actor=actor, action=action, target=f"app:{run.app_id}/run:{run.id}", reason=reason)
+
+
+def _resolve_execution_mode(mode: str, actor: User, *, db: Session, request: Request, target: str) -> str:
+    try:
+        return _validate_execution_mode(mode, actor)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            _record_denial(db, request, actor=actor, action="live_mode_denied", target=target, reason=str(exc.detail))
+        raise
+
+
+def compute_allowed_actions(db: Session, run: PipelineRun, actor: User) -> List[str]:
+    """What this caller may do with the run right now.
+
+    Same roles, environments and separation-of-duties rules as the endpoints below, so a button
+    the frontend shows from this list is a request the backend will accept.
+    """
+    grants = get_user_role_env_grants(db, actor, run.app_id)
+
+    def holds(role: str, env: str) -> bool:
+        return grants is None or (role, env) in grants
+
+    actions: List[str] = []
+    if run.status == "running" and (holds("dev", "dev") or holds("ops", "dev")):
+        actions.append("cancel")
+    if run.status == "waiting_qa" and actor.id != run.submitted_by and holds("qa", "preprod"):
+        actions.append("qa_signoff")
+    if (
+        run.status == "waiting_approval"
+        and actor.id not in (run.submitted_by, run.qa_signed_by)
+        and holds("ops", "prod")
+    ):
+        actions.append("ops_approve")
+    if run.status in ROLLBACKABLE_RUN_STATUSES and holds("ops", "prod"):
+        actions.append("rollback")
+    return actions
+
+
+def _serialize_run(
+    db: Session,
+    run: PipelineRun,
+    actor: User,
+    *,
+    include_steps: bool = True,
+    include_bundle: bool = True,
+) -> dict:
+    return serialize_pipeline_run(
         db,
-        username=actor.username,
-        module="PIPELINE",
-        action=action,
-        target=f"app:{run.app_id}/run:{run.id}",
-        detail=reason,
-        client_ip=request.client.host if request.client else "127.0.0.1",
-        status="failed",
+        run,
+        include_steps=include_steps,
+        include_bundle=include_bundle,
+        allowed_actions=compute_allowed_actions(db, run, actor),
     )
 
 
@@ -121,7 +226,7 @@ def _record_gate_denial(
 def get_pipeline_templates(
     _current_user: User = Depends(get_current_user),
 ):
-    """返回预置 3 套标准银行流水线模板及可点选积木步骤目录。"""
+    """返回预置 3 套标准银行流水线模板及可点选积木步骤目录（含每个步骤允许的配置键）。"""
     return list_pipeline_templates()
 
 
@@ -138,7 +243,7 @@ def list_pipeline_runs(
 ):
     q = db.query(PipelineRun)
     if app_id is not None:
-        assert_app_role(db, current_user, app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+        assert_app_role(db, current_user, app_id, allowed_roles=RUN_VIEWER_ROLES)
         q = q.filter(PipelineRun.app_id == app_id)
     else:
         auth_ids = get_user_authorized_app_ids(db, current_user)
@@ -153,7 +258,9 @@ def list_pipeline_runs(
         q = q.filter(PipelineRun.status == run_status.strip().lower())
 
     rows = q.order_by(PipelineRun.started_at.desc(), PipelineRun.id.desc()).limit(limit).all()
-    return [serialize_pipeline_run(db, r, include_steps=False, include_bundle=False) for r in rows]
+    return [
+        _serialize_run(db, r, current_user, include_steps=False, include_bundle=False) for r in rows
+    ]
 
 
 @router.get("/runs/{run_id}")
@@ -162,11 +269,63 @@ def get_pipeline_run_detail(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
-    assert_app_role(db, current_user, run.app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
-    return serialize_pipeline_run(db, run, include_steps=True, include_bundle=True)
+    run = _load_run(db, run_id)
+    assert_app_role(db, current_user, run.app_id, allowed_roles=RUN_VIEWER_ROLES)
+    return _serialize_run(db, run, current_user, include_steps=True, include_bundle=True)
+
+
+@router.get("/runs/{run_id}/steps")
+def list_pipeline_run_steps(
+    run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Steps of a run in execution order, with logs: the frontend polls this while a run executes."""
+    run = _load_run(db, run_id)
+    assert_app_role(db, current_user, run.app_id, allowed_roles=RUN_VIEWER_ROLES)
+    steps = load_run_steps(db, run.id)
+    actor_ids = {s.actor_user_id for s in steps if s.actor_user_id is not None}
+    user_map = (
+        {u.id: u.username for u in db.query(User).filter(User.id.in_(list(actor_ids))).all()}
+        if actor_ids
+        else {}
+    )
+    return [serialize_step_run(s, user_map) for s in steps]
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run_endpoint(
+    run_id: int,
+    payload: CancelBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    run = _load_run(db, run_id)
+    assert_app_role(db, current_user, run.app_id, allowed_roles=RUN_CANCEL_ROLES, env="dev")
+
+    if run.status != "running":
+        reason = f"状态为 {run.status} 的发布单不可取消，仅进行中 (running) 的发布单可取消"
+        _record_gate_denial(db, request, actor=current_user, action="cancel_denied", run=run, reason=reason)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
+
+    updated = cancel_pipeline_run(
+        db,
+        run=run,
+        actor=current_user,
+        reason=payload.reason,
+    )
+
+    record_audit(
+        db,
+        username=current_user.username,
+        module="PIPELINE",
+        action="cancel_pipeline_run",
+        target=f"app:{updated.app_id}/run:{updated.id}",
+        detail=f"version={updated.version_ref}, reason={(payload.reason or '').strip()}",
+        client_ip=_client_ip(request),
+    )
+    return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
 
 
 @router.post("/runs/{run_id}/qa-signoff")
@@ -177,9 +336,7 @@ def qa_signoff_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
+    run = _load_run(db, run_id)
 
     # Review Focus #2: Hard SoD check BEFORE/REGARDLESS of global admin role
     try:
@@ -207,7 +364,6 @@ def qa_signoff_endpoint(
         package_media_override=payload.package_media,
     )
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -215,9 +371,9 @@ def qa_signoff_endpoint(
         action="qa_signoff",
         target=f"app:{updated.app_id}/run:{updated.id}",
         detail=f"version={updated.version_ref}, bundle_id={updated.bundle_id}, status={updated.status}",
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
-    return serialize_pipeline_run(db, updated, include_steps=True, include_bundle=True)
+    return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
 
 
 @router.post("/runs/{run_id}/ops-approve")
@@ -228,9 +384,7 @@ def ops_approve_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
+    run = _load_run(db, run_id)
 
     # Review Focus #2: Hard SoD check BEFORE/REGARDLESS of global admin role
     try:
@@ -249,7 +403,6 @@ def ops_approve_endpoint(
         comment=payload.comment,
     )
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -260,9 +413,9 @@ def ops_approve_endpoint(
             f"version={updated.version_ref}, prod_image_id={updated.prod_image_id}, "
             f"bundle_id={updated.bundle_id}, announcement_id={updated.announcement_id}, status={updated.status}"
         ),
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
-    return serialize_pipeline_run(db, updated, include_steps=True, include_bundle=True)
+    return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
 
 
 @router.post("/runs/{run_id}/rollback")
@@ -273,9 +426,7 @@ def rollback_run_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线运行实例不存在")
+    run = _load_run(db, run_id)
 
     assert_app_role(db, current_user, run.app_id, allowed_roles={"ops"}, env="prod")
 
@@ -306,7 +457,6 @@ def rollback_run_endpoint(
         reason=reason,
     )
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -314,9 +464,9 @@ def rollback_run_endpoint(
         action="rollback_pipeline_run",
         target=f"app:{updated.app_id}/run:{updated.id}",
         detail=f"version={updated.version_ref}, reason={reason}",
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
-    return serialize_pipeline_run(db, updated, include_steps=True, include_bundle=True)
+    return _serialize_run(db, updated, current_user, include_steps=True, include_bundle=True)
 
 
 # ---- Pipeline CRUD & Trigger -----------------------------------------------------------------
@@ -330,7 +480,7 @@ def list_pipelines(
 ):
     q = db.query(VisualPipeline)
     if app_id is not None:
-        assert_app_role(db, current_user, app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+        assert_app_role(db, current_user, app_id, allowed_roles=RUN_VIEWER_ROLES)
         q = q.filter(VisualPipeline.app_id == app_id)
     else:
         auth_ids = get_user_authorized_app_ids(db, current_user)
@@ -358,7 +508,13 @@ def create_pipeline(
     if app_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标应用不存在")
 
-    mode = _validate_execution_mode(payload.execution_mode)
+    mode = _resolve_execution_mode(
+        payload.execution_mode,
+        current_user,
+        db=db,
+        request=request,
+        target=f"app:{payload.app_id}/pipeline:{payload.name.strip()}",
+    )
     tpl_key, stages = resolve_stages_from_input(
         template_key=payload.template_key,
         stages=payload.stages,
@@ -380,7 +536,6 @@ def create_pipeline(
     db.commit()
     db.refresh(pipeline)
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -388,7 +543,7 @@ def create_pipeline(
         action="create_pipeline",
         target=f"app:{app_obj.code}/pipeline:{pipeline.id}",
         detail=f"name={pipeline.name}, template={tpl_key}, mode={mode}",
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
     return serialize_pipeline(pipeline, app_obj)
 
@@ -402,7 +557,7 @@ def get_pipeline(
     pipeline = db.query(VisualPipeline).filter(VisualPipeline.id == pipeline_id).first()
     if pipeline is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="可视化流水线不存在")
-    assert_app_role(db, current_user, pipeline.app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+    assert_app_role(db, current_user, pipeline.app_id, allowed_roles=RUN_VIEWER_ROLES)
     app_obj = db.query(Application).filter(Application.id == pipeline.app_id).first()
     return serialize_pipeline(pipeline, app_obj)
 
@@ -425,7 +580,13 @@ def update_pipeline(
     if payload.description is not None:
         pipeline.description = payload.description.strip()
     if payload.execution_mode is not None:
-        pipeline.execution_mode = _validate_execution_mode(payload.execution_mode)
+        pipeline.execution_mode = _resolve_execution_mode(
+            payload.execution_mode,
+            current_user,
+            db=db,
+            request=request,
+            target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
+        )
     if payload.stages is not None:
         norm_stages = validate_and_normalize_stages(payload.stages)
         pipeline.stages_json = json.dumps(norm_stages, ensure_ascii=False)
@@ -441,7 +602,6 @@ def update_pipeline(
     db.refresh(pipeline)
 
     app_obj = db.query(Application).filter(Application.id == pipeline.app_id).first()
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -449,7 +609,7 @@ def update_pipeline(
         action="update_pipeline",
         target=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
         detail=f"name={pipeline.name}, mode={pipeline.execution_mode}",
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
     return serialize_pipeline(pipeline, app_obj)
 
@@ -478,7 +638,6 @@ def delete_pipeline(
     db.delete(pipeline)
     db.commit()
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -486,7 +645,7 @@ def delete_pipeline(
         action="delete_pipeline",
         target=f"app:{app_id}/pipeline:{pipeline_id}",
         detail=f"name={name}",
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
     return {"deleted": True, "id": pipeline_id}
 
@@ -504,6 +663,13 @@ def trigger_pipeline_run_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="可视化流水线不存在")
     assert_app_role(db, current_user, pipeline.app_id, allowed_roles={"dev", "ops"}, env="dev")
 
+    # 开关可能在流水线建成之后被关闭：真实执行流水线届时也不可触发。
+    if (pipeline.execution_mode or "simulation") == "live" and not pipeline_live_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="平台未开启真实执行模式（PIPELINE_LIVE_ENABLED=false），真实执行流水线不可触发",
+        )
+
     run = trigger_pipeline_run(
         db,
         pipeline=pipeline,
@@ -516,7 +682,6 @@ def trigger_pipeline_run_endpoint(
         package_media=payload.package_media,
     )
 
-    client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
         db,
         username=current_user.username,
@@ -524,6 +689,6 @@ def trigger_pipeline_run_endpoint(
         action="trigger_pipeline_run",
         target=f"app:{run.app_id}/pipeline:{pipeline.id}/run:{run.id}",
         detail=f"version={run.version_ref}, mode={run.execution_mode}, status={run.status}",
-        client_ip=client_ip,
+        client_ip=_client_ip(request),
     )
-    return serialize_pipeline_run(db, run, include_steps=True, include_bundle=True)
+    return _serialize_run(db, run, current_user, include_steps=True, include_bundle=True)

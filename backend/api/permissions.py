@@ -91,6 +91,21 @@ def get_user_authorized_app_ids(db: Session, user: User) -> Optional[Set[int]]:
     return {perm.app_id for perm in perms}
 
 
+def get_user_role_env_grants(db: Session, user: User, app_id: int) -> Optional[Set[tuple]]:
+    """(role, env) pairs the user currently holds on the app; None means global admin (everything).
+
+    Derived from the same permissions ``assert_app_role`` checks, so callers that *show* an action
+    as available cannot drift from the guard that *allows* it.
+    """
+    if user.role == "admin":
+        return None
+    grants: Set[tuple] = set()
+    for perm in get_user_active_permissions(db, user.id, app_id=app_id):
+        for env in _perm_env_set(perm.envs):
+            grants.add((perm.role.strip().lower(), env))
+    return grants
+
+
 # 应用负责人：总负责人（兼容字段）与 dev / qa / ops 三角色负责人，均可审批本应用的权限申请。
 ROLE_OWNER_FIELDS = (
     ("owner", "owner_user_id", "owner_username"),
