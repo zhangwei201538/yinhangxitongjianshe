@@ -658,11 +658,20 @@ def _execute_single_step(
             else None
         )
         image_digest = prod_img.image_digest if prod_img else ctx.get("image_digest", "")
-        hook_note = (
-            "已触发 K8s/Celery-SSH 真实部署挂钩"
-            if mode == "live"
-            else "本地模拟演练模式：模拟滚动更新与健康探针检查全部通过"
-        )
+        coolify_uuid = (app_obj.coolify_app_uuid or "").strip()
+        deployment_uuid = ""
+        if mode == "live" and deploy_mode == "paas_rolling" and coolify_uuid:
+            from backend.services.paas_integration_service import trigger_coolify_deploy
+
+            deploy_res = trigger_coolify_deploy(db, coolify_uuid)
+            deployment_uuid = deploy_res.get("deployment_uuid") or ""
+            hook_note = f"已派发 Coolify 真实部署 (app={coolify_uuid}, deployment_uuid={deployment_uuid})"
+        else:
+            hook_note = (
+                "已触发 K8s/Celery-SSH 真实部署挂钩"
+                if mode == "live"
+                else "本地模拟演练模式：模拟滚动更新与健康探针检查全部通过"
+            )
         step.logs = (
             f"[{mode.upper()}] 开始执行部署 (deploy_mode={deploy_mode}, env={target_env}, version={run.version_ref})\n"
             f"[{mode.upper()}] 注入生效变量数={len(effective_vars)}, 目标节点数={len(targets)}, digest={image_digest}\n"
@@ -677,7 +686,9 @@ def _execute_single_step(
                 "target_servers": targets,
                 "prod_image_id": run.prod_image_id,
                 "image_digest": image_digest,
-                "health_check": "passed",
+                "coolify_app_uuid": coolify_uuid,
+                "deployment_uuid": deployment_uuid,
+                "health_check": "dispatched" if deployment_uuid else "passed",
             },
             ensure_ascii=False,
         )

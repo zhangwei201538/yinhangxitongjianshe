@@ -11,6 +11,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from backend.core.crypto import EncryptedText
 from backend.core.database import Base
 from backend.core.time_utils import utc_now
 
@@ -35,6 +36,11 @@ class Application(Base):
     dev_registry = Column(String(256), default="")
     preprod_registry = Column(String(256), default="")
     prod_registry = Column(String(256), default="")
+
+    # PaaS / GitOps 外部联动绑定（Gitea / Coolify / Traefik）
+    gitea_repo = Column(String(256), default="")
+    coolify_app_uuid = Column(String(128), default="", index=True)
+    traefik_domain = Column(String(256), default="")
 
     # 系统架构图（支持 Mermaid 文本或上传图片）
     architecture_type = Column(String(32), default="mermaid")  # mermaid / image
@@ -571,3 +577,21 @@ class SoftwareDownload(Base):
     downloaded_at = Column(DateTime, default=utc_now, index=True)
 
     package = relationship("SoftwarePackage", back_populates="downloads")
+
+
+class PaasIntegration(Base):
+    """PaaS / GitOps 平台级集成配置（Gitea、Coolify、Traefik 代理）。"""
+
+    __tablename__ = "paas_integrations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    gitea_url = Column(String(512), default="")
+    gitea_token = Column(EncryptedText, default="")
+    coolify_url = Column(String(512), default="")
+    coolify_token = Column(EncryptedText, default="")
+    traefik_api_url = Column(String(512), default="")
+    enabled = Column(Boolean, nullable=False, default=True)
+    last_check_status = Column(String(64), default="")
+    last_check_at = Column(DateTime, nullable=True)
+    updated_by = Column(String(64), default="")
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)

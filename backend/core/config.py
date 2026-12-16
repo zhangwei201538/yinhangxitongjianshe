@@ -174,6 +174,13 @@ class Settings:
         """OPS_SECRET_KEY 是否仍为内置（公开）默认值/占位值。"""
         return "change" in self.SECRET_KEY or self.SECRET_KEY.startswith("aether-ops-cyberpunk")
 
+    # PaaS / GitOps 集成（Gitea + Gitea Actions + Coolify + Traefik）
+    GITEA_URL: str = os.getenv("OPS_GITEA_URL", "").strip().rstrip("/")
+    GITEA_TOKEN: str = os.getenv("OPS_GITEA_TOKEN", "").strip()
+    COOLIFY_URL: str = os.getenv("OPS_COOLIFY_URL", "").strip().rstrip("/")
+    COOLIFY_TOKEN: str = os.getenv("OPS_COOLIFY_TOKEN", "").strip()
+    TRAEFIK_API_URL: str = os.getenv("OPS_TRAEFIK_API_URL", "").strip().rstrip("/")
+
     def aam_active(self) -> bool:
         return bool(self.AAM_ENABLED or self.AAM_REQUIRED)
 

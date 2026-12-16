@@ -135,6 +135,9 @@ export interface BankApplication extends BankApplicationBasic {
   dev_registry: string
   preprod_registry: string
   prod_registry: string
+  gitea_repo?: string
+  coolify_app_uuid?: string
+  traefik_domain?: string
   architecture_type: 'mermaid' | 'image' | string
   architecture_mermaid: string
   architecture_image_url: string
@@ -162,6 +165,9 @@ export interface ApplicationCreatePayload {
   dev_registry?: string
   preprod_registry?: string
   prod_registry?: string
+  gitea_repo?: string
+  coolify_app_uuid?: string
+  traefik_domain?: string
   server_ids?: number[]
   servers?: AppServerBindPayload[]
 }
@@ -175,6 +181,9 @@ export interface ApplicationUpdatePayload {
   dev_registry?: string
   preprod_registry?: string
   prod_registry?: string
+  gitea_repo?: string
+  coolify_app_uuid?: string
+  traefik_domain?: string
   status?: string
 }
 

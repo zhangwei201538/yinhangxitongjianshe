@@ -15,6 +15,7 @@ import {
   PackageCheck,
   Plus,
   RefreshCw,
+  Rocket,
   ShieldCheck,
   Sliders,
   Trash2,
@@ -23,6 +24,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import VariableManagerPanel from '@/components/VariableManagerPanel.vue'
 import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
+import PaasGitopsPanel from '@/components/PaasGitopsPanel.vue'
 import { useLatestRequest } from '@/composables/usePolling'
 import {
   freezeReleaseBundle,
@@ -40,7 +42,7 @@ import { useAppContextStore } from '@/stores/appContext'
 import { useUiStore } from '@/stores/ui'
 import { fmtTime } from '@/utils/time'
 
-type HubTab = 'diff' | 'variables' | 'pipelines' | 'bundles'
+type HubTab = 'diff' | 'variables' | 'pipelines' | 'bundles' | 'paas'
 
 interface QaSecondaryDiffReport {
   app_id: number
@@ -434,6 +436,18 @@ watch(
             <Archive class="h-3.5 w-3.5" />
             <span>发布记录与冻结文档包</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="hub-tab-paas"
+            class="result-tab flex items-center gap-1.5"
+            :class="{ 'result-tab-active': activeTab === 'paas' }"
+            :aria-selected="activeTab === 'paas'"
+            @click="activeTab = 'paas'"
+          >
+            <Rocket class="h-3.5 w-3.5" />
+            <span>PaaS / GitOps 交付</span>
+          </button>
         </div>
       </div>
 
@@ -637,6 +651,9 @@ watch(
 
       <!-- TAB 3: Visual Pipeline Builder -->
       <VisualPipelineBuilder v-else-if="activeTab === 'pipelines'" :app-id="selectedAppId" />
+
+      <!-- TAB 5: PaaS / GitOps Delivery -->
+      <PaasGitopsPanel v-else-if="activeTab === 'paas'" />
 
       <!-- TAB 4: Release Runs & Frozen Bundles (3 Mandatory Sections) -->
       <div v-else class="space-y-4">

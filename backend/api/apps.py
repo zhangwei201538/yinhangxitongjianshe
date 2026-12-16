@@ -54,6 +54,9 @@ class ApplicationCreate(BaseModel):
     dev_registry: str = Field("", max_length=256)
     preprod_registry: str = Field("", max_length=256)
     prod_registry: str = Field("", max_length=256)
+    gitea_repo: str = Field("", max_length=256)
+    coolify_app_uuid: str = Field("", max_length=128)
+    traefik_domain: str = Field("", max_length=256)
     server_ids: Optional[List[int]] = None
     servers: Optional[List[AppServerBindItem]] = None
 
@@ -67,6 +70,9 @@ class ApplicationUpdate(BaseModel):
     dev_registry: Optional[str] = Field(None, max_length=256)
     preprod_registry: Optional[str] = Field(None, max_length=256)
     prod_registry: Optional[str] = Field(None, max_length=256)
+    gitea_repo: Optional[str] = Field(None, max_length=256)
+    coolify_app_uuid: Optional[str] = Field(None, max_length=128)
+    traefik_domain: Optional[str] = Field(None, max_length=256)
     status: Optional[str] = Field(None, max_length=32)
 
 
@@ -120,6 +126,9 @@ def _serialize_app_detail(
         "dev_registry": app_obj.dev_registry or "",
         "preprod_registry": app_obj.preprod_registry or "",
         "prod_registry": app_obj.prod_registry or "",
+        "gitea_repo": app_obj.gitea_repo or "",
+        "coolify_app_uuid": app_obj.coolify_app_uuid or "",
+        "traefik_domain": app_obj.traefik_domain or "",
         "architecture_type": app_obj.architecture_type or "mermaid",
         "architecture_mermaid": app_obj.architecture_mermaid or "",
         "architecture_image_url": app_obj.architecture_image_url or "",
@@ -410,6 +419,9 @@ def create_application(
         dev_registry=(payload.dev_registry or "").strip(),
         preprod_registry=(payload.preprod_registry or "").strip(),
         prod_registry=(payload.prod_registry or "").strip(),
+        gitea_repo=(payload.gitea_repo or "").strip(),
+        coolify_app_uuid=(payload.coolify_app_uuid or "").strip(),
+        traefik_domain=(payload.traefik_domain or "").strip(),
         created_by=current_user.username,
         created_at=now,
         updated_at=now,

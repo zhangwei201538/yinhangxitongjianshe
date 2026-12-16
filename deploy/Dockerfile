@@ -23,7 +23,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 WORKDIR /app
 
-RUN groupadd --gid 10001 aether \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 aether \
     && useradd --uid 10001 --gid aether --create-home --shell /usr/sbin/nologin aether
 
 COPY --from=python-build /wheels /wheels

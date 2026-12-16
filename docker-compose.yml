@@ -56,6 +56,11 @@ services:
       OPS_SSH_HOST_KEY_POLICY: ${OPS_SSH_HOST_KEY_POLICY:-tofu}
       OPS_DEMO_MODE: ${OPS_DEMO_MODE:-false}
       OPS_CORS_ORIGINS: ${OPS_CORS_ORIGINS:-http://127.0.0.1:8000}
+      OPS_GITEA_URL: ${OPS_GITEA_URL:-}
+      OPS_GITEA_TOKEN: ${OPS_GITEA_TOKEN:-}
+      OPS_COOLIFY_URL: ${OPS_COOLIFY_URL:-}
+      OPS_COOLIFY_TOKEN: ${OPS_COOLIFY_TOKEN:-}
+      OPS_TRAEFIK_API_URL: ${OPS_TRAEFIK_API_URL:-}
       # AAM SSO (OAuth2/OIDC). Defaults keep local login working without AAM configured.
       OPS_AAM_ENABLED: ${OPS_AAM_ENABLED:-false}
       OPS_AAM_REQUIRED: ${OPS_AAM_REQUIRED:-false}

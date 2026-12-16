@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, dashboard, observability, packages, permissions, pipelines, registries, release_audit, ssh, users, variables, wiki
+from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, dashboard, observability, paas, packages, permissions, pipelines, registries, release_audit, ssh, users, variables, wiki
 from backend.core.config import BASE_DIR, settings
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
@@ -279,6 +279,7 @@ app.include_router(collaborations.router, prefix=settings.API_PREFIX)
 app.include_router(collaborations.notifications_router, prefix=settings.API_PREFIX)
 app.include_router(wiki.router, prefix=settings.API_PREFIX)
 app.include_router(packages.router, prefix=settings.API_PREFIX)
+app.include_router(paas.router, prefix=settings.API_PREFIX)
 
 # Register WebSocket Routers
 app.include_router(ssh.router)

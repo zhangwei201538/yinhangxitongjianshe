@@ -298,6 +298,20 @@ def _m014_bank_platform_collab_wiki_packages_indexes(conn: Connection) -> None:
         )
 
 
+def _m015_paas_integration_bindings(conn: Connection) -> None:
+    inspector = inspect(conn)
+    if inspector.has_table("applications"):
+        add_column_if_missing(conn, "applications", "gitea_repo", "VARCHAR(256) DEFAULT ''")
+        add_column_if_missing(conn, "applications", "coolify_app_uuid", "VARCHAR(128) DEFAULT ''")
+        add_column_if_missing(conn, "applications", "traefik_domain", "VARCHAR(256) DEFAULT ''")
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_applications_coolify_app_uuid "
+                "ON applications (coolify_app_uuid)"
+            )
+        )
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -313,6 +327,7 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (12, "bank_platform_registry_bundle_indexes", _m012_bank_platform_registry_bundle_indexes),
     (13, "bank_platform_visual_pipeline_indexes", _m013_bank_platform_visual_pipeline_indexes),
     (14, "bank_platform_collab_wiki_packages_indexes", _m014_bank_platform_collab_wiki_packages_indexes),
+    (15, "paas_integration_bindings", _m015_paas_integration_bindings),
 ]
 
 
