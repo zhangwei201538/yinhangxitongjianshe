@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.permissions import assert_app_role, get_user_role_env_grants
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import Application, ImagePromotion, ImageRecord, ReleaseBundle
@@ -86,6 +87,8 @@ class BundleFreezeBody(BaseModel):
 def list_registry_images(
     app_id: int = Query(..., ge=1),
     env: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -109,7 +112,13 @@ def list_registry_images(
     q = db.query(ImageRecord).filter(ImageRecord.app_id == app_id)
     if env_norm is not None:
         q = q.filter(ImageRecord.env == env_norm)
-    rows = q.order_by(ImageRecord.created_at.desc(), ImageRecord.id.desc()).all()
+    q = q.order_by(ImageRecord.created_at.desc(), ImageRecord.id.desc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([serialize_image_record(r) for r in rows], current_page, size, total)
+    rows = q.all()
     return [serialize_image_record(r) for r in rows]
 
 
@@ -227,16 +236,23 @@ def promote_image_endpoint(
 @router.get("/promotions")
 def list_image_promotions(
     app_id: int = Query(..., ge=1),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     assert_app_role(db, current_user, app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
-    rows = (
+    q = (
         db.query(ImagePromotion)
         .filter(ImagePromotion.app_id == app_id)
         .order_by(ImagePromotion.created_at.desc(), ImagePromotion.id.desc())
-        .all()
     )
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([serialize_image_promotion(r) for r in rows], current_page, size, total)
+    rows = q.all()
     return [serialize_image_promotion(r) for r in rows]
 
 
@@ -341,6 +357,8 @@ def freeze_bundle_endpoint(
 def list_release_bundles(
     app_id: int = Query(..., ge=1),
     version_ref: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -349,7 +367,15 @@ def list_release_bundles(
     q = db.query(ReleaseBundle).filter(ReleaseBundle.app_id == app_id)
     if version_ref is not None and version_ref.strip() != "":
         q = q.filter(ReleaseBundle.version_ref == version_ref.strip())
-    rows = q.order_by(ReleaseBundle.created_at.desc(), ReleaseBundle.id.desc()).all()
+    q = q.order_by(ReleaseBundle.created_at.desc(), ReleaseBundle.id.desc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope(
+            [serialize_release_bundle(b, restricted=restricted) for b in rows], current_page, size, total
+        )
+    rows = q.all()
     return [serialize_release_bundle(b, restricted=restricted) for b in rows]
 
 

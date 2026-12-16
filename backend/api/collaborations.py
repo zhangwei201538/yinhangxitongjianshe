@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from backend.api.permissions import assert_app_role, get_user_authorized_app_ids
 from backend.api.wiki import make_unique_wiki_slug, serialize_wiki_page
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
@@ -213,6 +214,8 @@ def list_collaborations(
     app_id: Optional[int] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
     severity: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -224,6 +227,8 @@ def list_collaborations(
         auth_app_ids = get_user_authorized_app_ids(db, current_user)
         if auth_app_ids is not None:
             if not auth_app_ids:
+                if wants_paging(page, page_size):
+                    return paged_envelope([], page or 1, page_size or 20, 0)
                 return []
             query = query.filter(AlertCollaboration.app_id.in_(auth_app_ids))
 
@@ -245,7 +250,17 @@ def list_collaborations(
             )
         query = query.filter(AlertCollaboration.severity == sev)
 
-    rows = query.order_by(AlertCollaboration.created_at.desc(), AlertCollaboration.id.desc()).all()
+    query = query.order_by(AlertCollaboration.created_at.desc(), AlertCollaboration.id.desc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(query, current_page, size)
+        app_map = _load_app_map(db, [r.app_id for r in rows])
+        user_map = _load_user_map(db, [r.assignee_user_id for r in rows])
+        return paged_envelope(
+            [_serialize_collaboration(r, app_map, user_map) for r in rows], current_page, size, total
+        )
+    rows = query.all()
     app_map = _load_app_map(db, [r.app_id for r in rows])
     user_map = _load_user_map(db, [r.assignee_user_id for r in rows])
     return [_serialize_collaboration(r, app_map, user_map) for r in rows]

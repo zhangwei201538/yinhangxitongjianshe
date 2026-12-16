@@ -11,6 +11,7 @@ from backend.api.permissions import (
     get_user_role_env_grants,
 )
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_now
 from backend.models.bank_platform import Application, PipelineRun, VisualPipeline
@@ -580,9 +581,14 @@ def rollback_run_endpoint(
 @router.get("/")
 def list_pipelines(
     app_id: Optional[int] = Query(None, ge=1),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    paging = wants_paging(page, page_size)
+    current_page = page or 1
+    size = page_size or 20
     q = db.query(VisualPipeline)
     if app_id is not None:
         assert_app_role(db, current_user, app_id, allowed_roles=RUN_VIEWER_ROLES)
@@ -591,10 +597,17 @@ def list_pipelines(
         auth_ids = get_user_authorized_app_ids(db, current_user)
         if auth_ids is not None:
             if not auth_ids:
-                return []
+                return paged_envelope([], current_page, size, 0) if paging else []
             q = q.filter(VisualPipeline.app_id.in_(list(auth_ids)))
 
-    rows = q.order_by(VisualPipeline.created_at.desc(), VisualPipeline.id.desc()).all()
+    q = q.order_by(VisualPipeline.created_at.desc(), VisualPipeline.id.desc())
+    if paging:
+        rows, total = paginate_query(q, current_page, size)
+        app_map = _load_app_map(db, [r.app_id for r in rows])
+        return paged_envelope(
+            [serialize_pipeline(r, app_map.get(r.app_id)) for r in rows], current_page, size, total
+        )
+    rows = q.all()
     app_map = _load_app_map(db, [r.app_id for r in rows])
     return [serialize_pipeline(r, app_map.get(r.app_id)) for r in rows]
 

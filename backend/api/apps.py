@@ -20,7 +20,7 @@ from backend.api.permissions import (
     is_permission_active,
     to_naive_utc,
 )
-from backend.core.config import DATA_DIR
+from backend.core.config import DATA_DIR, settings
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user, require_operator
@@ -36,9 +36,32 @@ from backend.services.audit_service import record_audit
 
 router = APIRouter(prefix="/apps", tags=["应用档案与 CMDB 纳管 (Applications)"])
 
-ARCH_UPLOAD_DIR = DATA_DIR / "uploads" / "architecture"
+# Upload root comes from configuration (the platform's UPLOAD_DIR, falling back to the
+# historical location); resolved at call time so a configured/testing directory always wins.
+_LEGACY_ARCH_UPLOAD_DIR = DATA_DIR / "uploads" / "architecture"
 ALLOWED_ARCH_EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg"}
 MAX_ARCH_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _arch_upload_dir() -> Path:
+    root = getattr(settings, "UPLOAD_DIR", None) or (DATA_DIR / "uploads")
+    return Path(root) / "architecture"
+
+
+def _detect_arch_image_type(data: bytes):
+    """Decide the image type from its bytes: (allowed extensions, canonical extension) or None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return {".png"}, "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return {".jpg", ".jpeg"}, "jpg"
+    head = data[:1024].lstrip(b"\xef\xbb\xbf \t\r\n")
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        return {".svg"}, "svg"
+    return None
 
 # 规范 §7.1：负责人、三库地址、状态、等级仅全局 admin 可改；应用级 ops 只能改描述性字段。
 ADMIN_ONLY_APP_FIELDS = (
@@ -730,6 +753,8 @@ def list_application_servers(
 @router.get("/{app_id}/members")
 def list_application_members(
     app_id: int,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -791,7 +816,12 @@ def list_application_members(
         entry["expires_at"] = utc_iso_z(entry["expires_at"])
         entry["owner_roles"] = get_app_owner_roles(app_obj, user_id)
         result.append(entry)
-    return result
+    if not wants_paging(page, page_size):
+        return result
+    current_page = page or 1
+    size = page_size or 20
+    start = (current_page - 1) * size
+    return paged_envelope(result[start : start + size], current_page, size, len(result))
 
 
 @router.post("/{app_id}/servers")
@@ -874,7 +904,7 @@ def update_application_architecture(
 
 
 @router.post("/{app_id}/architecture/upload")
-async def upload_application_architecture_image(
+def upload_application_architecture_image(
     app_id: int,
     request: Request,
     file: UploadFile = File(...),
@@ -892,7 +922,7 @@ async def upload_application_architecture_image(
             detail=f"不支持的架构图格式: {ext or '(无扩展名)'}，仅支持 PNG/SVG/JPG",
         )
 
-    content = await file.read(MAX_ARCH_UPLOAD_BYTES + 1)
+    content = file.file.read(MAX_ARCH_UPLOAD_BYTES + 1)
     if len(content) == 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传文件为空")
     if len(content) > MAX_ARCH_UPLOAD_BYTES:
@@ -900,16 +930,26 @@ async def upload_application_architecture_image(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="架构图文件过大，最大支持 10MB",
         )
+    # The declared extension must match what the bytes really are.
+    detected = _detect_arch_image_type(content)
+    if detected is None or ext not in detected[0]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="文件内容与扩展名不符：架构图必须是真实的 PNG / JPG / SVG 文件",
+        )
+    canonical_ext = detected[1]
 
-    ARCH_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    stored_name = f"app_{app_id}_{uuid.uuid4().hex}{ext}"
-    dest_path = (ARCH_UPLOAD_DIR / stored_name).resolve()
-    if not dest_path.is_relative_to(ARCH_UPLOAD_DIR.resolve()):
+    upload_dir = _arch_upload_dir()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"app_{app_id}_{uuid.uuid4().hex}.{canonical_ext}"
+    dest_path = (upload_dir / stored_name).resolve()
+    if not dest_path.is_relative_to(upload_dir.resolve()):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法文件路径")
     dest_path.write_bytes(content)
 
     app_obj.architecture_type = "image"
-    app_obj.architecture_image_path = str(dest_path)
+    # Only the file name is stored: the directory is configuration, not data.
+    app_obj.architecture_image_path = stored_name
     app_obj.architecture_image_url = f"/api/v1/apps/{app_id}/architecture/image"
     app_obj.updated_at = utc_now()
     db.commit()
@@ -945,27 +985,39 @@ def get_application_architecture_image(
     app_obj = _get_app_or_404(db, app_id)
     if not app_obj.architecture_image_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该应用尚未上传架构图片")
-    target = Path(app_obj.architecture_image_path).resolve()
-    if not target.is_file() or not target.is_relative_to(ARCH_UPLOAD_DIR.resolve()):
+    stored = app_obj.architecture_image_path
+    # New rows hold a plain file name; older rows hold an absolute path from the old scheme.
+    target = Path(stored).resolve() if Path(stored).is_absolute() else (_arch_upload_dir() / stored).resolve()
+    allowed_roots = {_arch_upload_dir().resolve(), _LEGACY_ARCH_UPLOAD_DIR.resolve()}
+    if not target.is_file() or not any(target.is_relative_to(root) for root in allowed_roots):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="架构图片文件不存在")
-    headers = {"Content-Security-Policy": "sandbox"} if target.suffix.lower() == ".svg" else None
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"}
+    if target.suffix.lower() == ".svg":
+        headers["Content-Security-Policy"] = "sandbox"
     return FileResponse(str(target), headers=headers)
 
 
 @router.get("/{app_id}/announcements")
 def list_application_announcements(
     app_id: int,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     assert_app_role(db, current_user, app_id)
     _get_app_or_404(db, app_id)
-    rows = (
+    q = (
         db.query(AppAnnouncement)
         .filter(AppAnnouncement.app_id == app_id)
         .order_by(AppAnnouncement.is_pinned.desc(), AppAnnouncement.created_at.desc(), AppAnnouncement.id.desc())
-        .all()
     )
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([_serialize_announcement(item) for item in rows], current_page, size, total)
+    rows = q.all()
     return [_serialize_announcement(item) for item in rows]
 
 

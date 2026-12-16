@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from functools import lru_cache
+
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -109,6 +111,12 @@ def _load_app_or_404(db: Session, app_id: int) -> Application:
     return app_obj
 
 
+@lru_cache(maxsize=512)
+def _decrypt_secret_cached(cipher_text: str) -> str:
+    """Decrypting a ciphertext is deterministic and slow; the set of secrets is still queried fresh."""
+    return decrypt_text(cipher_text)
+
+
 def _redact_secrets_in_text(db: Session, app_id: int, text: str) -> str:
     """Replace any known secret variable plaintext values for app_id with ***MASKED***."""
     if not text:
@@ -121,7 +129,8 @@ def _redact_secrets_in_text(db: Session, app_id: int, text: str) -> str:
     redacted = text
     secret_values: List[str] = []
     for row in secret_rows:
-        plain = decrypt_text(row.value_enc or "")
+        cipher_text = row.value_enc or ""
+        plain = _decrypt_secret_cached(cipher_text) if cipher_text else ""
         if plain and plain != MASKED_SECRET:
             secret_values.append(plain)
     # Replace longest secrets first to avoid partial substring issues

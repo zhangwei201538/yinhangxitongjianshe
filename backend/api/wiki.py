@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.api.permissions import assert_app_role
 from backend.core.config import BASE_DIR, settings
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import Application, WikiImage, WikiPage, WikiPageVersion
@@ -179,6 +180,8 @@ def list_wiki_pages(
     q: Optional[str] = Query(None, description="全文检索关键词（匹配标题与正文）"),
     category: Optional[str] = Query(None, description="页面分类筛选"),
     view: str = Query("list", description="返回形态: list | tree"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -215,6 +218,13 @@ def list_wiki_pages(
             "total": len(pages),
             "items": _build_wiki_tree(pages),
         }
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        start = (current_page - 1) * size
+        return paged_envelope(
+            [serialize_wiki_page(p) for p in pages[start : start + size]], current_page, size, len(pages)
+        )
     return {
         "app_id": app_id,
         "view": "list",

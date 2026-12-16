@@ -387,6 +387,8 @@ def submit_permission_request(
 
 @router.get("/requests/mine")
 def list_my_permission_requests(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -396,12 +398,21 @@ def list_my_permission_requests(
         .order_by(PermissionRequest.created_at.desc(), PermissionRequest.id.desc())
         .all()
     )
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        start = (current_page - 1) * size
+        page_rows = rows[start : start + size]
+        app_map = _load_app_map(db, [r.app_id for r in page_rows])
+        return paged_envelope([_serialize_request(r, app_map) for r in page_rows], current_page, size, len(rows))
     app_map = _load_app_map(db, [r.app_id for r in rows])
     return [_serialize_request(r, app_map) for r in rows]
 
 
 @router.get("/requests/pending")
 def list_pending_permission_requests(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -418,6 +429,13 @@ def list_pending_permission_requests(
         q = q.filter(PermissionRequest.app_id.in_(owned_app_ids))
 
     rows = q.order_by(PermissionRequest.created_at.desc(), PermissionRequest.id.desc()).all()
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        start = (current_page - 1) * size
+        page_rows = rows[start : start + size]
+        app_map = _load_app_map(db, [r.app_id for r in page_rows])
+        return paged_envelope([_serialize_request(r, app_map) for r in page_rows], current_page, size, len(rows))
     app_map = _load_app_map(db, [r.app_id for r in rows])
     return [_serialize_request(r, app_map) for r in rows]
 
