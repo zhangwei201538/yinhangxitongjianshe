@@ -202,7 +202,7 @@ def _wait_status(client: TestClient, run_id: int, headers: dict, wanted: set[str
 
 
 def _approve_to_deploy(client: TestClient, run_id: int, headers: dict, qa_name: str, ops_headers: dict) -> dict:
-    """Sign off and approve; return the run once the background deployment is over."""
+    """Sign off and approve; return the run (read as the approver) once the deployment is over."""
     _wait_status(client, run_id, headers, {"waiting_qa"})
     signed = client.post(
         f"{RUN_PATH.format(run_id)}/qa-signoff", headers=_login(client, qa_name), json={"comment": "通过"}
@@ -211,7 +211,8 @@ def _approve_to_deploy(client: TestClient, run_id: int, headers: dict, qa_name: 
     _wait_status(client, run_id, headers, {"waiting_approval"})
     approved = client.post(f"{RUN_PATH.format(run_id)}/ops-approve", headers=ops_headers, json={"comment": "通过"})
     assert approved.status_code == 200, approved.text
-    return _wait_status(client, run_id, headers, {"succeeded", "failed", "cancelled"})
+    # Read the outcome as the approver: only a caller with prod access sees which hosts were touched.
+    return _wait_status(client, run_id, ops_headers, {"succeeded", "failed", "cancelled"})
 
 
 def _deploy_step(detail: dict) -> dict:

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import hmac
 import logging
 import math
+import os
 import posixpath
 import re
 from pathlib import Path
@@ -21,14 +22,21 @@ from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, 
 from backend.core.config import BASE_DIR, settings
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
-from backend.core.security import get_optional_user
+from backend.core.security import get_current_user, get_optional_user
 from backend.core.state_store import state_backend_is_shared
 from backend.models.models import User
 from backend.services.log_service import log_relay_loop
 from backend.services.monitor_service import background_monitor_loop, get_prometheus_metrics_bytes
 from backend.services.seed_service import seed_initial_data
 from backend.services.syslog_service import start_syslog_receiver
-from backend.services.visual_pipeline_service import mark_interrupted_runs, shutdown_pipeline_executor
+from backend.services.executors import executor_label
+from backend.services.visual_pipeline_service import (
+    STEP_CATALOG_MAP,
+    mark_interrupted_runs,
+    pipeline_live_enabled,
+    shutdown_pipeline_executor,
+)
+from backend.release_audit.db import ReleaseAuditDatabase
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -294,6 +302,37 @@ app.include_router(ssh.router)
 @app.get("/health", tags=["系统状态"])
 def health_check():
     return {"status": "healthy", "app": settings.APP_NAME, "version": settings.APP_VERSION}
+
+
+def _registry_mode() -> str:
+    configured = getattr(settings, "REGISTRY_MODE", None) or os.getenv("OPS_REGISTRY_MODE", "simulation")
+    return "harbor" if str(configured).strip().lower() == "harbor" else "simulation"
+
+
+def _ai_audit_capability() -> dict:
+    """What the AI assistant can do right now: a real model only when one is configured."""
+    try:
+        settings_map = ReleaseAuditDatabase(actor="capabilities").get_settings()
+        llm_ready = settings_map.get("llm_mode") == "openai_compatible" and bool(settings_map.get("llm_api_key"))
+    except Exception:  # noqa: BLE001 - capabilities must still answer if the audit store is unavailable
+        llm_ready = False
+    return {"llm_mode": "remote" if llm_ready else "mock", "block_on_fail": True}
+
+
+@app.get(f"{settings.API_PREFIX}/system/capabilities", tags=["系统状态"])
+def system_capabilities(_current_user: User = Depends(get_current_user)):
+    """What this deployment can really do; the frontend reads this instead of hard-coded flags."""
+    registry_mode = _registry_mode()
+    executors = {step_type: executor_label(step_type, "live") for step_type in STEP_CATALOG_MAP}
+    executors["promote_image"] = "live" if registry_mode == "harbor" else "simulation"
+    executors["paas_or_batch_deploy"] = {"paas_rolling": "not_configured", "batch_ssh": "live"}
+    return {
+        "app_version": settings.APP_VERSION,
+        "registry_mode": registry_mode,
+        "pipeline_live_enabled": pipeline_live_enabled(),
+        "ai_audit": _ai_audit_capability(),
+        "executors": executors,
+    }
 
 
 @app.get("/health/ready", tags=["系统状态"])

@@ -252,6 +252,19 @@ def compute_allowed_actions(db: Session, run: PipelineRun, actor: User) -> List[
     return actions
 
 
+def run_visibility(db: Session, run: PipelineRun, actor: User) -> tuple[bool, bool]:
+    """(bundle_visible, prod_targets_visible) for this caller on this run.
+
+    The frozen bundle needs preprod access; which production hosts a deployment touched needs
+    prod access. Global admin sees everything.
+    """
+    grants = get_user_role_env_grants(db, actor, run.app_id)
+    if grants is None:
+        return True, True
+    envs = {env for _role, env in grants}
+    return ("preprod" in envs), ("prod" in envs)
+
+
 def _serialize_run(
     db: Session,
     run: PipelineRun,
@@ -260,12 +273,15 @@ def _serialize_run(
     include_steps: bool = True,
     include_bundle: bool = True,
 ) -> dict:
+    bundle_visible, prod_targets_visible = run_visibility(db, run, actor)
     return serialize_pipeline_run(
         db,
         run,
         include_steps=include_steps,
         include_bundle=include_bundle,
         allowed_actions=compute_allowed_actions(db, run, actor),
+        bundle_visible=bundle_visible,
+        prod_targets_visible=prod_targets_visible,
     )
 
 
@@ -352,6 +368,7 @@ def list_pipeline_run_steps(
     """Steps of a run in execution order, with logs: the frontend polls this while a run executes."""
     run = _load_run(db, run_id)
     assert_app_role(db, current_user, run.app_id, allowed_roles=RUN_VIEWER_ROLES)
+    _bundle_visible, prod_targets_visible = run_visibility(db, run, current_user)
     steps = load_run_steps(db, run.id)
     actor_ids = {s.actor_user_id for s in steps if s.actor_user_id is not None}
     user_map = (
@@ -359,7 +376,7 @@ def list_pipeline_run_steps(
         if actor_ids
         else {}
     )
-    return [serialize_step_run(s, user_map) for s in steps]
+    return [serialize_step_run(s, user_map, mask_targets=not prod_targets_visible) for s in steps]
 
 
 @router.post("/runs/{run_id}/cancel")

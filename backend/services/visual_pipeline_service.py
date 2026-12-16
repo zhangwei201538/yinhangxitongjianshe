@@ -1308,10 +1308,39 @@ def serialize_pipeline(pipeline: VisualPipeline, app_obj: Optional[Application] 
     }
 
 
-def serialize_step_run(step: PipelineStepRun, user_map: Optional[Dict[int, str]] = None) -> dict:
+def mask_prod_targets(output: dict) -> dict:
+    """Hide which production hosts a deployment step touched; needs prod access to see them."""
+    masked = dict(output)
+    if "target_servers" in masked:
+        masked["target_servers"] = []
+        masked["target_servers_restricted"] = True
+    if isinstance(masked.get("batches"), list):
+        batches = []
+        for batch in masked["batches"]:
+            if not isinstance(batch, dict) or "hosts" not in batch:
+                batches.append(batch)
+                continue
+            item = dict(batch)
+            item["hosts"] = []
+            item["hosts_restricted"] = True
+            health = item.get("health_check")
+            if isinstance(health, dict) and health.get("failed_hosts"):
+                health = dict(health)
+                health["failed_hosts"] = []
+                item["health_check"] = health
+            batches.append(item)
+        masked["batches"] = batches
+    return masked
+
+
+def serialize_step_run(
+    step: PipelineStepRun, user_map: Optional[Dict[int, str]] = None, *, mask_targets: bool = False
+) -> dict:
     output = _safe_json_loads(step.output_json, {})
     if not isinstance(output, dict):
         output = {}
+    if mask_targets:
+        output = mask_prod_targets(output)
     executor = str(output.get("executor") or "")
     return {
         "id": step.id,
@@ -1349,8 +1378,15 @@ def serialize_pipeline_run(
     include_steps: bool = True,
     include_bundle: bool = True,
     allowed_actions: Optional[List[str]] = None,
+    bundle_visible: bool = True,
+    prod_targets_visible: bool = True,
 ) -> dict:
-    """Serialize a run. ``allowed_actions`` is computed by the API layer, which knows the caller."""
+    """Serialize a run.
+
+    ``allowed_actions`` and the two visibility flags are decided by the API layer, which knows the
+    caller: without preprod access the frozen bundle is withheld (``bundle_restricted``), without
+    prod access the production hosts of a deployment step are withheld.
+    """
     user_ids = {uid for uid in (run.submitted_by, run.qa_signed_by, run.ops_approved_by) if uid is not None}
     steps: List[PipelineStepRun] = []
     if include_steps:
@@ -1366,10 +1402,11 @@ def serialize_pipeline_run(
             user_map[u.id] = u.username
 
     bundle_payload = None
-    if include_bundle and run.bundle_id is not None:
+    if include_bundle and run.bundle_id is not None and bundle_visible:
         bundle = db.query(ReleaseBundle).filter(ReleaseBundle.id == run.bundle_id).first()
         if bundle is not None:
             bundle_payload = serialize_release_bundle(bundle)
+    bundle_restricted = run.bundle_id is not None and not bundle_visible
 
     redacted_doc = redact_change_doc(db, run.app_id, run.change_doc or "")
     redacted_summary = _redact_secrets_in_text(db, run.app_id, run.change_summary or "")
@@ -1395,12 +1432,15 @@ def serialize_pipeline_run(
         "preprod_image_id": run.preprod_image_id,
         "prod_image_id": run.prod_image_id,
         "bundle_id": run.bundle_id,
+        "bundle_restricted": bundle_restricted,
         "announcement_id": run.announcement_id,
         "started_at": utc_iso_z(run.started_at),
         "finished_at": utc_iso_z(run.finished_at),
     }
     if include_steps:
-        result["steps"] = [serialize_step_run(s, user_map) for s in steps]
+        result["steps"] = [
+            serialize_step_run(s, user_map, mask_targets=not prod_targets_visible) for s in steps
+        ]
     if include_bundle:
         result["release_bundle"] = bundle_payload
     return result

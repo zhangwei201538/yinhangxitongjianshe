@@ -1,13 +1,17 @@
+import re
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend.api.permissions import assert_app_role
+from backend.api.permissions import assert_app_role, get_user_role_env_grants
 from backend.core.database import get_db
 from backend.core.security import get_current_user
-from backend.models.bank_platform import ImagePromotion, ImageRecord, ReleaseBundle
+from backend.core.time_utils import utc_iso_z, utc_now
+from backend.models.bank_platform import Application, ImagePromotion, ImageRecord, ReleaseBundle
 from backend.models.models import User
 from backend.services.audit_service import record_audit
 from backend.services.registry_service import (
@@ -21,9 +25,24 @@ from backend.services.release_bundle_service import (
     freeze_release_bundle,
     run_qa_secondary_diff,
     serialize_release_bundle,
+    verify_bundle_integrity,
 )
 
 router = APIRouter(prefix="/registries", tags=["三环境镜像仓库与冻结发布包 (Registries & Bundles)"])
+
+_UNSAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _can_read_bundle_content(db: Session, user: User, app_id: int) -> bool:
+    """Frozen bundle contents need preprod access on the application (global admin sees all)."""
+    grants = get_user_role_env_grants(db, user, app_id)
+    if grants is None:
+        return True
+    return any(env == "preprod" for _role, env in grants)
+
+
+def _safe_filename_part(value: str) -> str:
+    return _UNSAFE_FILENAME_RE.sub("_", value or "").strip("_") or "x"
 
 
 # ---- Schemas ---------------------------------------------------------------------------------
@@ -321,11 +340,12 @@ def list_release_bundles(
     current_user: User = Depends(get_current_user),
 ):
     assert_app_role(db, current_user, app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+    restricted = not _can_read_bundle_content(db, current_user, app_id)
     q = db.query(ReleaseBundle).filter(ReleaseBundle.app_id == app_id)
     if version_ref is not None and version_ref.strip() != "":
         q = q.filter(ReleaseBundle.version_ref == version_ref.strip())
     rows = q.order_by(ReleaseBundle.created_at.desc(), ReleaseBundle.id.desc()).all()
-    return [serialize_release_bundle(b) for b in rows]
+    return [serialize_release_bundle(b, restricted=restricted) for b in rows]
 
 
 @router.get("/bundles/{bundle_id}")
@@ -338,4 +358,49 @@ def get_release_bundle_detail(
     if bundle is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="冻结发布包不存在")
     assert_app_role(db, current_user, bundle.app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
-    return serialize_release_bundle(bundle)
+    restricted = not _can_read_bundle_content(db, current_user, bundle.app_id)
+    return serialize_release_bundle(bundle, restricted=restricted)
+
+
+@router.get("/bundles/{bundle_id}/export")
+def export_release_bundle(
+    bundle_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Download a frozen bundle as a JSON attachment (needs preprod access on the application)."""
+    bundle = db.query(ReleaseBundle).filter(ReleaseBundle.id == bundle_id).first()
+    if bundle is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="冻结发布包不存在")
+    assert_app_role(db, current_user, bundle.app_id, allowed_roles={"dev", "qa", "ops", "viewer"})
+    if not _can_read_bundle_content(db, current_user, bundle.app_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="导出冻结发布包需要该应用 preprod 环境权限（文件包含冻结发布包内容）",
+        )
+    app_obj = db.query(Application).filter(Application.id == bundle.app_id).first()
+    app_code = app_obj.code if app_obj else str(bundle.app_id)
+    payload = {
+        "exported_at": utc_iso_z(utc_now()),
+        "app": {"id": bundle.app_id, "code": app_code, "name": app_obj.name if app_obj else ""},
+        "integrity_valid": verify_bundle_integrity(bundle),
+        "bundle": serialize_release_bundle(bundle),
+    }
+    filename = (
+        f"bundle_{_safe_filename_part(app_code)}_{_safe_filename_part(bundle.version_ref)}_"
+        f"{_safe_filename_part((bundle.bundle_sha256 or '')[:8])}.json"
+    )
+    record_audit(
+        db,
+        username=current_user.username,
+        module="RELEASE_BUNDLE",
+        action="export_release_bundle",
+        target=f"app:{bundle.app_id}/bundle:{bundle.id}",
+        detail=f"version={bundle.version_ref}, sha256={(bundle.bundle_sha256 or '')[:12]}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+    )
+    return JSONResponse(
+        content=jsonable_encoder(payload),
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

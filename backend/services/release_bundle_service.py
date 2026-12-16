@@ -550,27 +550,36 @@ def freeze_release_bundle(
     return bundle
 
 
-def serialize_release_bundle(bundle: ReleaseBundle) -> dict:
+def serialize_release_bundle(bundle: ReleaseBundle, *, restricted: bool = False) -> dict:
+    """Serialize a bundle. ``restricted`` keeps the metadata (identity, hash, signer) but not the
+    frozen content: that needs preprod access on the application."""
     def _safe_load(raw: str) -> Any:
         try:
             return json.loads(raw or "{}")
         except json.JSONDecodeError:
             return {}
 
-    return {
+    payload = {
         "id": bundle.id,
         "app_id": bundle.app_id,
         "version_ref": bundle.version_ref,
         "image_record_id": bundle.image_record_id,
         "image_digest": bundle.image_digest,
-        "variable_manual": _safe_load(bundle.variable_manual_json),
-        "change_content": _safe_load(bundle.change_content_json),
-        "artifact_media": _safe_load(bundle.artifact_media_json),
-        "qa_diff_report": _safe_load(bundle.qa_diff_report_json),
         "qa_signed_by": bundle.qa_signed_by,
         "qa_signed_at": utc_iso_z(bundle.qa_signed_at),
         "bundle_sha256": bundle.bundle_sha256,
         "is_frozen": bool(bundle.is_frozen),
         "integrity_valid": verify_bundle_integrity(bundle),
         "created_at": utc_iso_z(bundle.created_at),
+        "bundle_restricted": restricted,
     }
+    if not restricted:
+        payload.update(
+            {
+                "variable_manual": _safe_load(bundle.variable_manual_json),
+                "change_content": _safe_load(bundle.change_content_json),
+                "artifact_media": _safe_load(bundle.artifact_media_json),
+                "qa_diff_report": _safe_load(bundle.qa_diff_report_json),
+            }
+        )
+    return payload
