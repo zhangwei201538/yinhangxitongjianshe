@@ -1,0 +1,3352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>基础设施与运维中心 · 行内生产系统</title>
+<style>
+@layer od-layout {
+  [hidden]:not([hidden="until-found" i]) { display: none !important; }
+  dialog:not([open]) { display: none !important; }
+
+  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }
+
+  /* containers */
+  .od-stack   { display: flex; flex-direction: column; gap: var(--od-gap, 8px); }
+  .od-row     { display: flex; align-items: center; gap: var(--od-gap, 8px); }
+  .od-row-top { display: flex; align-items: flex-start; gap: var(--od-gap, 8px); }
+  .od-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--od-gap, 8px); }
+  .od-fill    { flex: 1 1 0; min-width: 0; }
+  .od-fixed   { flex: none; }
+  .od-grid    { display: grid; gap: var(--od-gap, 12px); grid-template-columns: repeat(var(--od-cols, 3), minmax(0, 1fr)); }
+
+  /* stacked information: each piece is its own line — never sibling inline spans */
+  .od-stat, .od-field, .od-cell { display: grid; gap: var(--od-gap, 2px); }
+  :where(.od-stat,.od-field,.od-cell) > :where(*) { display: block; }
+  .od-tile { display: grid; grid-template-rows: auto 1fr; }
+  :where(.od-tile) > :where(*) { display: block; }
+
+  /* media keeps its intrinsic ratio by default; never a distorted or cropped
+     cover by accident. height:auto lets the ratio win over an <img height="…">
+     attribute. Cropping to a uniform box is an explicit opt-in: set --od-ratio
+     AND add .od-media-cover together (per the core rule, only where a crop is
+     deliberate — tile thumbs, decorative fills — never on full-frame content). */
+  .od-media { display: block; width: 100%; height: auto; aspect-ratio: var(--od-ratio, auto); }
+  .od-media-cover { object-fit: cover; }
+
+  /* functional inline SVG icons opt into bounded geometry; content SVGs keep their own */
+  .od-icon { display: inline-block; inline-size: var(--od-icon-size, 1em); block-size: var(--od-icon-size, 1em); flex: none; }
+
+  /* data text only — authored copy is rewritten to its budget instead */
+  .od-truncate { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .od-clamp-2, .od-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .od-clamp-2 { -webkit-line-clamp: 2; }
+  .od-clamp-3 { -webkit-line-clamp: 3; }
+  .od-lines-2 { min-height: calc(2 * 1.4em); }   /* block-level reservation for a shared baseline */
+  .od-nowrap  { white-space: nowrap; }           /* 数字+单位 · 价格+起 · 日期+星期 */
+  .od-keep    { word-break: keep-all; overflow-wrap: anywhere; } /* CJK labels break at spaces / <wbr> first */
+
+  /* screen skeleton (optional): bars take their own space, the middle scrolls */
+  .od-screen { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+  .od-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+
+  /* horizontal rail: the next item peeks at the edge; trailing room survives overflow */
+  .od-rail { display: flex; gap: var(--od-gap, 8px); overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+             padding-inline: var(--od-rail-pad, 16px); scroll-padding-inline: var(--od-rail-pad, 16px); }
+  .od-rail::-webkit-scrollbar { display: none; }
+  :where(.od-rail) > :where(*) { flex: none; scroll-snap-align: start; }
+  :where(.od-rail) > :where(:last-child) { margin-inline-end: var(--od-rail-pad, 16px); }
+
+  .od-spacer { flex: none; visibility: hidden; pointer-events: none; }
+  .od-touch  { min-width: 44px; min-height: 44px; }
+}
+:root [hidden]:where(:not([hidden="until-found" i])) { display: none; }
+/* /OD-LAYOUT-PRIMITIVES v1 */
+
+:root {
+  --red: #DC4446;
+  --red-hover: #CE3A3D;
+  --red-deep: #8E1B1D;
+  --red-line: #A62B2D;
+  --red-tint: #FBEDED;
+  --ink: #111214;
+  --ink-2: #3C4146;
+  --muted: #5B6167;
+  --line: #C9CDD2;
+  --line-soft: #E2E5E9;
+  --bar: #F4F5F7;
+  --white: #FFFFFF;
+  --ok: #1F6B2E;
+  --ok-bg: #F0F7F1;
+  --warn: #7A5600;
+  --warn-bg: #FBF5E6;
+  --bad: #8E1B1D;
+  --bad-bg: #FBEDED;
+  --side: 262px;
+  --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", Georgia, "Times New Roman", serif;
+  --sans: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--white);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: #F6C9CA; color: #000; }
+* { scrollbar-width: thin; scrollbar-color: #B8BDC3 #F1F3F5; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: #F1F3F5; }
+::-webkit-scrollbar-thumb { background: #B8BDC3; border: 2px solid #F1F3F5; }
+
+a { color: var(--red-deep); }
+code, samp, kbd, pre { font-family: var(--mono); }
+kbd { border: 1px solid #C9CDD2; background: #F4F5F7; padding: 0 3px; font-size: 10.5px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ---------------- shell ---------------- */
+.app {
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr);
+  grid-template-rows: 72px minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+
+.masthead {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr) auto;
+  background: var(--red);
+  color: #000;
+  border-bottom: 2px solid var(--red-deep);
+}
+.brand-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 10px 18px;
+  border-right: 1px solid rgba(0, 0, 0, 0.35);
+  min-width: 0;
+}
+.sys-name {
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  color: #000;
+}
+.sys-en {
+  font-family: var(--sans);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  color: #2A0A0B;
+  margin-top: 3px;
+  white-space: nowrap;
+}
+.sys-tag {
+  font-family: var(--sans);
+  font-size: 9px;
+  color: #2A0A0B;
+  margin-top: 2px;
+  letter-spacing: 0.08em;
+}
+
+.topnav {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 0 18px;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #000;
+  white-space: nowrap;
+  cursor: pointer;
+  min-height: 70px;
+}
+.tab:hover { background: rgba(0, 0, 0, 0.08); }
+.tab.is-active { background: rgba(255, 255, 255, 0.2); border-bottom-color: #000; }
+.tab:focus-visible { outline: 2px solid #000; outline-offset: -4px; }
+
+.account {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-left: 1px solid rgba(0, 0, 0, 0.25);
+}
+.account-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: transparent;
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  padding: 6px 10px;
+  color: #000;
+  font-family: var(--sans);
+  cursor: pointer;
+}
+.account-btn:hover { background: rgba(0, 0, 0, 0.08); }
+.account-btn:focus-visible { outline: 2px solid #000; outline-offset: 2px; }
+.avatar {
+  width: 30px; height: 30px;
+  background: #fff;
+  border: 1px solid #000;
+  display: grid; place-items: center;
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: 15px;
+  color: #000;
+  flex: none;
+}
+.acct-text { display: flex; flex-direction: column; min-width: 0; }
+.acct-name { display: block; font-size: 12px; font-weight: 700; line-height: 1.25; text-align: left; }
+.acct-role { display: block; font-size: 9.5px; color: #340C0D; text-align: left; white-space: nowrap; }
+.caret { font-size: 9px; margin-left: 2px; }
+
+.account-menu {
+  position: absolute;
+  top: calc(100% - 4px);
+  right: 16px;
+  z-index: 50;
+  width: 232px;
+  background: #fff;
+  border: 1px solid var(--red-deep);
+  color: var(--ink);
+}
+.menu-head {
+  padding: 9px 12px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+.menu-head b { display: block; color: var(--ink); font-size: 12px; font-family: var(--serif); margin-bottom: 2px; }
+.menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: #fff;
+  border: 0;
+  border-bottom: 1px solid #ECEEF0;
+  padding: 9px 12px;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.menu-item:last-child { border-bottom: 0; }
+.menu-item:hover { background: var(--bar); }
+.menu-item:focus-visible { outline: 2px solid var(--red-deep); outline-offset: -2px; }
+
+/* ---------------- cluster sidebar ---------------- */
+.cluster-nav {
+  background: var(--red);
+  color: #000;
+  border-right: 1px solid var(--red-deep);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.side-label {
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: #2A0A0B;
+  padding: 16px 16px 8px;
+}
+.cluster {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.16);
+  padding: 10px 14px 10px 15px;
+  color: #000;
+  font-family: var(--sans);
+  cursor: pointer;
+}
+.cluster:hover { background: rgba(0, 0, 0, 0.08); }
+.cluster.is-active { background: rgba(0, 0, 0, 0.16); border-left-color: #000; }
+.cluster:focus-visible { outline: 2px solid #000; outline-offset: -3px; }
+.cluster-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+.cluster.is-active .cluster-name { font-weight: 700; }
+.cluster-code {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: #340C0D;
+  margin-top: 2px;
+}
+.cluster-stats {
+  font-size: 9.5px;
+  color: #2A0A0B;
+  text-align: right;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.side-divider { height: 1px; background: rgba(0, 0, 0, 0.3); margin: 10px 14px; }
+.side-note {
+  padding: 0 16px;
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: #2A0A0B;
+}
+.side-note b { font-weight: 700; }
+.side-foot {
+  margin-top: auto;
+  padding: 12px 16px 16px;
+  border-top: 1px solid rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  color: #2A0A0B;
+}
+.sf-label { font-size: 9px; letter-spacing: 0.14em; }
+.side-foot strong { font-family: var(--serif); font-size: 12px; color: #000; }
+.sf-line { letter-spacing: 0.02em; }
+
+/* ---------------- work ---------------- */
+.work {
+  background: var(--white);
+  min-width: 0;
+  overflow-y: auto;
+  padding: 22px 26px 54px;
+}
+.view { min-width: 0; }
+
+.view-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid var(--ink);
+  margin-bottom: 16px;
+}
+.view-crumb {
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+.view-crumb::before {
+  content: "";
+  display: inline-block;
+  width: 8px; height: 8px;
+  background: var(--red);
+  margin-right: 8px;
+  vertical-align: 0;
+}
+.view-crumb b { color: var(--red-deep); font-weight: 700; }
+.view-head h1 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+}
+.view-desc { margin: 5px 0 0; font-size: 11.5px; color: var(--muted); }
+.view-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-bottom: 2px; }
+
+/* ---------------- cards ---------------- */
+.card {
+  background: var(--white);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 13px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--red);
+}
+.card-head h2 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+.ch-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.card-body { padding: 13px 14px 14px; }
+
+/* ---------------- overview ---------------- */
+.overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  background: #fff;
+  margin: 0 0 16px;
+}
+.ov-cell { padding: 11px 16px 10px; border-right: 1px solid var(--line-soft); }
+.ov-cell:last-child { border-right: 0; }
+.ov-cell dt { font-size: 10.5px; color: var(--muted); letter-spacing: 0.08em; }
+.ov-cell dd { margin: 4px 0 0; }
+.ov-v {
+  font-family: var(--serif);
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.ov-unit { font-family: var(--sans); font-size: 10.5px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+.ov-sub { display: block; margin-top: 3px; font-size: 10px; color: var(--muted); }
+
+/* ---------------- cmdb ---------------- */
+.cmdb-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (min-width: 1180px) {
+  .cmdb-grid.has-ins { grid-template-columns: minmax(0, 1fr) 336px; }
+}
+.filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.field { min-width: 118px; }
+.field.grow { flex: 1 1 210px; }
+.field label {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-2);
+  margin-bottom: 3px;
+  letter-spacing: 0.03em;
+}
+.filterbar .btn { min-height: 32px; }
+.table-wrap { width: 100%; overflow-x: auto; }
+
+table.grid { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.grid th {
+  background: var(--bar);
+  color: #333;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line-soft);
+  padding: 8px 10px;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  white-space: nowrap;
+}
+table.grid th:last-child { border-right: 0; }
+table.grid td {
+  border-bottom: 1px solid var(--line-soft);
+  border-right: 1px solid #F0F2F4;
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+table.grid td:last-child { border-right: 0; }
+table.grid tbody tr:hover { background: #FAFAFA; }
+table.grid tbody tr.is-selected { background: #FDF2F2; }
+table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.grid .col-check { width: 36px; }
+table.grid tr.empty-row td {
+  border-right: 0;
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.empty-k { display: block; color: var(--red-deep); font-size: 11px; letter-spacing: 0.1em; margin-bottom: 3px; }
+.cell-sub { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mono-sm { font-size: 11px; color: var(--ink-2); }
+.link-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.link-btn:hover { color: var(--red-deep); text-decoration: underline; text-underline-offset: 3px; }
+.link-btn:focus-visible { outline: 2px solid var(--red-deep); outline-offset: 2px; }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  padding: 1px 6px;
+  border: 1px solid;
+  white-space: nowrap;
+  line-height: 1.65;
+}
+.tag .dot { width: 5px; height: 5px; background: currentColor; display: inline-block; flex: none; }
+.tag-ok { color: var(--ok); border-color: #A9CBB0; background: var(--ok-bg); }
+.tag-warn { color: var(--warn); border-color: #DCC58E; background: var(--warn-bg); }
+.tag-bad { color: var(--bad); border-color: #D9A7A8; background: var(--bad-bg); }
+.tag-neutral { color: #4A4F54; border-color: #C9CDD2; background: #F6F7F8; }
+
+.select-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  border-top: 1px solid var(--line);
+  background: var(--bar);
+}
+.sel-count { font-size: 11.5px; color: var(--ink-2); }
+.sel-count strong { color: var(--red-deep); font-size: 13px; font-family: var(--serif); }
+.sel-warn { font-size: 10.5px; color: var(--bad); }
+.select-bar .spacer { flex: 1 1 10px; }
+
+/* inspector */
+.inspector { background: #fff; border: 1px solid var(--line); }
+.inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--red);
+}
+.inspector-head h2 { margin: 0; font-family: var(--serif); font-size: 13.5px; font-weight: 700; }
+.icon-btn {
+  background: #fff;
+  border: 1px solid #9AA0A6;
+  color: var(--ink-2);
+  width: 24px; height: 24px;
+  font-size: 13px;
+  line-height: 1;
+  display: grid; place-items: center;
+  cursor: pointer;
+  font-family: var(--sans);
+}
+.icon-btn:hover { border-color: var(--red-deep); color: var(--red-deep); }
+.icon-btn:focus-visible { outline: 2px solid var(--red-deep); outline-offset: 2px; }
+.inspector-body { padding: 13px; }
+.ins-name { margin: 0; font-family: var(--serif); font-size: 17px; font-weight: 700; letter-spacing: 0.01em; }
+.ins-role { margin: 3px 0 7px; font-size: 11px; color: var(--muted); }
+.ins-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.param-form { display: block; }
+.prow {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.prow > .plabel {
+  font-size: 10.5px;
+  color: var(--ink-2);
+  text-align: right;
+  line-height: 1.35;
+}
+.prow .pctl { min-width: 0; }
+.prow input, .prow select { min-height: 30px; font-size: 12px; padding: 4px 7px; }
+.prow input[readonly] { background: #F6F7F8; color: var(--ink-2); }
+.fp-code {
+  display: block;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: #F6F7F8;
+  border: 1px solid var(--line-soft);
+  padding: 5px 7px;
+  overflow-wrap: anywhere;
+}
+.prow-note { margin: 2px 0 10px 86px; font-size: 10px; color: var(--muted); line-height: 1.55; }
+.ins-actions { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
+.ins-actions .btn { width: 100%; }
+.conn-error {
+  margin: 0 0 8px;
+  padding: 6px 9px;
+  font-size: 10.5px;
+  color: var(--bad);
+  border: 1px solid #D9A7A8;
+  background: var(--bad-bg);
+}
+.ins-empty { padding: 16px 4px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+
+/* ---------------- buttons / inputs ---------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 11px;
+  background: #fff;
+  border: 1px solid #8C9298;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover { background: #EFF1F3; border-color: #5B6167; }
+.btn:focus-visible { outline: 2px solid var(--red-deep); outline-offset: 2px; }
+.btn:disabled { background: #F4F5F7; border-color: #D2D6DA; color: #8A8F94; cursor: not-allowed; }
+.btn-primary { background: var(--red); border-color: var(--red-deep); color: #000; font-weight: 700; }
+.btn-primary:hover { background: var(--red-hover); border-color: var(--red-deep); color: #000; }
+.btn-primary:disabled { background: #E7B9BA; border-color: #D9A7A8; color: #5A2A2B; }
+.btn-danger { background: #fff; border-color: var(--red-deep); color: var(--red-deep); }
+.btn-danger:hover { background: var(--red-tint); border-color: var(--red-deep); color: var(--red-deep); }
+.btn-sm { min-height: 26px; padding: 3px 8px; font-size: 11px; }
+.btn-wide { width: 100%; }
+
+input[type="text"], input[type="search"], input[type="number"], select, textarea {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  background: #fff;
+  border: 1px solid #A8AEB4;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  border-radius: 0;
+}
+textarea { resize: vertical; line-height: 1.6; }
+select { appearance: auto; background: #fff; }
+input[type="number"] { font-variant-numeric: tabular-nums; }
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid rgba(220, 68, 70, 0.4);
+  outline-offset: 0;
+  border-color: var(--red-deep);
+}
+input[readonly] { background: #F6F7F8; }
+input::placeholder, textarea::placeholder { color: #8A8F94; }
+input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--red-deep); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--red-deep); outline-offset: 2px; }
+input[type="range"] { width: 100%; accent-color: var(--red-deep); height: 20px; }
+
+/* ---------------- jobs ---------------- */
+.jobs-grid { display: grid; grid-template-columns: minmax(310px, 396px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 14px; }
+.form-grid .col2 { grid-column: 1 / -1; }
+.form-grid .col3 { grid-column: 1 / -1; }
+.field-note { margin: 4px 0 0; font-size: 10px; color: var(--muted); line-height: 1.55; }
+.form-error {
+  margin: 10px 0 0;
+  padding: 6px 9px;
+  border: 1px solid #D9A7A8;
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: 10.5px;
+}
+.guardrail {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--red-deep);
+  border-left: 4px solid var(--red);
+  background: var(--red-tint);
+}
+.guardrail h3 { margin: 0 0 5px; font-family: var(--serif); font-size: 13px; color: var(--red-deep); }
+.guardrail p { margin: 4px 0 8px; font-size: 11px; line-height: 1.6; color: var(--ink-2); }
+.guardrail ul { margin: 6px 0 10px; padding-left: 17px; }
+.guardrail li { font-size: 10.5px; line-height: 1.55; color: var(--ink-2); margin: 3px 0; }
+.guardrail li b { color: var(--red-deep); }
+.guard-check { display: flex; gap: 7px; align-items: flex-start; font-size: 10.5px; line-height: 1.55; color: var(--ink-2); cursor: pointer; }
+.guard-check code { color: var(--red-deep); white-space: nowrap; font-size: 10px; }
+.guard-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; flex-wrap: wrap; }
+.form-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.form-actions .btn-primary { flex: 1 1 140px; }
+
+.run-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.run-stat { padding: 7px 11px; border-right: 1px solid var(--line-soft); }
+.run-stat:last-child { border-right: 0; }
+.run-stat dt { font-size: 10px; color: var(--muted); letter-spacing: 0.06em; }
+.run-stat dd {
+  margin: 2px 0 0;
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.run-stat dd.ok { color: var(--ok); }
+.run-stat dd.fail { color: var(--bad); }
+.run-stat dd.run { color: var(--warn); }
+
+.progress { height: 8px; background: #ECEEF0; border: 1px solid var(--line); margin-top: 9px; overflow: hidden; }
+.progress-fill { display: block; height: 100%; width: 100%; background: var(--red); transform: scaleX(0); transform-origin: left center; transition: transform 180ms linear; }
+.run-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; flex-wrap: wrap; }
+.run-status { font-size: 10.5px; color: var(--muted); letter-spacing: 0.03em; }
+.run-status.is-run { color: var(--warn); }
+.run-status.is-done { color: var(--ok); }
+.run-status.is-abort { color: var(--bad); }
+
+.term {
+  margin-top: 9px;
+  background: #15171A;
+  border: 1px solid #0B0C0D;
+  color: #E3E5E8;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  padding: 12px;
+  height: 402px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.term:focus-visible { outline: 2px solid var(--red-deep); outline-offset: 2px; }
+.host-block { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px dashed #343A40; }
+.host-block:last-child { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+.hb-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 11px; color: #E8B45A; }
+.hb-head .hb-ip { color: #7E868F; }
+.hb-st { font-size: 9.5px; letter-spacing: 0.05em; padding: 0 4px; border: 1px solid #3E454C; color: #9BA2AA; }
+.hb-st.running { color: #E8B45A; border-color: #6B5322; }
+.hb-st.ok { color: #6FD87D; border-color: #2C5B33; }
+.hb-st.fail, .hb-st.aborted { color: #FF7A76; border-color: #6B2A29; }
+.ln { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln.cmd { color: #9BA2AA; }
+.ln.dim { color: #7E868F; }
+.ln.warn { color: #E8B45A; }
+.ln.err { color: #FF7A76; }
+.ln.ok { color: #6FD87D; }
+.empty { padding: 24px 6px; color: var(--ink-2); font-size: 11.5px; line-height: 1.8; }
+.empty .empty-k { color: var(--red-deep); }
+.term .empty { color: #AEB4BA; }
+.term .empty .empty-k { color: #E8B45A; }
+
+/* ---------------- ssh audit ---------------- */
+.policy-card { margin-bottom: 16px; }
+.policy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
+.policy-grid .col2 { grid-column: span 2; }
+.policy-grid .col3 { grid-column: 1 / -1; }
+.policy-summary {
+  margin-top: 11px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--bar);
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+.policy-summary b { color: var(--red-deep); }
+.policy-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.policy-actions .saved-note { font-size: 10px; color: var(--muted); }
+
+.audit-grid { display: grid; grid-template-columns: minmax(250px, 306px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.session-scroll { max-height: 560px; overflow-y: auto; }
+.session {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  background: #fff;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-left: 3px solid transparent;
+  padding: 9px 12px;
+  font-family: var(--sans);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.session:hover { background: #FAFAFA; }
+.session:focus-visible { outline: 2px solid var(--red-deep); outline-offset: -2px; }
+.session.is-active { background: #FDF2F2; border-left-color: var(--red); }
+.sess-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sess-op { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.session.is-active .sess-op { color: var(--red-deep); }
+.sess-target { display: block; font-size: 10.5px; color: var(--ink-2); }
+.sess-meta { display: block; font-size: 9.5px; color: var(--muted); letter-spacing: 0.02em; }
+
+.playback-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #fff;
+}
+.pb-title { margin: 0; font-family: var(--serif); font-size: 14.5px; font-weight: 700; }
+.pb-meta { margin: 3px 0 0; font-size: 10.5px; color: var(--muted); }
+.pb-controls { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pb-controls .speed { width: 84px; min-height: 30px; padding: 3px 6px; font-size: 11px; }
+.time-code { font-family: var(--mono); font-size: 11px; color: var(--red-deep); min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+.timeline { padding: 10px 13px 6px; border-bottom: 1px solid var(--line-soft); }
+.tl-note { font-size: 9.5px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 5px; }
+.tl-track { position: relative; height: 16px; border: 1px solid var(--line); background: #F7F8F9; margin-bottom: 3px; }
+.tl-ticks { position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 23px, #E2E5E9 23px 24px); }
+.tl-mark { position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-1px); }
+.tl-mark.lv-high { background: var(--red-deep); }
+.tl-mark.lv-mid { background: #B8860B; }
+.tl-mark.lv-low { background: #8A8F94; }
+.timeline input[type="range"] { display: block; margin: 0; }
+
+.replay-wrap { padding: 10px 13px 12px; }
+.replay-term { margin-top: 0; height: 312px; }
+.tl-line { display: grid; grid-template-columns: 50px 32px minmax(0, 1fr); gap: 7px; padding: 1px 0; }
+.tl-t { color: #737A82; font-size: 9.5px; padding-top: 2px; }
+.tl-k { font-size: 8.5px; letter-spacing: 0.06em; color: #858C94; padding-top: 3px; }
+.tl-x { overflow-wrap: anywhere; }
+.tl-line.is-in .tl-x { color: #E8B45A; }
+.tl-line.is-sys .tl-x, .tl-line.is-sys .tl-k { color: #7E868F; }
+.tl-line kbd { border-color: #3E454C; background: #23272B; color: #E8B45A; }
+
+.marks { padding: 0 13px 13px; }
+.marks h3 { margin: 2px 0 6px; font-family: var(--serif); font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.mark-list { display: grid; border: 1px solid var(--line); }
+.mark {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: center;
+  background: #fff;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-left: 3px solid transparent;
+  padding: 7px 10px;
+  text-align: left;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.mark:last-child { border-bottom: 0; }
+.mark:hover { background: #FAFAFA; }
+.mark:focus-visible { outline: 2px solid var(--red-deep); outline-offset: -2px; }
+.mark.is-current { background: #FDF2F2; border-left-color: var(--red); color: var(--ink); }
+.mark-t { font-family: var(--mono); font-size: 9.5px; color: var(--muted); }
+
+/* ---------------- paas ---------------- */
+.paas-grid { display: grid; grid-template-columns: minmax(280px, 342px) minmax(0, 1fr); gap: 16px; align-items: start; margin-bottom: 16px; }
+.health-grid { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 7px 9px; align-items: center; }
+.health-grid .plabel { font-size: 10.5px; color: var(--ink-2); text-align: right; }
+.health-grid .pctl { min-width: 0; }
+.health-grid input { min-height: 30px; font-size: 12px; padding: 4px 7px; }
+.health-note {
+  margin-top: 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-soft);
+  background: var(--bar);
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+.health-note b { color: var(--red-deep); }
+.row-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.row-actions .btn { min-height: 26px; padding: 2px 7px; font-size: 11px; }
+.oplog-card { margin-top: 0; }
+.oplog { list-style: none; margin: 0; padding: 0; }
+.oplog li {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 13px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 10.5px;
+  color: var(--ink-2);
+}
+.oplog li:last-child { border-bottom: 0; }
+.op-time { font-family: var(--mono); font-size: 10px; color: var(--red-deep); }
+
+/* ---------------- dialogs / toast ---------------- */
+dialog {
+  border: 1px solid var(--red-deep);
+  background: #fff;
+  color: var(--ink);
+  padding: 0;
+  width: min(540px, calc(100vw - 32px));
+  max-height: 82vh;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: max-content;
+}
+dialog[open] { display: block; }
+dialog::backdrop { background: rgba(20, 22, 24, 0.5); }
+.dlg-head {
+  padding: 10px 15px;
+  background: var(--bar);
+  border-top: 4px solid var(--red);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+}
+.dlg-head .dlg-meta { font-family: var(--sans); font-size: 10px; font-weight: 400; color: var(--muted); }
+.dlg-body { padding: 15px; font-size: 12.5px; line-height: 1.7; }
+.dlg-body p { margin: 0 0 8px; }
+.dlg-note { color: var(--muted); font-size: 10.5px !important; }
+.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 15px; border-top: 1px solid var(--line-soft); flex-wrap: wrap; }
+.log-dlg { width: min(760px, calc(100vw - 32px)); }
+.log-body { padding: 0; }
+.log-pre {
+  margin: 0;
+  padding: 12px 14px;
+  background: #15171A;
+  color: #DDE0E3;
+  font-size: 11px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 55vh;
+  overflow: auto;
+}
+.log-pre .warn { color: #E8B45A; }
+
+#toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 80;
+  max-width: min(430px, calc(100vw - 36px));
+  background: #fff;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--red);
+  color: var(--ink);
+  padding: 9px 13px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+#toast::before { content: "系统提示  "; color: var(--red-deep); font-weight: 700; }
+
+/* ---------------- responsive ---------------- */
+@media (max-width: 1180px) {
+  .cmdb-grid.has-ins { grid-template-columns: minmax(0, 1fr); }
+  .jobs-grid { grid-template-columns: minmax(0, 1fr); }
+  .paas-grid { grid-template-columns: minmax(0, 1fr); }
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov-cell:nth-child(2n) { border-right: 0; }
+  .ov-cell:nth-child(-n+2) { border-bottom: 1px solid var(--line-soft); }
+}
+@media (max-width: 980px) {
+  .audit-grid { grid-template-columns: minmax(0, 1fr); }
+  .session-scroll { max-height: 250px; }
+  .policy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .policy-grid .col2 { grid-column: span 2; }
+}
+@media (max-width: 960px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    height: auto;
+    min-height: 100vh;
+  }
+  .masthead {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+  }
+  .brand-cell { border-right: 0; padding: 10px 14px; }
+  .sys-name { font-size: 15px; }
+  .account { padding: 0 10px; border-left: 0; }
+  .acct-role { display: none; }
+  .topnav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    border-top: 1px solid rgba(0, 0, 0, 0.25);
+  }
+  .tab { min-height: 46px; padding: 0 14px; font-size: 12.5px; }
+  .cluster-nav {
+    grid-row: 2;
+    flex-direction: row;
+    align-items: stretch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--red-deep);
+  }
+  .side-label, .side-divider, .side-note, .side-foot { display: none; }
+  .cluster {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 184px;
+    border-left: 0;
+    border-bottom: 3px solid transparent;
+    border-right: 1px solid rgba(0, 0, 0, 0.16);
+    padding: 8px 13px;
+  }
+  .cluster.is-active { border-left: 0; border-bottom-color: #000; }
+  .cluster-stats { display: none; }
+  .work { grid-row: 3; overflow: visible; padding: 16px 14px 40px; }
+  .view-head { flex-wrap: wrap; align-items: flex-start; gap: 10px; }
+  .view-actions { justify-content: flex-start; }
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .run-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .run-stat:nth-child(2) { border-right: 0; }
+  .run-stat:nth-child(-n+2) { border-bottom: 1px solid var(--line-soft); }
+  .account-menu { right: 8px; }
+  .term { height: 340px; }
+  .form-actions .btn { min-height: 38px; }
+  .account-btn { min-height: 38px; }
+}
+@media (max-width: 820px) {
+  table.grid thead { display: none; }
+  table.grid, table.grid tbody, table.grid tr, table.grid td { display: block; width: 100%; }
+  table.grid tr {
+    border-bottom: 1px solid var(--line);
+    padding: 8px 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px 12px;
+  }
+  table.grid td { border: 0; padding: 0; min-width: 0; }
+  table.grid td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 9.5px;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+    margin-bottom: 1px;
+  }
+  table.grid td.col-check { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+  table.grid td.col-check::before { content: "选择主机"; margin: 0; }
+  table.grid td[data-label="操作"] { grid-column: 1 / -1; }
+  table.grid td.empty-row, table.grid tr.empty-row td { display: block; }
+  table.grid tr.empty-row { display: block; }
+  table.grid tr.empty-row td::before { content: none; }
+  table.grid tbody tr:hover { background: #fff; }
+  table.grid tbody tr.is-selected { background: #FDF2F2; }
+  .table-wrap { overflow-x: visible; }
+  .row-actions .btn { min-height: 32px; padding: 4px 9px; }
+}
+@media (max-width: 640px) {
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-grid .col2, .form-grid .col3 { grid-column: 1; }
+  .policy-grid { grid-template-columns: minmax(0, 1fr); }
+  .policy-grid .col2, .policy-grid .col3 { grid-column: 1; }
+  .field { flex: 1 1 44%; min-width: 0; }
+  .field.grow { flex: 1 1 100%; }
+  .view-head h1 { font-size: 19px; }
+  .term { font-size: 11px; }
+  .tl-line { grid-template-columns: 42px 26px minmax(0, 1fr); gap: 5px; }
+  .overview { grid-template-columns: minmax(0, 1fr); }
+  .ov-cell { border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .ov-cell:last-child { border-bottom: 0; }
+  .ov-v { font-size: 21px; }
+  .view-actions .btn { flex: 1 1 auto; }
+  .session-scroll { max-height: 210px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+</style>
+</head>
+<body>
+<noscript>
+  <p style="padding:14px;border:1px solid #8E1B1D;margin:14px;font-family:sans-serif">本运维系统需要启用 JavaScript 才能加载参数表单与管控数据。</p>
+</noscript>
+
+<div class="app">
+  <header class="masthead">
+    <div class="brand-cell">
+      <span class="sys-name">基础设施与运维中心</span>
+      <span class="sys-en">INFRASTRUCTURE &amp; OPERATIONS CENTER</span>
+      <span class="sys-tag">行内生产系统 · 全量操作审计</span>
+    </div>
+
+    <nav class="topnav" aria-label="一级功能导航">
+      <button class="tab is-active" type="button" data-view="cmdb" aria-current="page">CMDB 资产台账</button>
+      <button class="tab" type="button" data-view="jobs">批量自动化作业</button>
+      <button class="tab" type="button" data-view="ssh">Web SSH 审计终端</button>
+      <button class="tab" type="button" data-view="coolify">Coolify 与 Traefik 管控</button>
+    </nav>
+
+    <div class="account" id="account-wrap">
+      <button class="account-btn" type="button" id="account-btn" aria-expanded="false" aria-haspopup="menu" aria-controls="account-menu">
+        <span class="avatar" aria-hidden="true">张</span>
+        <span class="acct-text">
+          <span class="acct-name">张伟</span>
+          <span class="acct-role">值班操作员 · ops_zw</span>
+        </span>
+        <span class="caret" aria-hidden="true">▼</span>
+      </button>
+      <div class="account-menu" id="account-menu" role="menu" aria-label="行员账号菜单" hidden>
+        <div class="menu-head"><b>张伟 · ops_zw</b>基础架构部 / 运维值班岗 / L3</div>
+        <button class="menu-item" type="button" role="menuitem" data-account="profile">个人账号信息</button>
+        <button class="menu-item" type="button" role="menuitem" data-account="switch">切换值班身份</button>
+        <button class="menu-item" type="button" role="menuitem" data-account="logout">退出登录</button>
+      </div>
+    </div>
+  </header>
+
+  <aside class="cluster-nav" aria-label="业务集群">
+    <div class="side-label">[ 业务集群 / CLUSTER ]</div>
+    <div id="cluster-list"></div>
+    <div class="side-divider"></div>
+    <div class="side-note">
+      <b>操作须知</b><br>
+      集群切换将同步切换主机清单、作业范围、路由配置与审计会话；所有下发动作写入行内审计库。
+    </div>
+    <div class="side-foot">
+      <span class="sf-label">当前集群</span>
+      <strong class="js-cluster">核心账务集群</strong>
+      <span class="sf-line" id="side-online">在线 0/0</span>
+      <span class="sf-line" id="side-key">指纹异常 0</span>
+    </div>
+  </aside>
+
+  <main class="work">
+    <!-- ============ CMDB ============ -->
+    <section class="view" id="view-cmdb" aria-labelledby="cmdb-title">
+      <div class="view-head">
+        <div>
+          <p class="view-crumb">当前集群 / <b class="js-cluster">核心账务集群</b> / CMDB 资产台账</p>
+          <h1 id="cmdb-title">CMDB 主机与容器资产台账</h1>
+          <p class="view-desc">主机连接参数、SSH 密钥 TOFU 指纹校验、在线探活与批量作业下发</p>
+        </div>
+        <div class="view-actions">
+          <button class="btn" type="button" data-action="probe-all">同步探活全集群</button>
+        </div>
+      </div>
+
+      <dl class="overview">
+        <div class="ov-cell">
+          <dt>集群主机</dt>
+          <dd><span class="ov-v" id="ov-hosts">0</span><span class="ov-unit">台</span><span class="ov-sub" id="ov-hosts-sub">—</span></dd>
+        </div>
+        <div class="ov-cell">
+          <dt>在线探活</dt>
+          <dd><span class="ov-v" id="ov-online">0</span><span class="ov-unit">台</span><span class="ov-sub" id="ov-online-sub">—</span></dd>
+        </div>
+        <div class="ov-cell">
+          <dt>指纹异常</dt>
+          <dd><span class="ov-v" id="ov-key">0</span><span class="ov-unit">台</span><span class="ov-sub" id="ov-key-sub">—</span></dd>
+        </div>
+        <div class="ov-cell">
+          <dt>容器实例</dt>
+          <dd><span class="ov-v" id="ov-ctr">0</span><span class="ov-unit">个</span><span class="ov-sub" id="ov-ctr-sub">—</span></dd>
+        </div>
+      </dl>
+
+      <div class="cmdb-grid" id="cmdb-grid">
+        <section class="card" aria-labelledby="host-list-title">
+          <div class="card-head">
+            <h2 id="host-list-title">主机资产清单</h2>
+            <span class="ch-meta" id="filter-count">匹配 0 台 / 共 0 台</span>
+          </div>
+
+          <div class="filterbar">
+            <div class="field grow">
+              <label for="q">检索条件（主机名 / IP / 角色）</label>
+              <input type="search" id="q" placeholder="请输入关键字" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="f-idc">机房</label>
+              <select id="f-idc">
+                <option value="all">全部机房</option>
+                <option value="张江">上海张江</option>
+                <option value="亦庄">北京亦庄</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-env">环境</label>
+              <select id="f-env">
+                <option value="all">全部环境</option>
+                <option value="生产">生产</option>
+                <option value="预发">预发</option>
+                <option value="灾备">灾备</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-tofu">TOFU 状态</label>
+              <select id="f-tofu">
+                <option value="all">全部状态</option>
+                <option value="trusted">已信任</option>
+                <option value="pending">待确认</option>
+                <option value="expired">已过期</option>
+              </select>
+            </div>
+            <button class="btn" type="button" data-action="reset-filters">重置条件</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="grid">
+              <caption class="sr-only">主机资产清单，可勾选主机下发批量作业并查看连接参数</caption>
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="select-all" aria-label="全选当前筛选结果"></th>
+                  <th>主机名</th>
+                  <th>IP 地址 / 端口</th>
+                  <th>环境</th>
+                  <th>SSH 指纹 / TOFU</th>
+                  <th class="num">延迟</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="host-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="select-bar" id="select-bar" hidden>
+            <span class="sel-count">已选择 <strong id="sel-count">0</strong> 台主机</span>
+            <span class="sel-warn" id="sel-warn" hidden></span>
+            <span class="spacer"></span>
+            <button class="btn btn-primary" type="button" data-action="send-selection">下发批量作业</button>
+            <button class="btn" type="button" data-action="clear-selection">清除选择</button>
+          </div>
+        </section>
+
+        <aside class="inspector" id="inspector" hidden aria-label="主机连接参数" aria-live="polite">
+          <div class="inspector-head">
+            <h2>主机连接参数</h2>
+            <button class="icon-btn" type="button" data-action="close-inspector" aria-label="关闭主机连接参数">×</button>
+          </div>
+          <div class="inspector-body" id="inspector-body"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ JOBS ============ -->
+    <section class="view" id="view-jobs" aria-labelledby="jobs-title" hidden>
+      <div class="view-head">
+        <div>
+          <p class="view-crumb">当前集群 / <b class="js-cluster">核心账务集群</b> / 批量自动化作业</p>
+          <h1 id="jobs-title">批量自动化作业中心</h1>
+          <p class="view-desc">按集群分组下发巡检与补丁 · 并发与超时控制 · 高危命令护栏 · 逐台实时回显</p>
+        </div>
+        <div class="view-actions">
+          <button class="btn" type="button" data-action="reset-job">恢复默认参数</button>
+        </div>
+      </div>
+
+      <div class="jobs-grid">
+        <section class="card" aria-labelledby="job-param-title">
+          <div class="card-head">
+            <h2 id="job-param-title">作业下发参数</h2>
+            <span class="ch-meta">JOB-20261217-07</span>
+          </div>
+          <div class="card-body">
+            <form id="job-form" novalidate>
+              <div class="form-grid">
+                <div class="col3">
+                  <label for="job-name">作业名称</label>
+                  <input type="text" id="job-name" value="核心账务集群巡检 · 2026-12-17" autocomplete="off">
+                </div>
+                <div>
+                  <label for="job-target">目标范围</label>
+                  <select id="job-target">
+                    <option value="cluster" selected>本集群全部主机</option>
+                    <option value="sel">仅勾选主机</option>
+                    <option value="env:生产">本集群生产环境</option>
+                    <option value="env:预发">本集群预发环境</option>
+                    <option value="env:灾备">本集群灾备环境</option>
+                  </select>
+                  <p class="field-note" id="job-target-hint">当前解析目标 0 台</p>
+                </div>
+                <div>
+                  <label for="job-kind">脚本类型</label>
+                  <select id="job-kind">
+                    <option value="巡检" selected>巡检脚本</option>
+                    <option value="补丁">安全补丁</option>
+                    <option value="自定义">自定义脚本</option>
+                  </select>
+                  <p class="field-note">切换类型会重置脚本模板。</p>
+                </div>
+                <div>
+                  <label for="job-concurrency">并发度（1–8 台）</label>
+                  <input type="number" id="job-concurrency" min="1" max="8" step="1" value="4">
+                </div>
+                <div>
+                  <label for="job-timeout">单机执行超时（秒）</label>
+                  <input type="number" id="job-timeout" min="10" max="600" step="10" value="120">
+                </div>
+                <div>
+                  <label for="job-retries">失败重试次数</label>
+                  <input type="number" id="job-retries" min="0" max="3" step="1" value="1">
+                </div>
+                <div>
+                  <label for="job-policy">护栏策略</label>
+                  <select id="job-policy">
+                    <option value="strict" selected>严格拦截（需变更单授权）</option>
+                    <option value="warn">告警放行（记录后执行）</option>
+                    <option value="record">仅记录（不阻断）</option>
+                  </select>
+                  <p class="field-note" id="policy-help">命中高危规则时阻断下发，须勾选变更单授权后强制下发。</p>
+                </div>
+                <div class="col3">
+                  <label for="job-command">命令 / 脚本内容</label>
+                  <textarea id="job-command" rows="7" spellcheck="false">/opt/ops/agent/healthcheck.sh --level full --report /var/log/ops/health.json
+uptime && df -h / /data</textarea>
+                </div>
+              </div>
+
+              <p class="form-error" id="job-error" role="alert" hidden></p>
+
+              <div class="guardrail" id="guardrail" role="alert" hidden>
+                <h3>高危命令护栏拦截</h3>
+                <p id="guard-summary">检测到高危指令，作业未下发。</p>
+                <ul id="guard-list"></ul>
+                <label class="guard-check">
+                  <input type="checkbox" id="guard-auth">
+                  <span>本人已持有变更单 <code>CHG-2026-1217-07</code> 的生产变更授权，确认记录审批流水后强制下发。</span>
+                </label>
+                <div class="guard-actions">
+                  <button class="btn" type="button" data-action="cancel-guard">取消</button>
+                  <button class="btn btn-danger" type="button" id="force-dispatch" disabled>强制下发</button>
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit" id="dispatch-btn">校验并下发作业</button>
+                <button class="btn" type="button" data-action="reset-job">重置表单</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="run-console-title">
+          <div class="card-head">
+            <h2 id="run-console-title">作业执行回显</h2>
+            <span class="ch-meta" id="run-job-name">未下发</span>
+          </div>
+          <div class="card-body">
+            <dl class="run-stats">
+              <div class="run-stat"><dt>成功</dt><dd class="ok" id="cnt-ok">0</dd></div>
+              <div class="run-stat"><dt>失败</dt><dd class="fail" id="cnt-fail">0</dd></div>
+              <div class="run-stat"><dt>执行中</dt><dd class="run" id="cnt-run">0</dd></div>
+              <div class="run-stat"><dt>排队</dt><dd id="cnt-queue">0</dd></div>
+            </dl>
+            <div class="progress" role="progressbar" id="progress-bar" aria-label="作业执行进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <span class="progress-fill" id="run-progress"></span>
+            </div>
+            <div class="run-bar">
+              <span class="run-status" id="run-status" aria-live="polite">未下发</span>
+              <button class="btn btn-sm btn-danger" type="button" id="abort-btn" data-action="abort-run" disabled>中止作业</button>
+            </div>
+            <div class="term" id="job-term" tabindex="0">
+              <div class="empty">
+                <span class="empty-k">当前集群暂无执行记录</span>
+                在左侧填写作业参数并校验下发，逐台回显将在此汇总。
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ============ SSH ============ -->
+    <section class="view" id="view-ssh" aria-labelledby="ssh-title" hidden>
+      <div class="view-head">
+        <div>
+          <p class="view-crumb">当前集群 / <b class="js-cluster">核心账务集群</b> / Web SSH 审计终端</p>
+          <h1 id="ssh-title">Web SSH 会话审计与策略</h1>
+          <p class="view-desc">会话录像回放、按键序列还原、提权与敏感操作审计标记</p>
+        </div>
+      </div>
+
+      <section class="card policy-card" aria-labelledby="policy-title">
+        <div class="card-head">
+          <h2 id="policy-title">SSH 审计策略参数</h2>
+          <span class="ch-meta" id="policy-status">策略已下发 · 全部跳板机生效</span>
+        </div>
+        <div class="card-body">
+          <form id="policy-form" novalidate>
+            <div class="policy-grid">
+              <div>
+                <label for="p-retention">会话录像保留期</label>
+                <select id="p-retention">
+                  <option value="90">90 天</option>
+                  <option value="180" selected>180 天</option>
+                  <option value="365">365 天</option>
+                </select>
+              </div>
+              <div>
+                <label for="p-idle">会话空闲超时（分钟）</label>
+                <input type="number" id="p-idle" min="1" max="120" step="1" value="15">
+              </div>
+              <div>
+                <label for="p-mfa">双因素认证</label>
+                <select id="p-mfa">
+                  <option value="on" selected>强制启用</option>
+                  <option value="off">可选</option>
+                </select>
+              </div>
+              <div>
+                <label for="p-sudo">提权命令管控</label>
+                <select id="p-sudo">
+                  <option value="block" selected>拦截并告警</option>
+                  <option value="warn">仅告警</option>
+                  <option value="off">不监控</option>
+                </select>
+              </div>
+              <div>
+                <label for="p-keys">按键级还原</label>
+                <select id="p-keys">
+                  <option value="on" selected>启用</option>
+                  <option value="off">停用（内容脱敏）</option>
+                </select>
+              </div>
+              <div>
+                <label for="p-terminal">允许的终端类型</label>
+                <select id="p-terminal">
+                  <option value="bash">bash / sh</option>
+                  <option value="all">全部（含 zsh、ksh）</option>
+                </select>
+              </div>
+              <div class="col3">
+                <label for="p-sensitive">敏感路径清单（每行一条）</label>
+                <textarea id="p-sensitive" rows="3" spellcheck="false">/etc/shadow
+/etc/sudoers
+/data/batch/tmp
+/opt/loan/credit-config</textarea>
+              </div>
+            </div>
+            <p class="form-error" id="policy-error" role="alert" hidden></p>
+            <div class="policy-actions">
+              <button class="btn btn-primary" type="submit">保存审计策略</button>
+              <span class="saved-note">策略保存后下发至全部跳板机，并写入审计配置库。</span>
+            </div>
+            <div class="policy-summary" id="policy-summary">当前策略加载中…</div>
+          </form>
+        </div>
+      </section>
+
+      <div class="audit-grid">
+        <section class="card" aria-labelledby="session-list-title">
+          <div class="card-head">
+            <h2 id="session-list-title">今日会话列表</h2>
+            <span class="ch-meta" id="session-count">0 条</span>
+          </div>
+          <div class="session-scroll" id="session-list"></div>
+        </section>
+
+        <section class="card" aria-labelledby="playback-title">
+          <div class="playback-head">
+            <div>
+              <h2 class="pb-title" id="playback-title">会话回放</h2>
+              <p class="pb-meta" id="ssh-meta-sub">请选择左侧会话</p>
+            </div>
+            <div class="pb-controls">
+              <button class="btn btn-sm" type="button" id="play-btn" data-action="toggle-play" aria-pressed="false">播放</button>
+              <select class="speed" id="speed" aria-label="回放速率">
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+              </select>
+              <span class="time-code" id="ssh-time">00:00 / 00:00</span>
+            </div>
+          </div>
+
+          <div class="timeline">
+            <div class="tl-note">[ 时间轴 / 审计标记打点 ]</div>
+            <div class="tl-track" id="tl-track"><span class="tl-ticks" aria-hidden="true"></span></div>
+            <input type="range" id="tl-range" min="0" max="96" step="0.5" value="4" aria-label="回放时间轴">
+          </div>
+
+          <div class="replay-wrap">
+            <div class="term replay-term" id="ssh-term" tabindex="0" aria-label="会话终端回放内容"></div>
+          </div>
+
+          <div class="marks">
+            <h3>审计标记</h3>
+            <div class="mark-list" id="mark-list"></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ============ COOLIFY ============ -->
+    <section class="view" id="view-coolify" aria-labelledby="coolify-title" hidden>
+      <div class="view-head">
+        <div>
+          <p class="view-crumb">当前集群 / <b class="js-cluster">核心账务集群</b> / Coolify 与 Traefik 管控</p>
+          <h1 id="coolify-title">容器实例与边缘路由管控</h1>
+          <p class="view-desc" id="ctr-line">Coolify 单节点 coolify-sh-01 · Traefik 路由与健康检查参数</p>
+        </div>
+      </div>
+
+      <section class="card" aria-labelledby="ctr-title" style="margin-bottom:16px">
+        <div class="card-head">
+          <h2 id="ctr-title">容器实例清单</h2>
+          <span class="ch-meta">操作即时写入审计库</span>
+        </div>
+        <div class="table-wrap">
+          <table class="grid">
+            <caption class="sr-only">当前集群容器实例与运行状态</caption>
+            <thead>
+              <tr>
+                <th>容器</th>
+                <th>归属项目</th>
+                <th>镜像版本</th>
+                <th>状态</th>
+                <th class="num">CPU</th>
+                <th class="num">内存</th>
+                <th class="num">重启</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="container-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="paas-grid">
+        <section class="card" aria-labelledby="health-title">
+          <div class="card-head">
+            <h2 id="health-title">Traefik 健康检查参数</h2>
+            <span class="ch-meta">当前集群</span>
+          </div>
+          <div class="card-body">
+            <form id="health-form" novalidate>
+              <div class="health-grid">
+                <span class="plabel"><label for="h-path">检查路径</label></span>
+                <span class="pctl"><input type="text" id="h-path" value="/healthz" autocomplete="off"></span>
+                <span class="plabel"><label for="h-interval">检查间隔</label></span>
+                <span class="pctl"><input type="number" id="h-interval" min="5" max="60" step="1" value="10"></span>
+                <span class="plabel"><label for="h-timeout">超时（秒）</label></span>
+                <span class="pctl"><input type="number" id="h-timeout" min="1" max="30" step="1" value="5"></span>
+                <span class="plabel"><label for="h-retries">重试次数</label></span>
+                <span class="pctl"><input type="number" id="h-retries" min="0" max="5" step="1" value="3"></span>
+              </div>
+              <p class="field-note">超时低于 3 秒或重试为 0 时，路由将整体判为异常。</p>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">保存并重新评估</button>
+              </div>
+              <div class="health-note" id="health-note">—</div>
+            </form>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="routes-title">
+          <div class="card-head">
+            <h2 id="routes-title">Traefik 路由清单</h2>
+            <span class="ch-meta">入口 :80 / :443 · 内部 CA</span>
+          </div>
+          <div class="table-wrap">
+            <table class="grid">
+              <caption class="sr-only">当前集群的 Traefik 路由与服务健康状态</caption>
+              <thead>
+                <tr>
+                  <th>域名</th>
+                  <th>目标服务</th>
+                  <th>入口</th>
+                  <th>TLS</th>
+                  <th>健康</th>
+                </tr>
+              </thead>
+              <tbody id="route-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="card oplog-card" aria-labelledby="oplog-title">
+        <div class="card-head">
+          <h2 id="oplog-title">本集群今日操作流水</h2>
+          <span class="ch-meta">全量写入审计库</span>
+        </div>
+        <ul class="oplog" id="oplog"></ul>
+      </section>
+    </section>
+  </main>
+</div>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+  <div class="dlg-head" id="confirm-title">操作确认</div>
+  <div class="dlg-body">
+    <p id="confirm-text"></p>
+    <p class="dlg-note">操作将写入行内审计流水并通知值班群，确认后不可撤销。</p>
+  </div>
+  <div class="dlg-foot">
+    <button class="btn" type="button" data-modal="cancel">取消</button>
+    <button class="btn btn-danger" type="button" data-modal="confirm" id="confirm-ok">确认执行</button>
+  </div>
+</dialog>
+
+<dialog id="log-dialog" class="log-dlg" aria-labelledby="log-title">
+  <div class="dlg-head">
+    <span id="log-title">构建与运行日志</span>
+    <span class="dlg-meta">容器日志 · 只读</span>
+  </div>
+  <div class="dlg-body log-body">
+    <pre class="log-pre" id="log-pre"></pre>
+  </div>
+  <div class="dlg-foot">
+    <button class="btn" type="button" data-action="close-logs">关闭</button>
+  </div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  var pad2 = function (n) { return String(n).padStart(2, '0'); };
+  var esc = function (s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  };
+  var todayStr = function () {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  };
+
+  /* ---------------- data ---------------- */
+  var CLUSTERS = [
+    { id: 'core', name: '核心账务集群', code: 'CL-CORE', desc: '账务批处理与核心数据库' },
+    { id: 'pay', name: '支付网关集群', code: 'CL-PAY', desc: '支付网关与开放接口' },
+    { id: 'credit', name: '信贷审批集群', code: 'CL-CREDIT', desc: '信贷审批与风控配置' },
+    { id: 'paas', name: '单节点 PaaS 集群', code: 'CL-PAAS', desc: 'Coolify 容器与边缘路由' }
+  ];
+
+  var HOSTS = [
+    { id: 'core-batch-01', role: '核心批处理', biz: 'core', ip: '10.20.32.21', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'vm-batch', idc: '张江', env: '生产', spec: '32C / 256G', os: 'Kylin V10', key: 'trusted', fp: 'b41e7c0d8a2f6935e1c4b7d0a9f26e33', latency: 8, status: 'online', added: '2025-11-02' },
+    { id: 'core-batch-02', role: '核心批处理', biz: 'core', ip: '10.20.32.22', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'vm-batch', idc: '张江', env: '生产', spec: '32C / 256G', os: 'Kylin V10', key: 'pending', fp: 'e09d5b31c7a24f8d6b0e3a9c5d1f7b42', latency: 9, status: 'online', added: '—' },
+    { id: 'db-oracle-01', role: '核心数据库', biz: 'core', ip: '10.20.33.5', port: 22, user: 'dba', connTimeout: 15, tofuPolicy: 'record', cluster: 'db-oracle', idc: '张江', env: '生产', spec: '64C / 512G', os: 'Oracle Linux 9', key: 'trusted', fp: '77c1e4a0d9b3f6825a8e0c2d4b6f19ae', latency: 3, status: 'online', added: '2024-08-19' },
+    { id: 'db-oracle-02', role: '核心数据库', biz: 'core', ip: '10.21.33.6', port: 22, user: 'dba', connTimeout: 15, tofuPolicy: 'record', cluster: 'db-oracle', idc: '亦庄', env: '灾备', spec: '64C / 512G', os: 'Oracle Linux 9', key: 'trusted', fp: '5f28b6d1c03a94e7f2b5d8c1a6e07394', latency: 21, status: 'online', added: '2024-08-19' },
+    { id: 'mq-rocket-01', role: '消息队列', biz: 'core', ip: '10.20.34.7', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'mw-mq', idc: '张江', env: '生产', spec: '16C / 64G', os: 'Anolis 23', key: 'trusted', fp: 'a3f70c92d1b85e6a40c9f2b7d8e15463', latency: 6, status: 'online', added: '2025-02-27' },
+    { id: 'cache-redis-01', role: '缓存集群', biz: 'core', ip: '10.20.35.8', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'reject', cluster: 'mw-cache', idc: '张江', env: '生产', spec: '8C / 32G', os: 'Anolis 23', key: 'expired', fp: 'c95e0a47f3d18b6e27a4c0f9d5b81372', latency: 5, status: 'degraded', added: '2025-06-04' },
+    { id: 'log-loki-01', role: '日志汇聚', biz: 'core', ip: '10.21.37.13', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'mw-obs', idc: '亦庄', env: '灾备', spec: '16C / 64G', os: 'Rocky 9.4', key: 'trusted', fp: 'f18d5c3a0e7b2946d1f8a5c2b9e64037', latency: null, status: 'offline', added: '2025-01-21' },
+
+    { id: 'app-gw-01', role: '支付网关', biz: 'pay', ip: '10.20.31.11', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'k8s-prod-a', idc: '张江', env: '生产', spec: '16C / 64G', os: 'Rocky 9.4', key: 'trusted', fp: '8f3a91c4e2b7d0f6a1c9b8e7d6c5a4f3', latency: 12, status: 'online', added: '2026-03-11' },
+    { id: 'app-gw-02', role: '支付网关', biz: 'pay', ip: '10.20.31.12', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'auto', cluster: 'k8s-prod-a', idc: '张江', env: '生产', spec: '16C / 64G', os: 'Rocky 9.4', key: 'trusted', fp: '1c7d22a9f5e8013b6c4d9a2e7f0b5c81', latency: 14, status: 'online', added: '2026-03-11' },
+    { id: 'api-gw-stage-01', role: '开放接口', biz: 'pay', ip: '10.20.36.31', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'k8s-stage', idc: '张江', env: '预发', spec: '8C / 16G', os: 'Rocky 9.4', key: 'pending', fp: '9e4c8a1b7d0f3625c9e2b4a8f6d10743', latency: 22, status: 'online', added: '—' },
+    { id: 'mon-prom-01', role: '监控采集', biz: 'pay', ip: '10.20.37.12', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'mw-obs', idc: '张江', env: '生产', spec: '8C / 32G', os: 'Rocky 9.4', key: 'trusted', fp: '4a7c20e5b9d1f6830a5e2c7b4d9f8106', latency: 7, status: 'online', added: '2025-01-21' },
+    { id: 'vpn-jump-01', role: '运维跳板', biz: 'pay', ip: '10.20.30.2', port: 22, user: 'ops', connTimeout: 5, tofuPolicy: 'record', cluster: 'bastion', idc: '张江', env: '生产', spec: '4C / 8G', os: 'Hardened 9', key: 'trusted', fp: '8e13a6f4b0d92c75e4a1f8b3d6c02957', latency: 2, status: 'online', added: '2024-05-30' },
+
+    { id: 'loan-appr-01', role: '信贷审批', biz: 'credit', ip: '10.20.41.11', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'vm-credit', idc: '张江', env: '生产', spec: '16C / 64G', os: 'Kylin V10', key: 'trusted', fp: 'd21a6f90c4e83b57a0d1f6c9b2e74815', latency: 7, status: 'online', added: '2025-09-08' },
+    { id: 'loan-appr-02', role: '信贷审批', biz: 'credit', ip: '10.20.41.12', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'vm-credit', idc: '张江', env: '生产', spec: '16C / 64G', os: 'Kylin V10', key: 'trusted', fp: '7c04e2b8d1a95f36e7b2c0a4d8f19562', latency: 10, status: 'online', added: '2025-09-08' },
+    { id: 'loan-db-01', role: '信贷数据库', biz: 'credit', ip: '10.20.42.5', port: 22, user: 'dba', connTimeout: 15, tofuPolicy: 'record', cluster: 'db-credit', idc: '张江', env: '生产', spec: '32C / 128G', os: 'Oracle Linux 9', key: 'trusted', fp: '30b9f7a6c2d14e85b6a0c3d9f7e20418', latency: 4, status: 'online', added: '2025-09-08' },
+    { id: 'loan-gw-01', role: '信贷网关', biz: 'credit', ip: '10.21.41.21', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'k8s-credit', idc: '亦庄', env: '灾备', spec: '8C / 32G', os: 'Kylin V10', key: 'trusted', fp: 'e64a1c9d3f08b275d9a4e6c1b0f73852', latency: 19, status: 'online', added: '2025-10-22' },
+
+    { id: 'reg-harbor-01', role: '镜像仓库', biz: 'paas', ip: '10.20.36.9', port: 22, user: 'harbor', connTimeout: 10, tofuPolicy: 'record', cluster: 'paas-node', idc: '张江', env: '预发', spec: '8C / 32G', os: 'Rocky 9.4', key: 'trusted', fp: '2d8b61f0a7c4e395b6f1a8d0c2e5794b', latency: 18, status: 'online', added: '2025-09-15' },
+    { id: 'dr-proxy-01', role: '灾备代理', biz: 'paas', ip: '10.21.31.11', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'paas-edge', idc: '亦庄', env: '灾备', spec: '8C / 32G', os: 'Kylin V10', key: 'trusted', fp: '6b0f3d9a2c7e1854d0b6a9f3e2c58071', latency: 34, status: 'degraded', added: '2024-12-08' },
+    { id: 'coolify-sh-01', role: 'PaaS 控制节点', biz: 'paas', ip: '10.20.36.20', port: 22, user: 'ops', connTimeout: 10, tofuPolicy: 'record', cluster: 'paas-node', idc: '张江', env: '生产', spec: '16C / 64G', os: 'Rocky 9.4', key: 'trusted', fp: 'af507e2b9c1d8463f0b5e7a4c2d91638', latency: 6, status: 'online', added: '2024-10-30' }
+  ];
+
+  var CONTAINERS = [
+    { id: 'batch-scheduler', role: '批处理调度', biz: 'core', project: '核心账务', image: 'registry.bank.local/core/scheduler:v2.3.7', status: 'running', cpu: 27, mem: 48, restarts: 1, updated: '14:02' },
+    { id: 'audit-indexer', role: '审计索引', biz: 'core', project: '安全合规', image: 'registry.bank.local/sec/audit-index:v1.2.3', status: 'running', cpu: 12, mem: 22, restarts: 0, updated: '11:30' },
+    { id: 'mq-relay', role: '消息中继', biz: 'core', project: '核心账务', image: 'registry.bank.local/core/mq-relay:v2.0.1', status: 'degraded', cpu: 78, mem: 86, restarts: 3, updated: '14:11' },
+    { id: 'api-openbank', role: '开放银行网关', biz: 'pay', project: '支付网关', image: 'registry.bank.local/pay/api:v3.14.2', status: 'running', cpu: 42, mem: 61, restarts: 0, updated: '14:02' },
+    { id: 'notify-worker', role: '消息通知', biz: 'pay', project: '支付网关', image: 'registry.bank.local/pay/notify:v1.9.0', status: 'running', cpu: 18, mem: 34, restarts: 2, updated: '13:47' },
+    { id: 'loan-score', role: '信贷评分', biz: 'credit', project: '信贷审批', image: 'registry.bank.local/credit/score:v5.2.0', status: 'running', cpu: 33, mem: 46, restarts: 0, updated: '13:10' },
+    { id: 'report-render', role: '报表渲染', biz: 'credit', project: '信贷审批', image: 'registry.bank.local/credit/report:v0.8.4', status: 'stopped', cpu: 0, mem: 0, restarts: 5, updated: '09:22' },
+    { id: 'admin-portal', role: '运营后台', biz: 'credit', project: '信贷审批', image: 'registry.bank.local/credit/admin:v4.1.0', status: 'building', cpu: 0, mem: 0, restarts: 0, updated: '14:22' },
+    { id: 'paas-traefik', role: '边缘代理', biz: 'paas', project: '容器平台', image: 'registry.bank.local/paas/traefik:v3.1.0', status: 'running', cpu: 21, mem: 38, restarts: 0, updated: '10:05' },
+    { id: 'harbor-core', role: '镜像仓库', biz: 'paas', project: '容器平台', image: 'registry.bank.local/paas/harbor:v2.11.1', status: 'running', cpu: 44, mem: 58, restarts: 1, updated: '12:40' }
+  ];
+
+  var ROUTES = [
+    { host: 'batch.bank.internal', target: 'batch-scheduler:8082', biz: 'core', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'healthy' },
+    { host: 'audit.bank.internal', target: 'audit-indexer:9200', biz: 'core', entry: 'webauth', tls: '内部 CA · 双向校验', base: 'healthy' },
+    { host: 'relay.bank.internal', target: 'mq-relay:7070', biz: 'core', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'degraded' },
+    { host: 'openbank.bank.internal', target: 'api-openbank:8080', biz: 'pay', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'healthy' },
+    { host: 'notify.bank.internal', target: 'notify-worker:9090', biz: 'pay', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'healthy' },
+    { host: 'credit.bank.internal', target: 'loan-score:8088', biz: 'credit', entry: 'websecure', tls: '内部 CA · 双向校验', base: 'healthy' },
+    { host: 'report.bank.internal', target: 'report-render:3000', biz: 'credit', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'degraded' },
+    { host: 'ops.bank.internal', target: 'admin-portal:8080', biz: 'credit', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'healthy' },
+    { host: 'harbor.bank.internal', target: 'harbor-core:8080', biz: 'paas', entry: 'websecure', tls: '内部 CA · 自动续期', base: 'healthy' },
+    { host: 'coolify.bank.internal', target: 'paas-traefik:8000', biz: 'paas', entry: 'websecure', tls: '内部 CA · 双向校验', base: 'healthy' }
+  ];
+
+  var SESSIONS = [
+    {
+      id: 's1', biz: 'core', operator: '张伟', role: '值班工程师', target: 'core-batch-01', host: '10.20.32.21', start: '09:12:04', duration: 96,
+      marks: [
+        { t: 22, label: '提权 sudo -i', level: '中' },
+        { t: 51, label: '读取 /etc/shadow', level: '高' },
+        { t: 78, label: '递归删除 /data/batch/tmp', level: '高' }
+      ],
+      log: [
+        { t: 0, kind: 'sys', text: '会话建立 · 来源 10.20.30.2 (vpn-jump-01) · 目标 core-batch-01 · 录像已开启' },
+        { t: 2, kind: 'in', text: 'ssh ops@10.20.32.21' },
+        { t: 4, kind: 'out', text: 'Last login: Thu Dec 17 09:10:22 2026 from 10.20.30.2' },
+        { t: 21, kind: 'in', text: 'sudo -i' },
+        { t: 23, kind: 'out', text: '[sudo] password for ops: ****** · 提权事件 AUD-8821 已记录' },
+        { t: 28, kind: 'in', text: 'tail -n 120 /var/log/batch/night-run.log' },
+        { t: 30, kind: 'out', text: '2026-12-17 03:00:12 batch[8121]: RUN START core-settle' },
+        { t: 31, kind: 'out', text: '2026-12-17 03:41:55 batch[8121]: RUN END status=SUCCESS rows=1284412' },
+        { t: 50, kind: 'in', text: 'cat /etc/shadow | head -n 5' },
+        { t: 52, kind: 'out', text: 'root:$6$Xk9...:19120:0:99999:7:::' },
+        { t: 53, kind: 'out', text: 'ops:$6$Lm2...:19312:0:99999:7:::' },
+        { t: 60, kind: 'in', text: 'ls -lh /data/batch/tmp | tail -n 5' },
+        { t: 62, kind: 'out', text: 'total 41G  -rw-r----- 1 batch batch 8.2G Dec 16 23:58 shard-07.dat' },
+        { t: 77, kind: 'in', text: 'rm -rf /data/batch/tmp/*' },
+        { t: 80, kind: 'out', text: 'shell 已完成 · 无回显 · 删除事件 AUD-8824 双人复核待确认' },
+        { t: 90, kind: 'in', text: 'exit' },
+        { t: 94, kind: 'sys', text: '会话结束 · 录像归档 audit-store/2026/12/17/s1.cast · 校验通过' }
+      ]
+    },
+    {
+      id: 's2', biz: 'core', operator: '李娜', role: '数据库管理员', target: 'db-oracle-01', host: '10.20.33.5', start: '10:03:41', duration: 64,
+      marks: [
+        { t: 18, label: '导出 tnsnames.ora', level: '高' },
+        { t: 44, label: '执行 expdp 全库导出', level: '中' }
+      ],
+      log: [
+        { t: 0, kind: 'sys', text: '会话建立 · 来源 10.20.30.2 · 目标 db-oracle-01 · 双因素认证通过' },
+        { t: 3, kind: 'in', text: 'ssh dba@10.20.33.5' },
+        { t: 5, kind: 'out', text: 'Last login: Thu Dec 17 09:58:11 2026 from 10.20.30.2' },
+        { t: 12, kind: 'in', text: 'su - oracle' },
+        { t: 17, kind: 'in', text: 'cat $ORACLE_HOME/network/admin/tnsnames.ora' },
+        { t: 19, kind: 'out', text: 'CORE = (DESCRIPTION = (ADDRESS = (PROTOCOL = TCP)(HOST = 10.20.33.5)(PORT = 1521)))' },
+        { t: 43, kind: 'in', text: 'expdp system/**** directory=DPDUMP dumpfile=core_20261217.dmp logfile=exp.log' },
+        { t: 45, kind: 'out', text: 'Starting "SYSTEM"."SYS_EXPORT_SCHEMA_01": processing object type SCHEMA_EXPORT/TABLE/TABLE_DATA' },
+        { t: 56, kind: 'out', text: '. . exported "CORE"."ACCT_LEDGER" 12.4 GB 8841733 rows' },
+        { t: 62, kind: 'sys', text: '会话结束 · 导出任务转入后台作业 JOB-EXP-221' }
+      ]
+    },
+    {
+      id: 's3', biz: 'pay', operator: '王强', role: '网络工程师', target: 'vpn-jump-01', host: '10.20.30.2', start: '08:47:12', duration: 128,
+      marks: [{ t: 74, label: '变更 sshd 端口与白名单', level: '中' }],
+      log: [
+        { t: 0, kind: 'sys', text: '会话建立 · 来源 10.20.30.88 (办公网) · 目标 vpn-jump-01' },
+        { t: 2, kind: 'in', text: 'ssh netops@10.20.30.2' },
+        { t: 4, kind: 'out', text: 'Last login: Thu Dec 17 08:41:03 2026 from 10.20.30.88' },
+        { t: 20, kind: 'in', text: 'ss -lntp | grep 22' },
+        { t: 22, kind: 'out', text: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1182,fd=3))' },
+        { t: 60, kind: 'in', text: 'vi /etc/ssh/sshd_config.d/10-hardening.conf' },
+        { t: 73, kind: 'in', text: ':wq' },
+        { t: 76, kind: 'out', text: '"10-hardening.conf" 14L, 412B written · 备份 /etc/ssh/backup/20261217-0849' },
+        { t: 90, kind: 'in', text: 'sshd -t && systemctl reload sshd' },
+        { t: 94, kind: 'out', text: 'sshd: configuration OK · reload 完成' },
+        { t: 120, kind: 'sys', text: '会话结束 · 变更单 CHG-2026-1217-03 状态更新为已实施' }
+      ]
+    },
+    {
+      id: 's4', biz: 'paas', operator: '陈曦', role: '容器平台工程师', target: 'reg-harbor-01', host: '10.20.36.9', start: '11:22:55', duration: 42,
+      marks: [{ t: 26, label: '删除过期镜像标签', level: '中' }],
+      log: [
+        { t: 0, kind: 'sys', text: '会话建立 · 来源 10.20.30.2 · 目标 reg-harbor-01' },
+        { t: 3, kind: 'in', text: 'ssh harbor@10.20.36.9' },
+        { t: 8, kind: 'in', text: 'docker image ls --filter "reference=registry.bank.local/pay/api" | tail -n 8' },
+        { t: 10, kind: 'out', text: 'v3.14.2  8f3a91c4  2 days ago  486MB' },
+        { t: 11, kind: 'out', text: 'v3.13.9  1c7d22a9  3 weeks ago  481MB' },
+        { t: 25, kind: 'in', text: 'docker image rm registry.bank.local/pay/api:v3.13.9' },
+        { t: 27, kind: 'out', text: 'Untagged: registry.bank.local/pay/api:v3.13.9' },
+        { t: 38, kind: 'sys', text: '会话结束 · 镜像清理记录写入制品库审计' }
+      ]
+    },
+    {
+      id: 's5', biz: 'pay', operator: 'svc-ansible', role: '自动化服务账号', target: 'app-gw-01', host: '10.20.31.11', start: '12:05:00', duration: 150,
+      marks: [{ t: 12, label: '自动化批量配置下发', level: '低' }],
+      log: [
+        { t: 0, kind: 'sys', text: '服务账号会话 · 来源 10.20.38.20 (ansible-runner) · 作业 JOB-20261217-114' },
+        { t: 3, kind: 'in', text: 'ssh -i /etc/ansible/keys/ops_ed25519 ops@10.20.31.11' },
+        { t: 12, kind: 'out', text: 'PLAY [gateway-config] · TASK [渲染 nginx upstream] · changed: [app-gw-01]' },
+        { t: 24, kind: 'out', text: 'TASK [校验配置] ok: [app-gw-01]' },
+        { t: 36, kind: 'out', text: 'TASK [热加载] changed: [app-gw-01]' },
+        { t: 48, kind: 'out', text: 'PLAY RECAP · ok=18 changed=3 failed=0 unreachable=0' },
+        { t: 60, kind: 'in', text: 'systemctl status nginx --no-pager | head -n 6' },
+        { t: 62, kind: 'out', text: 'Active: active (running) since Thu 2026-12-17 11:58:04 CST' },
+        { t: 88, kind: 'in', text: 'tail -n 40 /var/log/nginx/error.log' },
+        { t: 90, kind: 'out', text: '2026/12/17 11:58:09 [warn] 2211#0: upstream server temporarily disabled' },
+        { t: 110, kind: 'sys', text: '会话结束 · 自动化任务完成，无失败主机' }
+      ]
+    },
+    {
+      id: 's6', biz: 'credit', operator: '赵敏', role: '信贷系统管理员', target: 'loan-appr-01', host: '10.20.41.11', start: '13:18:33', duration: 72,
+      marks: [
+        { t: 19, label: '提权 sudo -i', level: '中' },
+        { t: 46, label: '修改风控参数文件', level: '高' }
+      ],
+      log: [
+        { t: 0, kind: 'sys', text: '会话建立 · 来源 10.20.30.2 · 目标 loan-appr-01 · 录像已开启' },
+        { t: 2, kind: 'in', text: 'ssh ops@10.20.41.11' },
+        { t: 5, kind: 'out', text: 'Last login: Thu Dec 17 12:58:40 2026 from 10.20.30.2' },
+        { t: 18, kind: 'in', text: 'sudo -i' },
+        { t: 20, kind: 'out', text: '[sudo] password for ops: ****** · 提权事件 AUD-8902 已记录' },
+        { t: 26, kind: 'in', text: 'systemctl status loan-approval --no-pager | head -n 8' },
+        { t: 28, kind: 'out', text: 'Active: active (running) since Thu 2026-12-17 06:00:12 CST' },
+        { t: 40, kind: 'in', text: 'vi /opt/loan/credit-config/risk-params.yaml' },
+        { t: 45, kind: 'in', text: ':wq' },
+        { t: 47, kind: 'out', text: '"risk-params.yaml" 62L, 1840B written · 原文件已备份' },
+        { t: 55, kind: 'in', text: 'systemctl reload loan-approval' },
+        { t: 57, kind: 'out', text: 'reload 完成 · 配置校验通过' },
+        { t: 68, kind: 'sys', text: '会话结束 · 变更单 CHG-2026-1217-09 状态更新为已实施' }
+      ]
+    }
+  ];
+
+  var GUARD_RULES = [
+    { id: 'GR-01', name: '递归强制删除', re: /\brm\s+-[a-z]*[rf][a-z]*\s/i, reason: '可能删除生产数据目录，且无法回滚' },
+    { id: 'GR-02', name: '主机下电 / 重启', re: /\b(shutdown|reboot|halt|poweroff)\b/i, reason: '直接影响生产主机可用性与批处理窗口' },
+    { id: 'GR-03', name: '清空防火墙规则', re: /\biptables\s+(-F|--flush)\b/i, reason: '会瞬间移除主机访问控制，违反网络基线' },
+    { id: 'GR-04', name: '数据库破坏性操作', re: /drop\s+(database|table)/i, reason: '核心库结构不可逆删除，需 DBA 双人复核' },
+    { id: 'GR-05', name: '裸设备写入', re: /\bdd\s+if=/i, reason: '可能覆盖磁盘或块设备数据' },
+    { id: 'GR-06', name: '格式化块设备', re: /(mkfs\.\w+|>\s*\/dev\/sd\w*)/i, reason: '直接破坏文件系统与挂载数据' },
+    { id: 'GR-07', name: 'Fork 炸弹', re: /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, reason: '耗尽主机进程表，导致业务不可用' }
+  ];
+
+  var STATUS_LABEL = { online: '在线', degraded: '降级', offline: '离线' };
+  var KEY_LABEL = { trusted: '已信任', pending: '待确认', expired: '已过期' };
+  var CTR_LABEL = { running: '运行中', degraded: '健康检查失败', stopped: '已停止', building: '构建中', restarting: '重启中' };
+  var TOFU_POLICY = { record: '记录并告警', auto: '自动信任', reject: '拒绝连接' };
+  var POLICY_LABEL = { strict: '严格拦截', warn: '告警放行', record: '仅记录' };
+
+  var buildLogs = {
+    'admin-portal': [
+      '#211 CI BUILD · 2026-12-17 14:22:41 · commit 8f3a91c',
+      '> git fetch origin main ................ done',
+      '> docker build -t registry.bank.local/credit/admin:v4.1.0 .',
+      '[1/6] FROM node:20-alpine@sha256:9c1f...',
+      '[2/6] WORKDIR /app',
+      '[3/6] COPY package*.json ./',
+      '[4/6] RUN npm ci --omit=dev',
+      '      added 412 packages in 38s',
+      '[5/6] COPY . .',
+      '[6/6] RUN npm run build',
+      '      vite v5.4.2 building for production...',
+      '      ✓ 1184 modules transformed.',
+      '      ................ 78%',
+      '> 构建进行中 · 预计剩余 42s'
+    ],
+    'api-openbank': [
+      '2026-12-17T14:02:12Z INFO  starting api-openbank v3.14.2 (pid 1)',
+      '2026-12-17T14:02:12Z INFO  loaded config from /etc/pay/config.toml',
+      '2026-12-17T14:02:13Z INFO  tls: internal CA chain verified',
+      '2026-12-17T14:02:13Z INFO  listening 0.0.0.0:8080',
+      '2026-12-17T14:07:40Z INFO  healthcheck ok · p99 84ms',
+      '2026-12-17T14:12:40Z INFO  healthcheck ok · p99 91ms',
+      '2026-12-17T14:17:40Z INFO  healthcheck ok · p99 88ms'
+    ],
+    'notify-worker': [
+      '2026-12-17T13:47:02Z INFO  worker started · queue=notify.default consumers=8',
+      '2026-12-17T13:52:19Z WARN  retry notify-88421 attempt 2/5',
+      '2026-12-17T13:52:21Z INFO  notify-88421 delivered',
+      '2026-12-17T14:02:44Z INFO  processed 1284 messages / min',
+      '2026-12-17T14:17:44Z INFO  healthcheck ok · lag 0'
+    ],
+    'batch-scheduler': [
+      '2026-12-17T12:58:03Z INFO  scheduler v2.3.7 started · window=night',
+      '2026-12-17T13:00:00Z INFO  dispatch core-settle → core-batch-01, core-batch-02',
+      '2026-12-17T13:00:01Z INFO  queue depth 2 · concurrency 2',
+      '2026-12-17T13:41:55Z INFO  core-settle finished · status SUCCESS',
+      '2026-12-17T14:17:00Z INFO  next window 2026-12-18 03:00:00'
+    ],
+    'audit-indexer': [
+      '2026-12-17T11:30:11Z INFO  indexer started · shard=audit-2026.12.17',
+      '2026-12-17T11:30:12Z INFO  consuming audit.events topic partitions 0-5',
+      '2026-12-17T14:00:00Z INFO  indexed 4,281,093 events · lag 12',
+      '2026-12-17T14:20:00Z WARN  shard watermark 82% · 建议扩容'
+    ],
+    'mq-relay': [
+      '2026-12-17T14:11:20Z WARN  broker connection reset · retry in 5s',
+      '2026-12-17T14:11:25Z INFO  reconnected relay-sh-01:5672',
+      '2026-12-17T14:11:26Z WARN  inflight backlog 18,422 messages',
+      '2026-12-17T14:16:30Z ERROR healthcheck /readyz returned 503 (backlog > 15k)',
+      '2026-12-17T14:17:30Z ERROR healthcheck /readyz returned 503 · restart count 3'
+    ],
+    'report-render': [
+      '2026-12-17T09:22:08Z INFO  received SIGTERM · graceful shutdown',
+      '2026-12-17T09:22:09Z INFO  closed 4 rendering workers',
+      '2026-12-17T09:22:09Z INFO  flushed 2 in-flight jobs to disk',
+      '2026-12-17T09:22:10Z INFO  container stopped · exit code 0'
+    ],
+    'loan-score': [
+      '2026-12-17T13:10:02Z INFO  score engine v5.2.0 started · model=credit-v12',
+      '2026-12-17T13:10:05Z INFO  loaded rule cache 1,284 entries',
+      '2026-12-17T13:40:12Z INFO  evaluated 2,148 applications · p95 112ms',
+      '2026-12-17T14:10:12Z INFO  healthcheck ok · queue 0'
+    ],
+    'paas-traefik': [
+      '2026-12-17T10:05:00Z INFO  traefik v3.1.0 started',
+      '2026-12-17T10:05:00Z INFO  providers: docker, file',
+      '2026-12-17T10:05:01Z INFO  entrypoints: web :80, websecure :443',
+      '2026-12-17T14:00:00Z INFO  routers active 10 · services 10'
+    ],
+    'harbor-core': [
+      '2026-12-17T12:40:00Z INFO  harbor core started v2.11.1',
+      '2026-12-17T12:40:02Z INFO  registry storage backend: s3 (internal)',
+      '2026-12-17T14:00:00Z INFO  projects 8 · repositories 74 · artifacts 1,204',
+      '2026-12-17T14:20:00Z WARN  quota usage 78% · gc scheduled 02:00'
+    ]
+  };
+
+  var state = {
+    view: 'cmdb',
+    cluster: 'core',
+    filters: { idc: 'all', env: 'all', tofu: 'all', q: '' },
+    selected: new Set(),
+    inspected: null,
+    probing: new Set(),
+    sessionId: 's1',
+    t: 4,
+    playing: false,
+    speed: 1,
+    playTimer: null,
+    run: null,
+    pendingJob: null,
+    logId: null,
+    auditPolicy: {
+      retention: '180',
+      idle: 15,
+      mfa: 'on',
+      sudo: 'block',
+      keys: 'on',
+      terminal: 'bash',
+      sensitive: '/etc/shadow\n/etc/sudoers\n/data/batch/tmp\n/opt/loan/credit-config'
+    },
+    healthPolicy: { path: '/healthz', interval: 10, timeout: 5, retries: 3 },
+    oplog: [
+      { biz: 'core', time: '14:06', text: '重启容器 mq-relay · 操作人 王强 · 指令已下发' },
+      { biz: 'pay', time: '13:52', text: '变更路由 notify.bank.internal 证书记录 · 操作人 张伟' },
+      { biz: 'credit', time: '11:20', text: '调整 Traefik 健康检查参数 · 操作人 赵敏' },
+      { biz: 'paas', time: '10:41', text: '清理镜像仓库过期标签 v3.13.9 · 操作人 陈曦' },
+      { biz: 'core', time: '09:30', text: '作业 JOB-20261217-03 下发核心批处理巡检 · 成功 6 台' }
+    ],
+    confirmCb: null
+  };
+
+  /* ---------------- helpers ---------------- */
+  function toast(msg) {
+    var el = $('#toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.hidden = true; }, 3000);
+  }
+  var toastTimer = null;
+
+  function clusterById(id) {
+    return CLUSTERS.filter(function (c) { return c.id === id; })[0] || CLUSTERS[0];
+  }
+  function clusterName(id) {
+    return clusterById(id || state.cluster).name;
+  }
+  function clusterHosts(id) {
+    var biz = id || state.cluster;
+    return HOSTS.filter(function (h) { return h.biz === biz; });
+  }
+  function clusterContainers(id) {
+    var biz = id || state.cluster;
+    return CONTAINERS.filter(function (c) { return c.biz === biz; });
+  }
+  function clusterRoutes(id) {
+    var biz = id || state.cluster;
+    return ROUTES.filter(function (r) { return r.biz === biz; });
+  }
+  function clusterSessions(id) {
+    var biz = id || state.cluster;
+    return SESSIONS.filter(function (s) { return s.biz === biz; });
+  }
+  function fmtDur(sec) {
+    var s = Math.max(0, Math.floor(sec));
+    return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60);
+  }
+  function shortenFp(fp) {
+    return 'SHA256:' + fp.slice(0, 6) + '…' + fp.slice(-4);
+  }
+  function statusTag(status) {
+    var cls = status === 'online' ? 'tag-ok' : (status === 'degraded' ? 'tag-warn' : 'tag-bad');
+    return '<span class="tag ' + cls + '"><span class="dot" aria-hidden="true"></span>' + STATUS_LABEL[status] + '</span>';
+  }
+  function keyTag(key) {
+    var cls = key === 'trusted' ? 'tag-neutral' : (key === 'pending' ? 'tag-warn' : 'tag-bad');
+    return '<span class="tag ' + cls + '">' + KEY_LABEL[key] + '</span>';
+  }
+  function ctrTag(status) {
+    var cls = status === 'running' ? 'tag-ok' : (status === 'stopped' ? 'tag-neutral' : (status === 'degraded' ? 'tag-bad' : 'tag-warn'));
+    return '<span class="tag ' + cls + '"><span class="dot" aria-hidden="true"></span>' + CTR_LABEL[status] + '</span>';
+  }
+  function healthTag(code, reason) {
+    var cls = code === 'healthy' ? 'tag-ok' : 'tag-bad';
+    return '<span class="tag ' + cls + '"><span class="dot" aria-hidden="true"></span>' + (code === 'healthy' ? '健康' : '异常') + '</span>' +
+      '<span class="cell-sub">' + esc(reason) + '</span>';
+  }
+
+  /* ---------------- cluster nav / meta ---------------- */
+  function renderClusterNav() {
+    $('#cluster-list').innerHTML = CLUSTERS.map(function (c) {
+      var hs = HOSTS.filter(function (h) { return h.biz === c.id; });
+      var online = hs.filter(function (h) { return h.status !== 'offline'; }).length;
+      var active = c.id === state.cluster;
+      return '<button class="cluster ' + (active ? 'is-active' : '') + '" type="button" data-action="pick-cluster" data-id="' + c.id + '" aria-pressed="' + active + '">' +
+        '<span><span class="cluster-name">' + c.name + '</span><span class="cluster-code">' + c.code + ' · ' + hs.length + ' 台主机</span></span>' +
+        '<span class="cluster-stats">在线 ' + online + '/' + hs.length + '</span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function updateClusterMeta() {
+    var cn = clusterName();
+    $$('.js-cluster').forEach(function (el) { el.textContent = cn; });
+
+    var hs = clusterHosts();
+    var online = hs.filter(function (h) { return h.status !== 'offline'; }).length;
+    var abnormal = hs.filter(function (h) { return h.key !== 'trusted'; }).length;
+    var pending = hs.filter(function (h) { return h.key === 'pending'; }).length;
+    var expired = hs.filter(function (h) { return h.key === 'expired'; }).length;
+    var ctrs = clusterContainers();
+    var running = ctrs.filter(function (c) { return c.status === 'running'; }).length;
+    var degraded = ctrs.filter(function (c) { return c.status === 'degraded'; }).length;
+    var stopped = ctrs.filter(function (c) { return c.status === 'stopped'; }).length;
+    var building = ctrs.filter(function (c) { return c.status === 'building' || c.status === 'restarting'; }).length;
+
+    var prod = hs.filter(function (h) { return h.env === '生产'; }).length;
+    var stage = hs.filter(function (h) { return h.env === '预发'; }).length;
+    var dr = hs.filter(function (h) { return h.env === '灾备'; }).length;
+
+    $('#ov-hosts').textContent = hs.length;
+    $('#ov-hosts-sub').textContent = '生产 ' + prod + ' · 预发 ' + stage + ' · 灾备 ' + dr;
+    $('#ov-online').textContent = online;
+    $('#ov-online-sub').textContent = '降级 ' + hs.filter(function (h) { return h.status === 'degraded'; }).length + ' · 离线 ' + hs.filter(function (h) { return h.status === 'offline'; }).length;
+    $('#ov-key').textContent = abnormal;
+    $('#ov-key-sub').textContent = '待确认 ' + pending + ' · 已过期 ' + expired;
+    $('#ov-ctr').textContent = ctrs.length;
+    $('#ov-ctr-sub').textContent = '运行 ' + running + ' · 异常 ' + degraded + ' · 停止 ' + stopped + (building ? ' · 构建 ' + building : '');
+
+    $('#side-online').textContent = '主机在线 ' + online + '/' + hs.length;
+    $('#side-key').textContent = '指纹异常 ' + abnormal + ' · 容器 ' + ctrs.length;
+
+    $('#ctr-line').textContent = ctrs.length + ' 个容器实例 · 运行 ' + running + ' · 异常 ' + degraded + ' · 停止 ' + stopped +
+      (building ? ' · 构建中 ' + building : '') + ' · 节点 coolify-sh-01';
+
+    updateJobTargetHint();
+  }
+
+  /* ---------------- cmdb ---------------- */
+  function filteredHosts() {
+    var f = state.filters;
+    var q = f.q.trim().toLowerCase();
+    return clusterHosts().filter(function (h) {
+      if (f.idc !== 'all' && h.idc !== f.idc) return false;
+      if (f.env !== 'all' && h.env !== f.env) return false;
+      if (f.tofu !== 'all' && h.key !== f.tofu) return false;
+      if (q) {
+        var hay = (h.id + ' ' + h.role + ' ' + h.ip + ' ' + h.cluster).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  function latencyCell(h) {
+    if (state.probing.has(h.id)) return '<span class="dim">探测中…</span>';
+    if (h.status === 'offline' || h.latency === null) return '<span class="cell-sub" style="margin-top:0;color:var(--bad)">超时</span>';
+    return '<span class="num">' + h.latency + ' ms</span>';
+  }
+
+  function renderHostTable() {
+    var rows = filteredHosts();
+    var tbody = $('#host-tbody');
+    if (!rows.length) {
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="8">' +
+        '<span class="empty-k">当前筛选条件下无主机记录</span>' +
+        '请调整机房、环境或 TOFU 状态条件，或清空检索关键字。</td></tr>';
+    } else {
+      tbody.innerHTML = rows.map(function (h) {
+        var sel = state.selected.has(h.id);
+        return '<tr data-row="' + h.id + '" class="' + (sel ? 'is-selected' : '') + '">' +
+          '<td class="col-check" data-label="选择"><input type="checkbox" data-row-check="' + h.id + '"' + (sel ? ' checked' : '') + ' aria-label="选择主机 ' + h.id + '"></td>' +
+          '<td data-label="主机名"><button class="link-btn" type="button" data-action="inspect" data-id="' + h.id + '">' + h.id + '</button><span class="cell-sub">' + h.role + ' · ' + h.spec + '</span></td>' +
+          '<td data-label="IP 地址 / 端口"><samp>' + h.ip + ':' + h.port + '</samp><span class="cell-sub">' + h.idc + '机房 · ' + h.cluster + '</span></td>' +
+          '<td data-label="环境">' + h.env + '</td>' +
+          '<td data-label="SSH 指纹 / TOFU"><span class="cell-sub" style="margin-top:0;color:var(--ink-2)">' + shortenFp(h.fp) + '</span>' +
+            '<span style="display:inline-block;margin-top:2px">' + keyTag(h.key) + '</span></td>' +
+          '<td data-label="延迟" class="num">' + latencyCell(h) + '</td>' +
+          '<td data-label="状态">' + statusTag(h.status) + '</td>' +
+          '<td data-label="操作"><button class="btn btn-sm" type="button" data-action="inspect" data-id="' + h.id + '">连接参数</button></td>' +
+          '</tr>';
+      }).join('');
+    }
+
+    $('#filter-count').textContent = '匹配 ' + rows.length + ' 台 / 共 ' + clusterHosts().length + ' 台';
+
+    var ids = rows.map(function (h) { return h.id; });
+    var selInView = ids.filter(function (id) { return state.selected.has(id); });
+    var allBox = $('#select-all');
+    allBox.checked = ids.length > 0 && selInView.length === ids.length;
+    allBox.indeterminate = selInView.length > 0 && selInView.length < ids.length;
+
+    updateSelectionBar();
+    updateJobTargetHint();
+  }
+
+  function updateSelectionBar() {
+    var n = state.selected.size;
+    $('#select-bar').hidden = n === 0;
+    $('#sel-count').textContent = n;
+    var selectedHosts = HOSTS.filter(function (h) { return state.selected.has(h.id); });
+    var offline = selectedHosts.filter(function (h) { return h.status === 'offline'; }).length;
+    var abnormal = selectedHosts.filter(function (h) { return h.key !== 'trusted'; }).length;
+    var warn = $('#sel-warn');
+    if (offline) {
+      warn.hidden = false;
+      warn.textContent = '含离线主机 ' + offline + ' 台，执行将标记失败';
+    } else if (abnormal) {
+      warn.hidden = false;
+      warn.textContent = '含指纹异常主机 ' + abnormal + ' 台，连接降级为审计模式';
+    } else {
+      warn.hidden = true;
+      warn.textContent = '';
+    }
+  }
+
+  function renderInspector() {
+    var h = HOSTS.filter(function (x) { return x.id === state.inspected; })[0];
+    var panel = $('#inspector');
+    var grid = $('#cmdb-grid');
+    if (!h) {
+      panel.hidden = true;
+      grid.classList.remove('has-ins');
+      return;
+    }
+    grid.classList.add('has-ins');
+    panel.hidden = false;
+
+    var note = '';
+    if (h.key === 'pending') note = 'TOFU 指纹待确认：首次连接仅记录，不接受主机密钥。请核对带外指纹后信任。';
+    if (h.key === 'expired') note = 'known_hosts 指纹已过期，按策略拒绝连接；请轮换密钥后重新信任。';
+    if (h.key === 'trusted') note = '指纹已信任，连接时按 known_hosts 严格校验主机密钥。';
+
+    var probeLabel = state.probing.has(h.id) ? '探测中…' : '发起在线探活';
+    var acceptBtn = h.key !== 'trusted'
+      ? '<button class="btn" type="button" data-action="accept-fp" data-id="' + h.id + '">' + (h.key === 'expired' ? '轮换并信任指纹' : '核对并信任指纹') + '</button>'
+      : '';
+
+    $('#inspector-body').innerHTML =
+      '<h3 class="ins-name">' + h.id + '</h3>' +
+      '<p class="ins-role">' + h.role + ' · ' + h.env + ' · ' + h.idc + '机房 · ' + h.spec + '</p>' +
+      '<div class="ins-tags">' + statusTag(h.status) + keyTag(h.key) + '</div>' +
+      '<p class="conn-error" id="conn-error" role="alert" hidden></p>' +
+      '<div class="param-form" id="conn-params">' +
+        '<div class="prow"><span class="plabel">主机地址</span><span class="pctl"><input type="text" data-field="ip" value="' + esc(h.ip) + '" aria-label="主机地址"></span></div>' +
+        '<div class="prow"><span class="plabel">SSH 端口</span><span class="pctl"><input type="number" data-field="port" min="1" max="65535" value="' + h.port + '" aria-label="SSH 端口"></span></div>' +
+        '<div class="prow"><span class="plabel">登录账号</span><span class="pctl"><input type="text" data-field="user" value="' + esc(h.user) + '" aria-label="登录账号"></span></div>' +
+        '<div class="prow"><span class="plabel">连接超时</span><span class="pctl"><input type="number" data-field="timeout" min="1" max="120" value="' + h.connTimeout + '" aria-label="连接超时秒数"></span></div>' +
+        '<div class="prow"><span class="plabel">TOFU 策略</span><span class="pctl"><select data-field="tofu" aria-label="TOFU 指纹策略">' +
+          Object.keys(TOFU_POLICY).map(function (k) {
+            return '<option value="' + k + '"' + (h.tofuPolicy === k ? ' selected' : '') + '>' + TOFU_POLICY[k] + '</option>';
+          }).join('') +
+        '</select></span></div>' +
+        '<div class="prow"><span class="plabel">指纹值</span><span class="pctl"><code class="fp-code">SHA256:' + h.fp + '</code></span></div>' +
+        '<div class="prow"><span class="plabel">录入日期</span><span class="pctl"><span class="mono-sm">' + h.added + '</span></span></div>' +
+      '</div>' +
+      '<p class="prow-note">' + note + '</p>' +
+      '<div class="ins-actions">' +
+        '<button class="btn btn-primary" type="button" data-action="save-conn" data-id="' + h.id + '">保存连接参数</button>' +
+        '<button class="btn" type="button" data-action="probe-host" data-id="' + h.id + '"' + (state.probing.has(h.id) ? ' disabled' : '') + '>' + probeLabel + '</button>' +
+        acceptBtn +
+        '<button class="btn" type="button" data-action="queue-host" data-id="' + h.id + '">加入批量作业</button>' +
+      '</div>';
+  }
+
+  function focusInInspector(selector) {
+    var el = $('#inspector-body').querySelector(selector);
+    if (el && !el.disabled) { el.focus(); return; }
+    var close = $('#inspector .icon-btn');
+    if (close) close.focus();
+  }
+
+  function saveConn(id) {
+    var h = HOSTS.filter(function (x) { return x.id === id; })[0];
+    var form = $('#conn-params');
+    var err = $('#conn-error');
+    if (!h || !form) return;
+    var ip = form.querySelector('[data-field="ip"]').value.trim();
+    var port = Number(form.querySelector('[data-field="port"]').value);
+    var user = form.querySelector('[data-field="user"]').value.trim();
+    var timeout = Number(form.querySelector('[data-field="timeout"]').value);
+    var tofu = form.querySelector('[data-field="tofu"]').value;
+
+    var msg = '';
+    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) msg = '主机地址格式不正确，请填写点分十进制 IPv4 地址。';
+    else if (!port || port < 1 || port > 65535) msg = 'SSH 端口需为 1–65535 之间的整数。';
+    else if (!/^[a-zA-Z0-9._-]+$/.test(user)) msg = '登录账号仅允许字母、数字、点、下划线与短横线。';
+    else if (!timeout || timeout < 1 || timeout > 120) msg = '连接超时需为 1–120 秒之间的整数。';
+
+    if (msg) {
+      err.textContent = msg;
+      err.hidden = false;
+      err.focus && err.focus();
+      return;
+    }
+
+    h.ip = ip;
+    h.port = port;
+    h.user = user;
+    h.connTimeout = timeout;
+    h.tofuPolicy = tofu;
+    renderHostTable();
+    renderInspector();
+    logEvent('更新主机连接参数 ' + id + ' · 操作人 张伟');
+    focusInInspector('[data-action="save-conn"]');
+    toast(id + ' 连接参数已保存并写入 CMDB 变更记录');
+  }
+
+  function probeHost(id) {
+    if (state.probing.has(id)) return;
+    var h = HOSTS.filter(function (x) { return x.id === id; })[0];
+    if (!h) return;
+    if (h.status === 'offline') {
+      toast(id + ' 不可达 · 探活超时，请检查电源与网络链路');
+      return;
+    }
+    state.probing.add(id);
+    if (state.inspected === id) renderInspector();
+    renderHostTable();
+    toast('探活 ' + id + ' · 已发起 TCP ' + h.port + ' 握手');
+    setTimeout(function () {
+      state.probing.delete(id);
+      h.latency = 2 + Math.floor(Math.random() * 36);
+      if (h.status === 'degraded' && h.latency < 15) h.status = 'online';
+      renderHostTable();
+      updateClusterMeta();
+      renderClusterNav();
+      if (state.inspected === id) {
+        renderInspector();
+        focusInInspector('[data-action="probe-host"]');
+      }
+      toast(id + ' 探活完成 · ' + h.latency + ' ms');
+    }, 700);
+  }
+
+  function probeAll() {
+    var targets = clusterHosts().filter(function (h) { return h.status !== 'offline'; });
+    if (state.probing.size) { toast('探活任务正在进行，请稍候'); return; }
+    targets.forEach(function (h) { state.probing.add(h.id); });
+    renderHostTable();
+    if (state.inspected) renderInspector();
+    toast('正在对 ' + targets.length + ' 台主机发起探活…');
+    setTimeout(function () {
+      targets.forEach(function (h) {
+        h.latency = 2 + Math.floor(Math.random() * 38);
+        state.probing.delete(h.id);
+        if (h.status === 'degraded' && h.latency < 12) h.status = 'online';
+      });
+      state.probing.clear();
+      renderHostTable();
+      updateClusterMeta();
+      renderClusterNav();
+      if (state.inspected) renderInspector();
+      toast('探活完成 · ' + targets.length + ' 台在线');
+    }, 950);
+  }
+
+  function acceptFingerprint(id) {
+    var h = HOSTS.filter(function (x) { return x.id === id; })[0];
+    if (!h) return;
+    h.key = 'trusted';
+    h.added = todayStr();
+    renderHostTable();
+    renderInspector();
+    updateClusterMeta();
+    renderClusterNav();
+    focusInInspector('[data-action="probe-host"]');
+    logEvent('信任主机指纹 ' + id + ' · 操作人 张伟');
+    toast(id + ' 指纹已信任 · 写入 known_hosts 并记录审批流水');
+  }
+
+  function queueHost(id) {
+    state.selected.clear();
+    state.selected.add(id);
+    state.inspected = id;
+    renderHostTable();
+    renderInspector();
+    $('#job-target').value = 'sel';
+    updateJobTargetHint();
+    setView('jobs');
+    var name = $('#job-name');
+    if (name) name.focus();
+    toast('已加入作业目标：' + id);
+  }
+
+  /* ---------------- jobs ---------------- */
+  function resolveTargets(mode) {
+    var hs = clusterHosts();
+    if (mode === 'cluster') return hs.slice();
+    if (mode === 'sel') return hs.filter(function (h) { return state.selected.has(h.id); });
+    if (mode.indexOf('env:') === 0) {
+      var env = mode.slice(4);
+      return hs.filter(function (h) { return h.env === env; });
+    }
+    return [];
+  }
+
+  function currentTargetMode() {
+    var el = $('#job-target');
+    return el ? el.value : 'cluster';
+  }
+
+  function updateJobTargetHint() {
+    var el = $('#job-target-hint');
+    if (!el) return;
+    var targets = resolveTargets(currentTargetMode());
+    var offline = targets.filter(function (h) { return h.status === 'offline'; }).length;
+    var abnormal = targets.filter(function (h) { return h.key !== 'trusted'; }).length;
+    var txt = '当前解析目标 ' + targets.length + ' 台';
+    if (offline) txt += ' · 离线 ' + offline + ' 台将标记失败';
+    if (abnormal) txt += ' · 指纹异常 ' + abnormal + ' 台降级审计连接';
+    el.textContent = txt;
+  }
+
+  function commandTemplate(kind) {
+    if (kind === '补丁') {
+      return '/usr/bin/dnf -y update --security --exclude=kernel* --exclude=kernel-core\nrpm -qa --last | head -n 12';
+    }
+    if (kind === '自定义') {
+      return 'set -euo pipefail\n# 自定义脚本，按目标主机逐台执行\necho "ops-job start $(hostname) $(date -Is)"';
+    }
+    return '/opt/ops/agent/healthcheck.sh --level full --report /var/log/ops/health.json\nuptime && df -h / /data';
+  }
+
+  function scanCommand(cmd) {
+    return GUARD_RULES.filter(function (r) { return r.re.test(cmd); });
+  }
+
+  function resetJobForm(silent) {
+    $('#job-name').value = clusterName() + '巡检 · ' + todayStr();
+    $('#job-target').value = 'cluster';
+    $('#job-kind').value = '巡检';
+    $('#job-concurrency').value = '4';
+    $('#job-timeout').value = '120';
+    $('#job-retries').value = '1';
+    $('#job-policy').value = 'strict';
+    $('#job-command').value = commandTemplate('巡检');
+    $('#policy-help').textContent = '命中高危规则时阻断下发，须勾选变更单授权后强制下发。';
+    $('#job-error').hidden = true;
+    hideGuardrail();
+    updateJobTargetHint();
+    if (!silent) toast('已恢复作业默认参数');
+  }
+
+  function hideGuardrail() {
+    $('#guardrail').hidden = true;
+    $('#guard-auth').checked = false;
+    $('#force-dispatch').disabled = true;
+    state.pendingJob = null;
+  }
+
+  function showFormError(msg) {
+    var el = $('#job-error');
+    el.textContent = msg;
+    el.hidden = false;
+  }
+  function clearFormError() { $('#job-error').hidden = true; }
+
+  function collectJob() {
+    var name = $('#job-name').value.trim();
+    if (!name) { showFormError('请填写作业名称，用于执行记录与审计归档。'); $('#job-name').focus(); return null; }
+    var targets = resolveTargets(currentTargetMode());
+    if (!targets.length) {
+      showFormError('解析目标为 0 台：请先在 CMDB 勾选主机，或改选本集群环境范围。');
+      $('#job-target').focus();
+      return null;
+    }
+    var concurrency = Number($('#job-concurrency').value);
+    var timeout = Number($('#job-timeout').value);
+    var retries = Number($('#job-retries').value);
+    if (!concurrency || concurrency < 1 || concurrency > 8) { showFormError('并发度需为 1–8 之间的整数。'); $('#job-concurrency').focus(); return null; }
+    if (!timeout || timeout < 10 || timeout > 600) { showFormError('执行超时需为 10–600 秒之间的整数。'); $('#job-timeout').focus(); return null; }
+    if (isNaN(retries) || retries < 0 || retries > 3) { showFormError('失败重试次数需为 0–3 之间的整数。'); $('#job-retries').focus(); return null; }
+    var cmd = $('#job-command').value.trim();
+    if (!cmd) { showFormError('脚本内容为空：请填写要执行的巡检或补丁命令。'); $('#job-command').focus(); return null; }
+
+    clearFormError();
+    return {
+      name: name,
+      targets: targets,
+      kind: $('#job-kind').value,
+      concurrency: concurrency,
+      timeout: timeout,
+      retries: retries,
+      policy: $('#job-policy').value,
+      command: cmd,
+      cluster: state.cluster
+    };
+  }
+
+  function buildHostRun(host, cfg) {
+    var lines = [];
+    var push = function (text, cls) { lines.push({ text: text, cls: cls || '' }); };
+    push('$ ssh ' + cfg.userPrefix + host.user + '@' + host.ip + ' -p ' + host.port + ' -o BatchMode=yes -o StrictHostKeyChecking=yes \'bash -s\' < /opt/ops/jobs/job.sh · timeout=' + cfg.timeout + 's · retry=' + cfg.retries, 'cmd');
+    if (host.status === 'offline') {
+      push('ssh: connect to host ' + host.ip + ' port ' + host.port + ': Connection timed out', 'err');
+      push('RESULT 失败 · 主机不可达，已通知 oncall，按重试策略进入队列', 'err');
+      return { lines: lines, fail: true };
+    }
+    if (host.key === 'pending') push('[warn] TOFU 指纹待确认 ' + shortenFp(host.fp) + '，本次连接仅记录不信任', 'warn');
+    if (host.key === 'expired') push('[warn] known_hosts 指纹已过期，连接降级为审计模式', 'warn');
+    push('[sudo] ' + host.user + ' 通过 PAM 认证 · 登录来源 10.20.30.2 · TTY 已录像', 'dim');
+    push('HOST ' + host.id + ' · ' + host.cluster + ' · ' + host.env + ' · uptime 214d 06:12', 'dim');
+    if (cfg.kind === '巡检') {
+      push('CPU  使用率 41% · load 1.32 / 1.10 / 0.94');
+      push('MEM  已用 38.2G / 64.0G (59%)');
+      push('DISK / 使用 62% · /data 使用 71%');
+      push('SVC  bankops-agent.service active (running)');
+      push('RESULT 巡检通过 (6/6) · 报告 /var/log/ops/health-' + host.id + '.json', 'ok');
+    } else if (cfg.kind === '补丁') {
+      push('扫描安全更新 12 项 · 内核相关 2 项（已排除）');
+      push('升级 openssl-libs 1:3.0.7-27.el9 ... 完成');
+      push('升级 sudo 1.9.5p2-1.el9 ... 完成');
+      push('RESULT 补丁完成 (10/10) · 是否重启: 否', 'ok');
+    } else {
+      push('执行自定义脚本 · ' + cfg.command.split('\n')[0].slice(0, 64));
+      push('exit code 0');
+      push('RESULT 执行完成', 'ok');
+    }
+    return { lines: lines, fail: false };
+  }
+
+  function startJob(cfg) {
+    hideGuardrail();
+    clearFormError();
+    if (state.run && state.run.timer) clearInterval(state.run.timer);
+
+    var tasks = cfg.targets.map(function (h) {
+      var built = buildHostRun(h, cfg);
+      return { host: h, status: 'queued', step: 0, lines: built.lines, fail: built.fail };
+    });
+
+    state.run = {
+      name: cfg.name,
+      kind: cfg.kind,
+      policy: cfg.policy,
+      concurrency: cfg.concurrency,
+      timeout: cfg.timeout,
+      retries: cfg.retries,
+      cluster: cfg.cluster,
+      total: tasks.length,
+      tasks: tasks,
+      status: 'running',
+      timer: null
+    };
+
+    var initial = Math.min(cfg.concurrency, tasks.length);
+    for (var i = 0; i < initial; i++) {
+      tasks[i].status = 'running';
+      tasks[i].step = 1;
+    }
+
+    state.run.timer = setInterval(tickRun, 220);
+    renderRun();
+    updateClusterMeta();
+    renderClusterNav();
+    logEvent('下发作业 ' + cfg.name + ' · 目标 ' + tasks.length + ' 台 · 操作人 张伟');
+    toast('作业已下发 · ' + tasks.length + ' 台 · 并发 ' + cfg.concurrency + ' · 超时 ' + cfg.timeout + 's');
+  }
+
+  function tickRun() {
+    var run = state.run;
+    if (!run || run.status !== 'running') return;
+
+    run.tasks.forEach(function (t) {
+      if (t.status !== 'running') return;
+      if (t.step < t.lines.length) t.step += 1;
+      if (t.step >= t.lines.length) t.status = t.fail ? 'fail' : 'ok';
+    });
+
+    var active = run.tasks.filter(function (t) { return t.status === 'running'; }).length;
+    var slots = run.concurrency - active;
+    if (slots > 0) {
+      run.tasks.forEach(function (t) {
+        if (slots > 0 && t.status === 'queued') {
+          t.status = 'running';
+          t.step = 1;
+          slots -= 1;
+        }
+      });
+    }
+
+    var pending = run.tasks.some(function (t) { return t.status === 'queued' || t.status === 'running'; });
+    if (!pending) {
+      clearInterval(run.timer);
+      run.timer = null;
+      run.status = 'done';
+      var ok = run.tasks.filter(function (t) { return t.status === 'ok'; }).length;
+      var fail = run.tasks.filter(function (t) { return t.status === 'fail'; }).length;
+      logEvent('作业完成 ' + run.name + ' · 成功 ' + ok + ' · 失败 ' + fail);
+      toast('作业完成 · 成功 ' + ok + ' · 失败 ' + fail + ' · 执行记录已归档');
+    }
+    renderRun();
+    updateClusterMeta();
+  }
+
+  function abortRun() {
+    var run = state.run;
+    if (!run || run.status !== 'running') return;
+    clearInterval(run.timer);
+    run.timer = null;
+    run.tasks.forEach(function (t) {
+      if (t.status === 'queued' || t.status === 'running') {
+        t.status = 'aborted';
+        if (t.step < 1) t.step = 1;
+      }
+    });
+    run.status = 'aborted';
+    renderRun();
+    updateClusterMeta();
+    logEvent('中止作业 ' + run.name + ' · 操作人 张伟');
+    toast('作业已中止 · 操作与剩余目标写入审计流水');
+  }
+
+  function renderRun() {
+    var run = state.run;
+    var term = $('#job-term');
+    var progress = $('#run-progress');
+    var bar = $('#progress-bar');
+    var statusEl = $('#run-status');
+    var nameEl = $('#run-job-name');
+    var abortBtn = $('#abort-btn');
+
+    var visibleRun = run && run.cluster === state.cluster ? run : null;
+
+    if (!visibleRun) {
+      $('#cnt-ok').textContent = '0';
+      $('#cnt-fail').textContent = '0';
+      $('#cnt-run').textContent = '0';
+      $('#cnt-queue').textContent = '0';
+      progress.style.transform = 'scaleX(0)';
+      bar.setAttribute('aria-valuenow', '0');
+      statusEl.textContent = '未下发';
+      statusEl.className = 'run-status';
+      nameEl.textContent = '未下发';
+      abortBtn.disabled = true;
+      term.innerHTML = '<div class="empty"><span class="empty-k">当前集群暂无执行记录</span>在左侧填写作业参数并校验下发，逐台回显将在此汇总。</div>';
+      return;
+    }
+
+    var r = visibleRun;
+    var ok = r.tasks.filter(function (t) { return t.status === 'ok'; }).length;
+    var fail = r.tasks.filter(function (t) { return t.status === 'fail'; }).length;
+    var active = r.tasks.filter(function (t) { return t.status === 'running'; }).length;
+    var queued = r.tasks.filter(function (t) { return t.status === 'queued'; }).length;
+    var aborted = r.tasks.filter(function (t) { return t.status === 'aborted'; }).length;
+    var done = ok + fail + aborted;
+    var pct = Math.round(done / r.total * 100);
+
+    $('#cnt-ok').textContent = ok;
+    $('#cnt-fail').textContent = fail;
+    $('#cnt-run').textContent = active;
+    $('#cnt-queue').textContent = queued;
+    progress.style.transform = 'scaleX(' + (done / r.total) + ')';
+    bar.setAttribute('aria-valuenow', String(pct));
+
+    if (r.status === 'running') {
+      statusEl.textContent = '执行中 · 并发 ' + r.concurrency + ' · 超时 ' + r.timeout + 's · 护栏 ' + POLICY_LABEL[r.policy];
+      statusEl.className = 'run-status is-run';
+    } else if (r.status === 'done') {
+      statusEl.textContent = '已完成 · 成功 ' + ok + ' / 失败 ' + fail + ' · 记录已归档';
+      statusEl.className = 'run-status is-done';
+    } else {
+      statusEl.textContent = '已中止 · 成功 ' + ok + ' · 失败 ' + fail + ' · 中止 ' + aborted;
+      statusEl.className = 'run-status is-abort';
+    }
+    nameEl.textContent = r.name;
+    abortBtn.disabled = r.status !== 'running';
+
+    var label = function (s) {
+      if (s === 'queued') return '排队';
+      if (s === 'running') return '执行中';
+      if (s === 'ok') return '成功';
+      if (s === 'fail') return '失败';
+      return '已中止';
+    };
+
+    term.innerHTML = r.tasks.map(function (t) {
+      var lines = t.lines.slice(0, t.step).map(function (l) {
+        return '<div class="ln ' + l.cls + '">' + esc(l.text) + '</div>';
+      }).join('');
+      return '<article class="host-block">' +
+        '<div class="hb-head"><span>' + esc(t.host.id) + '</span><span class="hb-ip">' + esc(t.host.ip) + '</span><span class="hb-st ' + t.status + '">' + label(t.status) + '</span></div>' +
+        (lines || '<div class="ln dim">等待调度…</div>') +
+        '</article>';
+    }).join('');
+
+    if (r.status === 'running') term.scrollTop = term.scrollHeight;
+  }
+
+  /* ---------------- ssh playback ---------------- */
+  function currentSession() {
+    if (!state.sessionId) return null;
+    return SESSIONS.filter(function (s) { return s.id === state.sessionId; })[0] || null;
+  }
+
+  function riskOf(s) {
+    if (s.marks.some(function (m) { return m.level === '高'; })) return '高';
+    if (s.marks.some(function (m) { return m.level === '中'; })) return '中';
+    return '低';
+  }
+  function riskClass(r) { return r === '高' ? 'tag-bad' : (r === '中' ? 'tag-warn' : 'tag-neutral'); }
+
+  function renderSessionList() {
+    var list = clusterSessions();
+    $('#session-count').textContent = list.length + ' 条';
+    if (!list.length) {
+      $('#session-list').innerHTML = '<div class="ins-empty" style="padding:16px">当前集群暂无 SSH 审计会话。</div>';
+      return;
+    }
+    $('#session-list').innerHTML = list.map(function (s) {
+      var active = s.id === state.sessionId;
+      var risk = riskOf(s);
+      return '<button class="session ' + (active ? 'is-active' : '') + '" type="button" data-action="pick-session" data-id="' + s.id + '" aria-pressed="' + active + '">' +
+        '<span class="sess-top"><span class="sess-op">' + s.operator + '</span><span class="tag ' + riskClass(risk) + '">' + risk + '风险</span></span>' +
+        '<span class="sess-target">' + s.target + ' · ' + s.host + '</span>' +
+        '<span class="sess-meta">' + s.start + ' · ' + fmtDur(s.duration) + ' · ' + s.marks.length + ' 个审计标记 · ' + s.role + '</span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function renderTimeline(s) {
+    if (!s) return;
+    var track = $('#tl-track');
+    $$('.tl-mark', track).forEach(function (n) { n.remove(); });
+    s.marks.forEach(function (m) {
+      var mark = document.createElement('span');
+      mark.className = 'tl-mark ' + (m.level === '高' ? 'lv-high' : (m.level === '中' ? 'lv-mid' : 'lv-low'));
+      mark.style.left = (m.t / s.duration * 100) + '%';
+      mark.setAttribute('aria-hidden', 'true');
+      track.appendChild(mark);
+    });
+    var range = $('#tl-range');
+    range.max = String(s.duration);
+    range.value = String(Math.min(state.t, s.duration));
+    range.setAttribute('aria-valuetext', fmtDur(state.t) + ' / ' + fmtDur(s.duration));
+  }
+
+  function renderPlayback() {
+    var s = currentSession();
+    var term = $('#ssh-term');
+    var playBtn = $('#play-btn');
+
+    if (!s) {
+      $('#ssh-meta-sub').textContent = '当前集群暂无审计会话';
+      $('#ssh-time').textContent = '00:00 / 00:00';
+      term.innerHTML = '<div class="empty"><span class="empty-k">暂无可回放会话</span>切换左侧业务集群后重试。</div>';
+      $('#mark-list').innerHTML = '';
+      playBtn.disabled = true;
+      $('#tl-range').max = '0';
+      $('#tl-range').value = '0';
+      $('#tl-track').querySelectorAll('.tl-mark').forEach(function (n) { n.remove(); });
+      return;
+    }
+    playBtn.disabled = false;
+
+    var policy = state.auditPolicy;
+    $('#ssh-meta-sub').textContent = s.role + ' · ' + s.start + ' 起 · 来源 vpn-jump-01 · 录像保留 ' +
+      policy.retention + ' 天 · 按键还原' + (policy.keys === 'on' ? '开启' : '关闭（内容脱敏）');
+    $('#ssh-time').textContent = fmtDur(state.t) + ' / ' + fmtDur(s.duration);
+
+    var range = $('#tl-range');
+    range.max = String(s.duration);
+    if (Number(range.value) !== state.t) range.value = String(Math.min(state.t, s.duration));
+
+    var visible = s.log.filter(function (l) { return l.t <= state.t; });
+    if (!visible.length) {
+      term.innerHTML = '<div class="empty"><span class="empty-k">回放待开始</span>拖动时间轴或点击播放，还原按键与终端输出。</div>';
+    } else {
+      term.innerHTML = visible.map(function (l) {
+        var kind = l.kind === 'in' ? 'is-in' : (l.kind === 'sys' ? 'is-sys' : 'is-out');
+        var label = l.kind === 'in' ? 'IN' : (l.kind === 'sys' ? 'SYS' : 'OUT');
+        var text = l.text;
+        if (l.kind === 'in' && policy.keys === 'off') text = '（按键内容按当前策略不还原）';
+        var prefix = l.kind === 'in' ? '<kbd>$</kbd> ' : '';
+        return '<div class="tl-line ' + kind + '">' +
+          '<span class="tl-t">+' + fmtDur(l.t) + '</span>' +
+          '<span class="tl-k">' + label + '</span>' +
+          '<span class="tl-x">' + prefix + esc(text) + '</span>' +
+          '</div>';
+      }).join('');
+      term.scrollTop = term.scrollHeight;
+    }
+
+    $('#mark-list').innerHTML = s.marks.map(function (m) {
+      var cur = Math.abs(m.t - state.t) < 0.6;
+      return '<button class="mark ' + (cur ? 'is-current' : '') + '" type="button" data-action="jump-mark" data-t="' + m.t + '">' +
+        '<span class="mark-t">+' + fmtDur(m.t) + '</span>' +
+        '<span>' + esc(m.label) + '</span>' +
+        '<span class="tag ' + riskClass(m.level) + '">' + m.level + '风险</span>' +
+        '</button>';
+    }).join('');
+
+    renderTimeline(s);
+    playBtn.textContent = state.playing ? '暂停' : '播放';
+    playBtn.setAttribute('aria-pressed', String(state.playing));
+  }
+
+  function stopPlayback() {
+    state.playing = false;
+    if (state.playTimer) {
+      clearInterval(state.playTimer);
+      state.playTimer = null;
+    }
+  }
+
+  function togglePlay() {
+    var s = currentSession();
+    if (!s) return;
+    if (state.playing) {
+      stopPlayback();
+      renderPlayback();
+      return;
+    }
+    if (state.t >= s.duration) state.t = 0;
+    state.playing = true;
+    state.playTimer = setInterval(function () {
+      var cur = currentSession();
+      if (!cur) { stopPlayback(); renderPlayback(); return; }
+      state.t = Math.min(cur.duration, state.t + 0.4 * state.speed);
+      if (state.t >= cur.duration) {
+        state.t = cur.duration;
+        stopPlayback();
+        toast('回放结束 · 会话录像已在审计库归档');
+      }
+      renderPlayback();
+    }, 400);
+    renderPlayback();
+  }
+
+  /* ---------------- containers ---------------- */
+  function renderContainers() {
+    var ctrs = clusterContainers();
+    var body = $('#container-body');
+    if (!ctrs.length) {
+      body.innerHTML = '<tr class="empty-row"><td colspan="8"><span class="empty-k">当前集群暂无容器实例</span>请切换到单节点 PaaS 集群查看容器与路由。</td></tr>';
+      return;
+    }
+    body.innerHTML = ctrs.map(function (c) {
+      var canStart = c.status === 'stopped';
+      var canStop = c.status === 'running' || c.status === 'degraded';
+      var canRestart = c.status === 'running' || c.status === 'degraded';
+      return '<tr data-ctr="' + c.id + '">' +
+        '<td data-label="容器"><span class="link-btn" style="cursor:default">' + c.id + '</span><span class="cell-sub">' + c.role + '</span></td>' +
+        '<td data-label="归属项目">' + c.project + '</td>' +
+        '<td data-label="镜像版本"><code class="mono-sm">' + c.image + '</code></td>' +
+        '<td data-label="状态">' + ctrTag(c.status) + '<span class="cell-sub">updated ' + c.updated + '</span></td>' +
+        '<td data-label="CPU" class="num">' + c.cpu + '%</td>' +
+        '<td data-label="内存" class="num">' + c.mem + '%</td>' +
+        '<td data-label="重启" class="num">' + c.restarts + '</td>' +
+        '<td data-label="操作"><div class="row-actions">' +
+          '<button class="btn btn-sm" type="button" data-action="ctr-start" data-id="' + c.id + '"' + (canStart ? '' : ' disabled') + '>启动</button>' +
+          '<button class="btn btn-sm btn-danger" type="button" data-action="ctr-stop" data-id="' + c.id + '"' + (canStop ? '' : ' disabled') + '>停止</button>' +
+          '<button class="btn btn-sm" type="button" data-action="ctr-restart" data-id="' + c.id + '"' + (canRestart ? '' : ' disabled') + '>重启</button>' +
+          '<button class="btn btn-sm" type="button" data-action="ctr-logs" data-id="' + c.id + '">日志</button>' +
+        '</div></td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  function focusCtrAction(id, action) {
+    var el = document.querySelector('[data-action="' + action + '"][data-id="' + id + '"]');
+    if (el && !el.disabled) { el.focus(); return; }
+    var alt = document.querySelector('[data-action="ctr-logs"][data-id="' + id + '"]');
+    if (alt) alt.focus();
+  }
+
+  function logEvent(text) {
+    var d = new Date();
+    state.oplog.unshift({ biz: state.cluster, time: pad2(d.getHours()) + ':' + pad2(d.getMinutes()), text: text });
+    renderOplog();
+  }
+
+  function startContainer(id) {
+    var c = CONTAINERS.filter(function (x) { return x.id === id; })[0];
+    if (!c || c.status !== 'stopped') return;
+    c.status = 'running';
+    c.cpu = 16 + Math.floor(Math.random() * 20);
+    c.mem = 24 + Math.floor(Math.random() * 16);
+    c.updated = hmNow();
+    renderContainers();
+    updateClusterMeta();
+    logEvent('启动容器 ' + id + ' · 操作人 张伟 · 结果成功');
+    focusCtrAction(id, 'ctr-stop');
+    toast('容器 ' + id + ' 已启动 · Traefik 健康检查将在 10 秒内完成');
+  }
+
+  function stopContainer(id) {
+    var c = CONTAINERS.filter(function (x) { return x.id === id; })[0];
+    if (!c || (c.status !== 'running' && c.status !== 'degraded')) return;
+    c.status = 'stopped';
+    c.cpu = 0;
+    c.mem = 0;
+    c.updated = hmNow();
+    renderContainers();
+    updateClusterMeta();
+    logEvent('停止容器 ' + id + ' · 操作人 张伟 · 结果成功');
+    focusCtrAction(id, 'ctr-start');
+    toast('容器 ' + id + ' 已停止 · 对应路由已摘除');
+  }
+
+  function restartContainer(id) {
+    var c = CONTAINERS.filter(function (x) { return x.id === id; })[0];
+    if (!c || (c.status !== 'running' && c.status !== 'degraded')) return;
+    c.status = 'restarting';
+    c.updated = hmNow();
+    renderContainers();
+    updateClusterMeta();
+    logEvent('重启容器 ' + id + ' · 操作人 张伟 · 指令已下发');
+    focusCtrAction(id, 'ctr-logs');
+    toast('容器 ' + id + ' 重启中 · 滚动窗口 30 秒');
+    setTimeout(function () {
+      var cur = CONTAINERS.filter(function (x) { return x.id === id; })[0];
+      if (!cur || cur.status !== 'restarting') return;
+      cur.status = 'running';
+      cur.restarts += 1;
+      cur.cpu = 12 + Math.floor(Math.random() * 26);
+      cur.mem = 28 + Math.floor(Math.random() * 30);
+      cur.updated = hmNow();
+      renderContainers();
+      updateClusterMeta();
+      focusCtrAction(id, 'ctr-stop');
+      toast('容器 ' + id + ' 重启完成 · 健康检查通过');
+    }, 900);
+  }
+
+  function hmNow() {
+    var d = new Date();
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  var logDialog = $('#log-dialog');
+  function openLogs(id) {
+    state.logId = id;
+    $('#log-title').textContent = '构建与运行日志 · ' + id;
+    var lines = buildLogs[id] || ['暂无日志输出。'];
+    $('#log-pre').innerHTML = lines.map(function (l) {
+      var cls = /WARN|ERROR/.test(l) ? ' class="warn"' : '';
+      return '<span' + cls + '>' + esc(l) + '</span>';
+    }).join('\n');
+    if (!logDialog.open) logDialog.showModal();
+    var closeBtn = logDialog.querySelector('.dlg-foot .btn');
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeLogs() {
+    if (logDialog.open) logDialog.close();
+  }
+
+  logDialog.addEventListener('close', function () {
+    var id = state.logId;
+    state.logId = null;
+    if (id) {
+      var trigger = document.querySelector('[data-action="ctr-logs"][data-id="' + id + '"]');
+      if (trigger) trigger.focus();
+    }
+  });
+  logDialog.addEventListener('click', function (e) {
+    if (e.target === logDialog) logDialog.close();
+  });
+
+  /* ---------------- routes / health policy ---------------- */
+  function routeHealth(r) {
+    var p = state.healthPolicy;
+    if (!p.path || p.path.charAt(0) !== '/' || p.timeout < 3 || p.retries < 1) {
+      return { code: 'degraded', reason: '健康检查参数不达标' };
+    }
+    if (r.base === 'degraded') {
+      return { code: 'degraded', reason: '上游服务健康检查失败' };
+    }
+    return { code: 'healthy', reason: '全部节点通过' };
+  }
+
+  function renderRoutes() {
+    var routes = clusterRoutes();
+    var body = $('#route-tbody');
+    if (!routes.length) {
+      body.innerHTML = '<tr class="empty-row"><td colspan="5"><span class="empty-k">当前集群暂无路由配置</span>可在单节点 PaaS 集群查看容器路由。</td></tr>';
+    } else {
+      body.innerHTML = routes.map(function (r) {
+        var h = routeHealth(r);
+        return '<tr>' +
+          '<td data-label="域名"><code class="mono-sm">' + r.host + '</code></td>' +
+          '<td data-label="目标服务"><code class="mono-sm">' + r.target + '</code></td>' +
+          '<td data-label="入口">' + r.entry + '</td>' +
+          '<td data-label="TLS">' + r.tls + '</td>' +
+          '<td data-label="健康">' + healthTag(h.code, h.reason) + '</td>' +
+          '</tr>';
+      }).join('');
+    }
+
+    var bad = routes.filter(function (r) { return routeHealth(r).code === 'degraded'; }).length;
+    var note = $('#health-note');
+    if (note) {
+      note.innerHTML = '当前评估：本集群路由 <b>' + routes.length + '</b> 条，健康 <b>' + (routes.length - bad) + '</b> 条，异常 <b>' + bad +
+        '</b> 条（检查路径 ' + esc(state.healthPolicy.path) + ' · 间隔 ' + state.healthPolicy.interval + 's · 超时 ' +
+        state.healthPolicy.timeout + 's · 重试 ' + state.healthPolicy.retries + '）。';
+    }
+  }
+
+  function renderOplog() {
+    var list = state.oplog.filter(function (o) { return o.biz === state.cluster; });
+    var el = $('#oplog');
+    if (!list.length) {
+      el.innerHTML = '<li><span class="op-time">—</span><span>本集群今日暂无人工操作记录。</span></li>';
+      return;
+    }
+    el.innerHTML = list.map(function (o) {
+      return '<li><span class="op-time">' + o.time + '</span><span>' + esc(o.text) + '</span></li>';
+    }).join('');
+  }
+
+  /* ---------------- audit policy ---------------- */
+  function syncPolicyForm() {
+    var p = state.auditPolicy;
+    $('#p-retention').value = p.retention;
+    $('#p-idle').value = String(p.idle);
+    $('#p-mfa').value = p.mfa;
+    $('#p-sudo').value = p.sudo;
+    $('#p-keys').value = p.keys;
+    $('#p-terminal').value = p.terminal;
+    $('#p-sensitive').value = p.sensitive;
+  }
+
+  function updatePolicySummary() {
+    var p = state.auditPolicy;
+    var paths = p.sensitive.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+    $('#policy-summary').innerHTML = '当前生效策略：录像保留 <b>' + p.retention + ' 天</b> · 空闲超时 <b>' + p.idle + ' 分钟</b> · 双因素 <b>' +
+      (p.mfa === 'on' ? '强制' : '可选') + '</b> · 提权管控 <b>' +
+      (p.sudo === 'block' ? '拦截并告警' : (p.sudo === 'warn' ? '仅告警' : '不监控')) + '</b> · 按键还原 <b>' +
+      (p.keys === 'on' ? '启用' : '停用') + '</b> · 敏感路径 <b>' + paths.length + '</b> 条。';
+  }
+
+  function savePolicy() {
+    var retention = $('#p-retention').value;
+    var idle = Number($('#p-idle').value);
+    var sensitive = $('#p-sensitive').value.trim();
+    var err = $('#policy-error');
+    var msg = '';
+    if (!idle || idle < 1 || idle > 120) msg = '会话空闲超时需为 1–120 分钟之间的整数。';
+    else if (!sensitive) msg = '敏感路径清单不能为空，请至少保留一条受控路径。';
+    if (msg) {
+      err.textContent = msg;
+      err.hidden = false;
+      return;
+    }
+    err.hidden = true;
+    state.auditPolicy = {
+      retention: retention,
+      idle: idle,
+      mfa: $('#p-mfa').value,
+      sudo: $('#p-sudo').value,
+      keys: $('#p-keys').value,
+      terminal: $('#p-terminal').value,
+      sensitive: sensitive
+    };
+    updatePolicySummary();
+    renderPlayback();
+    logEvent('更新 SSH 审计策略 · 录像 ' + retention + ' 天 · 空闲 ' + idle + ' 分钟 · 操作人 张伟');
+    toast('审计策略已保存并下发至全部跳板机');
+  }
+
+  /* ---------------- dialog ---------------- */
+  var confirmDialog = $('#confirm-dialog');
+  var lastTrigger = null;
+
+  function confirmAction(opts) {
+    lastTrigger = document.activeElement;
+    state.confirmCb = opts.onConfirm;
+    $('#confirm-title').textContent = opts.title || '操作确认';
+    $('#confirm-text').textContent = opts.text;
+    $('#confirm-ok').textContent = opts.label || '确认执行';
+    if (!confirmDialog.open) {
+      confirmDialog.returnValue = '';
+      confirmDialog.showModal();
+    }
+    $('#confirm-ok').focus();
+  }
+
+  confirmDialog.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-modal]');
+    if (btn) {
+      confirmDialog.close(btn.dataset.modal === 'confirm' ? 'confirm' : 'cancel');
+      return;
+    }
+    if (e.target === confirmDialog) confirmDialog.close('cancel');
+  });
+
+  confirmDialog.addEventListener('close', function () {
+    var cb = state.confirmCb;
+    state.confirmCb = null;
+    var confirmed = confirmDialog.returnValue === 'confirm' && !!cb;
+    if (confirmed) cb();
+    if (!confirmed) {
+      if (lastTrigger && document.contains(lastTrigger)) lastTrigger.focus();
+    }
+    lastTrigger = null;
+  });
+
+  /* ---------------- account menu ---------------- */
+  function setAccountOpen(open) {
+    var menu = $('#account-menu');
+    var btn = $('#account-btn');
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      var first = menu.querySelector('.menu-item');
+      if (first) first.focus();
+    }
+  }
+
+  /* ---------------- views / cluster ---------------- */
+  function setView(view) {
+    state.view = view;
+    $$('.view').forEach(function (sec) { sec.hidden = sec.id !== 'view-' + view; });
+    $$('.tab').forEach(function (btn) {
+      var on = btn.dataset.view === view;
+      btn.classList.toggle('is-active', on);
+      if (on) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    if (view === 'ssh') renderPlayback();
+    if (view === 'coolify') { renderContainers(); renderRoutes(); renderOplog(); }
+    if (view === 'jobs') { renderRun(); updateJobTargetHint(); }
+    if (view === 'cmdb') renderInspector();
+  }
+
+  function setCluster(id, silent) {
+    if (!CLUSTERS.some(function (c) { return c.id === id; })) return;
+    if (state.cluster === id && !silent) return;
+    stopPlayback();
+    state.cluster = id;
+    state.inspected = null;
+    state.selected.clear();
+    state.filters = { idc: 'all', env: 'all', tofu: 'all', q: '' };
+    $('#q').value = '';
+    $('#f-idc').value = 'all';
+    $('#f-env').value = 'all';
+    $('#f-tofu').value = 'all';
+    var ss = clusterSessions();
+    state.sessionId = ss.length ? ss[0].id : null;
+    state.t = 4;
+    hideGuardrail();
+    resetJobForm(true);
+    renderClusterNav();
+    updateClusterMeta();
+    renderHostTable();
+    renderInspector();
+    renderSessionList();
+    renderPlayback();
+    renderContainers();
+    renderRoutes();
+    renderOplog();
+    renderRun();
+    updatePolicySummary();
+    if (!silent) toast('已切换业务集群：' + clusterName());
+  }
+
+  function syncFilters() {
+    state.filters.idc = $('#f-idc').value;
+    state.filters.env = $('#f-env').value;
+    state.filters.tofu = $('#f-tofu').value;
+    state.filters.q = $('#q').value;
+    renderHostTable();
+  }
+
+  /* ---------------- events ---------------- */
+  document.addEventListener('click', function (e) {
+    var tab = e.target.closest('.tab[data-view]');
+    if (tab) {
+      setAccountOpen(false);
+      stopPlayback();
+      setView(tab.dataset.view);
+      return;
+    }
+
+    var accountItem = e.target.closest('[data-account]');
+    if (accountItem) {
+      var kind = accountItem.dataset.account;
+      setAccountOpen(false);
+      if (kind === 'profile') toast('个人账号信息由统一身份平台维护 · 工号 ops_zw');
+      if (kind === 'switch') toast('值班身份切换需值班经理双人授权');
+      if (kind === 'logout') toast('退出登录已记录 · 生产环境强制重新认证');
+      return;
+    }
+
+    if (e.target.closest('#account-btn')) {
+      var menu = $('#account-menu');
+      setAccountOpen(menu.hidden);
+      return;
+    }
+    if (!e.target.closest('#account-wrap')) setAccountOpen(false);
+
+    var btn = e.target.closest('[data-action]');
+    if (!btn || btn.disabled) return;
+    var action = btn.dataset.action;
+    var id = btn.dataset.id;
+
+    if (action === 'pick-cluster') { setCluster(id); return; }
+    if (action === 'inspect') {
+      if (state.inspected === id) { state.inspected = null; renderInspector(); return; }
+      state.inspected = id;
+      renderInspector();
+      return;
+    }
+    if (action === 'close-inspector') { state.inspected = null; renderInspector(); return; }
+    if (action === 'save-conn') { saveConn(id); return; }
+    if (action === 'probe-host') { probeHost(id); return; }
+    if (action === 'probe-all') { probeAll(); return; }
+    if (action === 'accept-fp') { acceptFingerprint(id); return; }
+    if (action === 'queue-host') { queueHost(id); return; }
+    if (action === 'reset-filters') {
+      $('#q').value = '';
+      $('#f-idc').value = 'all';
+      $('#f-env').value = 'all';
+      $('#f-tofu').value = 'all';
+      syncFilters();
+      $('#q').focus();
+      return;
+    }
+    if (action === 'clear-selection') { state.selected.clear(); renderHostTable(); return; }
+    if (action === 'send-selection') {
+      if (!state.selected.size) { toast('请先在资产清单中勾选目标主机'); return; }
+      $('#job-target').value = 'sel';
+      updateJobTargetHint();
+      setView('jobs');
+      $('#job-name').focus();
+      toast('已将 ' + state.selected.size + ' 台勾选主机带入作业中心');
+      return;
+    }
+    if (action === 'abort-run') { abortRun(); return; }
+    if (action === 'cancel-guard') { hideGuardrail(); toast('已取消下发，护栏拦截记录保留在审计流水'); return; }
+    if (action === 'reset-job') { resetJobForm(false); return; }
+    if (action === 'pick-session') {
+      stopPlayback();
+      state.sessionId = id;
+      state.t = 0;
+      renderSessionList();
+      renderPlayback();
+      var picked = document.querySelector('[data-action="pick-session"][data-id="' + id + '"]');
+      if (picked) picked.focus();
+      return;
+    }
+    if (action === 'toggle-play') { togglePlay(); return; }
+    if (action === 'jump-mark') {
+      stopPlayback();
+      state.t = Number(btn.dataset.t) || 0;
+      renderPlayback();
+      return;
+    }
+    if (action === 'ctr-start') { startContainer(id); return; }
+    if (action === 'ctr-stop') {
+      confirmAction({
+        title: '停止容器确认',
+        text: '停止容器 ' + id + ' 将立即摘除其 Traefik 路由，正在处理的请求会返回 502。确认继续？',
+        label: '确认停止',
+        onConfirm: function () { stopContainer(id); }
+      });
+      return;
+    }
+    if (action === 'ctr-restart') {
+      confirmAction({
+        title: '重启容器确认',
+        text: '重启容器 ' + id + ' 将中断当前连接，并在 900 毫秒内完成滚动重启。确认继续？',
+        label: '确认重启',
+        onConfirm: function () { restartContainer(id); }
+      });
+      return;
+    }
+    if (action === 'ctr-logs') { openLogs(id); return; }
+    if (action === 'close-logs') { closeLogs(); return; }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !$('#account-menu').hidden) {
+      setAccountOpen(false);
+      $('#account-btn').focus();
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.id === 'select-all') {
+      var rows = filteredHosts();
+      if (t.checked) rows.forEach(function (h) { state.selected.add(h.id); });
+      else rows.forEach(function (h) { state.selected.delete(h.id); });
+      renderHostTable();
+      $('#select-all').focus();
+      return;
+    }
+    if (t.matches('[data-row-check]')) {
+      var id = t.dataset.rowCheck;
+      if (t.checked) state.selected.add(id);
+      else state.selected.delete(id);
+      var tr = t.closest('tr');
+      if (tr) tr.classList.toggle('is-selected', t.checked);
+      var ids = filteredHosts().map(function (h) { return h.id; });
+      var sel = ids.filter(function (x) { return state.selected.has(x); });
+      var all = $('#select-all');
+      all.checked = ids.length > 0 && sel.length === ids.length;
+      all.indeterminate = sel.length > 0 && sel.length < ids.length;
+      updateSelectionBar();
+      updateJobTargetHint();
+      return;
+    }
+    if (t.id === 'f-idc' || t.id === 'f-env' || t.id === 'f-tofu') { syncFilters(); return; }
+    if (t.id === 'job-target') { updateJobTargetHint(); clearFormError(); return; }
+    if (t.id === 'job-kind') {
+      var cmd = $('#job-command');
+      var templates = [commandTemplate('巡检'), commandTemplate('补丁'), commandTemplate('自定义')];
+      var cur = cmd.value.trim();
+      if (!cur || templates.indexOf(cur) !== -1) cmd.value = commandTemplate(t.value);
+      return;
+    }
+    if (t.id === 'job-policy') {
+      var help = $('#policy-help');
+      if (t.value === 'strict') help.textContent = '命中高危规则时阻断下发，须勾选变更单授权后强制下发。';
+      if (t.value === 'warn') help.textContent = '命中高危规则时弹窗确认，记录审计告警后允许下发。';
+      if (t.value === 'record') help.textContent = '命中高危规则仅记录审计告警，不阻断下发。';
+      return;
+    }
+    if (t.id === 'speed') { state.speed = Number(t.value) || 1; return; }
+    if (t.id === 'guard-auth') { $('#force-dispatch').disabled = !t.checked; return; }
+  });
+
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t.id === 'q') { state.filters.q = t.value; renderHostTable(); return; }
+    if (t.id === 'job-command' || t.id === 'job-name') {
+      clearFormError();
+      if (!$('#guardrail').hidden) hideGuardrail();
+      return;
+    }
+    if (t.id === 'tl-range') {
+      stopPlayback();
+      state.t = Number(t.value) || 0;
+      renderPlayback();
+      return;
+    }
+  });
+
+  $('#job-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var cfg = collectJob();
+    if (!cfg) return;
+    cfg.userPrefix = '';
+    var hits = scanCommand(cfg.command);
+    if (hits.length) {
+      if (cfg.policy === 'strict') {
+        state.pendingJob = cfg;
+        $('#guard-list').innerHTML = hits.map(function (r) {
+          return '<li><b>' + r.id + ' ' + r.name + '</b> — ' + r.reason + '</li>';
+        }).join('');
+        $('#guard-summary').textContent = '命中 ' + hits.length + ' 条高危规则，作业已拦截，未向任何主机下发。';
+        $('#guardrail').hidden = false;
+        $('#guard-auth').checked = false;
+        $('#force-dispatch').disabled = true;
+        $('#guardrail').scrollIntoView({ block: 'nearest' });
+        toast('护栏拦截 · 命中 ' + hits.length + ' 条高危规则，作业未下发');
+        return;
+      }
+      if (cfg.policy === 'warn') {
+        var names = hits.map(function (r) { return r.id + ' ' + r.name; }).join('、');
+        confirmAction({
+          title: '高危指令告警',
+          text: '检测到 ' + hits.length + ' 条高危指令（' + names + '）。当前护栏策略为“告警放行”，继续将记录审计告警并下发。',
+          label: '记录告警并下发',
+          onConfirm: function () { startJob(cfg); }
+        });
+        return;
+      }
+      toast('高危指令 ' + hits.length + ' 条已记录审计告警 · 策略：仅记录');
+      startJob(cfg);
+      return;
+    }
+    startJob(cfg);
+  });
+
+  $('#force-dispatch').addEventListener('click', function () {
+    if (!state.pendingJob) return;
+    var cfg = state.pendingJob;
+    toast('审批流水 CHG-2026-1217-07 已记录 · 强制下发');
+    startJob(cfg);
+  });
+
+  $('#policy-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    savePolicy();
+    $('#policy-error').hidden = true;
+  });
+
+  $('#health-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var path = $('#h-path').value.trim();
+    var interval = Number($('#h-interval').value);
+    var timeout = Number($('#h-timeout').value);
+    var retries = Number($('#h-retries').value);
+    if (!path || path.charAt(0) !== '/') { toast('健康检查路径需以 / 开头'); $('#h-path').focus(); return; }
+    if (!interval || interval < 5 || interval > 60) { toast('检查间隔需为 5–60 秒'); $('#h-interval').focus(); return; }
+    if (!timeout || timeout < 1 || timeout > 30) { toast('检查超时需为 1–30 秒'); $('#h-timeout').focus(); return; }
+    if (isNaN(retries) || retries < 0 || retries > 5) { toast('重试次数需为 0–5'); $('#h-retries').focus(); return; }
+    state.healthPolicy = { path: path, interval: interval, timeout: timeout, retries: retries };
+    renderRoutes();
+    logEvent('更新 Traefik 健康检查参数 · ' + path + ' · 间隔 ' + interval + 's · 操作人 张伟');
+    toast(timeout < 3 || retries < 1
+      ? '参数已保存，但超时/重试不达标，全部路由标记为异常'
+      : '健康检查参数已保存并重新评估路由');
+  });
+
+  /* ---------------- init ---------------- */
+  renderClusterNav();
+  updateClusterMeta();
+  renderHostTable();
+  renderInspector();
+  renderSessionList();
+  renderPlayback();
+  renderContainers();
+  renderRoutes();
+  renderOplog();
+  syncPolicyForm();
+  updatePolicySummary();
+  resetJobForm(true);
+  setView('cmdb');
+})();
+</script>
+</body>
+</html>

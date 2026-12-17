@@ -99,7 +99,7 @@ def test_alert_to_collaboration_mentions_ops_and_converts_to_wiki():
     suffix = uuid.uuid4().hex[:6]
     ops_username = f"ops_user_{suffix}"
     outsider_username = f"outsider_{suffix}"
-    _create_user(ops_username, "Pass1234!", role="viewer")
+    _create_user(ops_username, "Pass1234!", role="operator")
     _create_user(outsider_username, "Pass1234!", role="viewer")
     alert_event_id = _create_alert_event(suffix)
 
@@ -360,4 +360,3 @@ def test_bank_seed_service_populates_baseline_packages_and_sample_apps_idempoten
         assert db.query(AppAnnouncement).filter(AppAnnouncement.app_id == pay_app.id).count() >= 1
     finally:
         db.close()
-

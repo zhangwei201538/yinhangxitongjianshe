@@ -37,10 +37,97 @@ def _env_port(name: str, default: int) -> int:
     return value if value <= 65535 else default
 
 
+def _env_list(name: str) -> list[str]:
+    """Comma-separated list setting (trimmed, empty items removed)."""
+    raw = os.getenv(name, "")
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _env_credentials(env_name: str) -> tuple[str, str]:
+    """Independent registry account for one environment; passwords are not trimmed."""
+    prefix = f"OPS_REGISTRY_{env_name.upper()}"
+    username = os.getenv(f"{prefix}_USER", "").strip()
+    password = os.getenv(f"{prefix}_PASSWORD", "")
+    return username, password
+
+
+def _weak_secret(value: str, *, minimum: int = 32) -> bool:
+    """True for missing, short, or well-known placeholder signing/encryption keys."""
+    raw = (value or "").strip()
+    low = raw.lower()
+    if len(raw) < minimum:
+        return True
+    markers = (
+        "change-in-prod",
+        "change-me",
+        "changeme",
+        "replace-with",
+        "placeholder",
+        "aether-ops-cyberpunk",
+        "your-secret",
+        "example-secret",
+    )
+    return any(marker in low for marker in markers)
+
+
+KNOWN_WEAK_PASSWORDS = frozenset(
+    {
+        "admin123",
+        "password",
+        "password123",
+        "12345678",
+        "123456789",
+        "changeme",
+        "change-me",
+        "qwerty123",
+        "admin@123",
+    }
+)
+
+
+def password_is_strong(value: str, *, minimum: int = 12) -> bool:
+    """Password policy for bootstrap/privileged accounts in production."""
+    pw = value or ""
+    if len(pw) < minimum or pw.strip().lower() in KNOWN_WEAK_PASSWORDS:
+        return False
+    if pw.lower().startswith(("replace-with", "change-me", "changeme")):
+        return False
+    classes = sum(
+        (
+            any(ch.islower() for ch in pw),
+            any(ch.isupper() for ch in pw),
+            any(ch.isdigit() for ch in pw),
+            any(not ch.isalnum() for ch in pw),
+        )
+    )
+    return classes >= 3
+
+
 class Settings:
-    APP_NAME: str = "AETHER-OPS // 企业级可观测性、运维管控与发布审核中心"
-    APP_VERSION: str = "2.6.0"
+    APP_NAME: str = "AETHER-OPS // 软硬一体化可观测性、运维管控与发布审核中心"
+    APP_VERSION: str = "3.0.0"
     API_PREFIX: str = "/api/v1"
+
+    # Upload root. Importing settings must not create directories; callers create
+    # the package/architecture subdirectories when a write is actually requested.
+    UPLOAD_DIR: Path = Path(os.getenv("OPS_UPLOAD_DIR", "").strip() or str(DATA_DIR / "uploads")).expanduser()
+
+    # Whether visual pipelines may request execution_mode=live (opt-in).
+    PIPELINE_LIVE_ENABLED: bool = _env_bool("OPS_PIPELINE_LIVE_ENABLED", False)
+
+    # Image registry mode: simulation (default, offline) or harbor (real Registry v2).
+    REGISTRY_MODE_RAW: str = os.getenv("OPS_REGISTRY_MODE", "simulation").strip().lower()
+    REGISTRY_MODE: str = REGISTRY_MODE_RAW if REGISTRY_MODE_RAW in ("simulation", "harbor") else "simulation"
+    # Independent credentials per environment: {"dev": (user, password), ...}.
+    REGISTRY_CREDENTIALS: dict[str, tuple[str, str]] = {
+        "dev": _env_credentials("dev"),
+        "preprod": _env_credentials("preprod"),
+        "prod": _env_credentials("prod"),
+    }
+    # Comma-separated host allowlist; empty disables harbor mode (fail closed).
+    REGISTRY_ALLOWED_HOSTS: list[str] = _env_list("OPS_REGISTRY_ALLOWED_HOSTS")
+    # Optional private CA PEM path used for HTTPS verification (empty = system trust).
+    REGISTRY_CA_FILE: str = os.getenv("OPS_REGISTRY_CA_FILE", "").strip()
 
     # Database (SQLite by default; supports PostgreSQL/TimescaleDB via env)
     DATABASE_URL: str = os.getenv(
@@ -48,8 +135,9 @@ class Settings:
         f"sqlite:///{(DATA_DIR / 'ops_center.db').as_posix()}",
     )
 
-    # Security / Auth
-    SECRET_KEY: str = os.getenv("OPS_SECRET_KEY", "aether-ops-cyberpunk-secret-key-2026-change-in-prod")
+    # Security / Auth. There is deliberately no built-in signing/encryption key.
+    ENVIRONMENT: str = (os.getenv("OPS_ENV", "production").strip().lower() or "production")
+    SECRET_KEY: str = os.getenv("OPS_SECRET_KEY", "").strip()
     # Legacy knob kept for backward compatibility of create_access_token's default TTL.
     TOKEN_EXPIRE_MINUTES: int = int(os.getenv("OPS_TOKEN_EXPIRE_MINUTES", "720"))
     # Short-lived bearer access token; the SPA silently renews it via the refresh cookie.
@@ -60,8 +148,8 @@ class Settings:
     # Opaque rotating refresh token lifetime (HttpOnly, SameSite=Strict cookie).
     REFRESH_TOKEN_DAYS: int = int(os.getenv("OPS_REFRESH_TOKEN_DAYS", "7"))
 
-    # Demo mode: gates the quick-fill demo accounts on the login page. Never enable in production.
-    DEMO_MODE: bool = os.getenv("OPS_DEMO_MODE", "false").lower() == "true"
+    # Demonstration fixtures are opt-in only. They never create fixed weak accounts.
+    SEED_DEMO: bool = _env_bool("OPS_SEED_DEMO", False)
 
     # Celery / Redis (auto-fallback to local ThreadPoolExecutor if Redis is unavailable)
     CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
@@ -151,28 +239,80 @@ class Settings:
     AAM_PKCE: bool = _env_bool("OPS_AAM_PKCE", True)
     AAM_TOKEN_AUTH_METHOD: str = os.getenv("OPS_AAM_TOKEN_AUTH_METHOD", "client_secret_basic").strip().lower()
     AAM_AUTO_CREATE_USERS: bool = _env_bool("OPS_AAM_AUTO_CREATE_USERS", True)
+    # AAM identity-provider side: the `auto_approve=true` authorize shortcut (smoke scripts/tests
+    # only, never production) and the origins allowed as `post_logout_redirect_uri`.
+    AAM_DEV_AUTO_APPROVE: bool = _env_bool("OPS_AAM_DEV_AUTO_APPROVE", False)
+    AAM_POST_LOGOUT_REDIRECTS: list = (
+        _env_list("OPS_AAM_POST_LOGOUT_REDIRECTS")
+        or [
+            "http://aam.localhost",
+            "http://dev.localhost",
+            "http://audit.localhost",
+            "http://infra.localhost",
+            "http://obs.localhost",
+            "http://aam.localhost:8181",
+            "http://dev.localhost:8182",
+            "http://audit.localhost:8183",
+            "http://infra.localhost:8184",
+            "http://obs.localhost:8185",
+        ]
+    )
 
     # Hardening
-    DATA_KEY: str = os.getenv("OPS_DATA_KEY", "")  # field-encryption key; defaults to derivation from SECRET_KEY
+    DATA_KEY: str = os.getenv("OPS_DATA_KEY", "").strip()
     WS_TICKET_SECONDS: int = int(os.getenv("OPS_WS_TICKET_SECONDS", "30"))
     # Periodic full DB revalidation for live WebSockets (cross-worker closure bound).
     WS_REVALIDATE_SECONDS: int = max(1, int(os.getenv("OPS_WS_REVALIDATE_SECONDS", "2")))
     ALLOW_LOCAL_EXEC: bool = _env_bool("OPS_ALLOW_LOCAL_EXEC", False)
-    # SSH host key verification: tofu (trust-on-first-use, persisted) or strict (known_hosts only).
-    SSH_HOST_KEY_POLICY_RAW: str = os.getenv("OPS_SSH_HOST_KEY_POLICY", "tofu").strip().lower()
-    SSH_HOST_KEY_POLICY: str = SSH_HOST_KEY_POLICY_RAW if SSH_HOST_KEY_POLICY_RAW in ("tofu", "strict") else "tofu"
-    KNOWN_HOSTS_FILE: str = os.getenv("OPS_KNOWN_HOSTS_FILE", "").strip() or str(DATA_DIR / "known_hosts")
-    CORS_ORIGINS: list = [o.strip() for o in os.getenv("OPS_CORS_ORIGINS", "*").split(",") if o.strip()]
+    # CORS is an explicit allowlist. Wildcard is rejected in production by fatal_security_error().
+    CORS_ORIGINS: list = [
+        o.strip()
+        for o in os.getenv("OPS_CORS_ORIGINS", "http://127.0.0.1:8000").split(",")
+        if o.strip()
+    ]
+    DOCS_ENABLED: bool = _env_bool("OPS_DOCS_ENABLED", True)
+    # Independent scrape credential; ordinary bearer tokens are accepted only from active admins.
+    METRICS_ALLOWED_IPS: list = _env_list("OPS_METRICS_ALLOWED_IPS")
+    # Outbound notification hardening. Private/loopback targets require exact allowlist entries.
+    ALLOW_INSECURE_WEBHOOK_DEV: bool = _env_bool("OPS_ALLOW_INSECURE_WEBHOOK_DEV", False)
+    WEBHOOK_ALLOWED_HOSTS: list = _env_list("OPS_WEBHOOK_ALLOWED_HOSTS")
+    SMTP_ALLOWED_HOSTS: list = _env_list("OPS_SMTP_ALLOWED_HOSTS")
+    SMTP_ALLOWED_PORTS: list = [
+        p.strip() for p in os.getenv("OPS_SMTP_ALLOWED_PORTS", "465,587").split(",") if p.strip()
+    ]
+    WEBHOOK_TIMEOUT_SECONDS: int = _env_int("OPS_WEBHOOK_TIMEOUT_SECONDS", 5)
+    WEBHOOK_MAX_RESPONSE_BYTES: int = _env_int("OPS_WEBHOOK_MAX_RESPONSE_BYTES", 65536)
     LOGIN_MAX_FAILURES: int = int(os.getenv("OPS_LOGIN_MAX_FAILURES", "5"))
     # Aggregate per-source-IP budget across all usernames (password-spray defense).
     LOGIN_IP_MAX_FAILURES: int = int(os.getenv("OPS_LOGIN_IP_MAX_FAILURES", "20"))
     LOGIN_LOCK_SECONDS: int = int(os.getenv("OPS_LOGIN_LOCK_SECONDS", "300"))
-    AUDIT_RETENTION_DAYS: int = int(os.getenv("OPS_AUDIT_RETENTION_DAYS", "180"))
-    RETENTION_EVERY_TICKS: int = int(os.getenv("OPS_RETENTION_EVERY_TICKS", "60"))
+    AUDIT_RETENTION_DAYS: int = _env_int("OPS_AUDIT_RETENTION_DAYS", 180, minimum=0)
+    ALERT_EVENT_RETENTION_DAYS: int = _env_int("OPS_ALERT_RETENTION_DAYS", 90, minimum=0)
+    BATCH_RESULT_RETENTION_DAYS: int = _env_int("OPS_BATCH_RETENTION_DAYS", 90, minimum=0)
+    RETENTION_EVERY_TICKS: int = _env_int("OPS_RETENTION_EVERY_TICKS", 60)
+
+    def is_production(self) -> bool:
+        return (self.ENVIRONMENT or "").strip().lower() == "production"
+
+    def docs_enabled(self) -> bool:
+        # Production never exposes Swagger/OpenAPI without an authenticated proxy in front.
+        return False if self.is_production() else bool(self.DOCS_ENABLED)
 
     def secret_key_is_default(self) -> bool:
-        """OPS_SECRET_KEY 是否仍为内置（公开）默认值/占位值。"""
-        return "change" in self.SECRET_KEY or self.SECRET_KEY.startswith("aether-ops-cyberpunk")
+        """OPS_SECRET_KEY 为缺失、过短或公开占位值时返回 True。"""
+        return _weak_secret(self.SECRET_KEY)
+
+    def data_key_is_default(self) -> bool:
+        return _weak_secret(self.DATA_KEY)
+
+    def effective_data_key(self) -> str:
+        """Field-encryption key; production startup requires the explicit OPS_DATA_KEY."""
+        if self.DATA_KEY:
+            return self.DATA_KEY
+        if self.is_production():
+            return ""
+        # Development/test convenience only; never used after production validation.
+        return self.SECRET_KEY
 
     # PaaS / GitOps 集成（Gitea + Gitea Actions + Coolify + Traefik）
     GITEA_URL: str = os.getenv("OPS_GITEA_URL", "").strip().rstrip("/")
@@ -196,17 +336,36 @@ class Settings:
         return self.aam_active() and self.aam_configured()
 
     def fatal_security_error(self) -> str | None:
-        """非演示模式下必须中止启动的致命安全配置错误；None 表示可以继续。
-
-        OPS_DATA_KEY 缺省时由 SECRET_KEY 派生，默认密钥意味着库中 SSH 凭据
-        可用公开值解出，因此这里必须拒绝启动而不是只打警告。
-        """
-        if not self.DEMO_MODE and self.secret_key_is_default():
-            return (
-                "启动被拒绝：OPS_SECRET_KEY 仍为内置默认值。非演示模式必须设置强随机 "
-                "OPS_SECRET_KEY（否则 OPS_DATA_KEY 缺省时由其派生，库中 SSH 凭据等同明文）；"
-                "仅本地演示可显式设置 OPS_DEMO_MODE=true。"
-            )
+        """必须中止启动的致命安全配置错误；None 表示可以继续。"""
+        env = (self.ENVIRONMENT or "").strip().lower()
+        if env not in {"production", "development", "test"}:
+            return "启动被拒绝：OPS_ENV 必须是 production、development 或 test。"
+        if self.is_production():
+            if self.secret_key_is_default():
+                return (
+                    "启动被拒绝：生产模式必须设置强随机 OPS_SECRET_KEY（至少 32 字符，"
+                    "不得为公开占位值或缺失）。"
+                )
+            if self.data_key_is_default():
+                return (
+                    "启动被拒绝：生产模式必须设置独立、强随机的 OPS_DATA_KEY（至少 32 字符，"
+                    "不得为公开占位值或缺失）。"
+                )
+            if self.DATA_KEY == self.SECRET_KEY:
+                return "启动被拒绝：生产模式 OPS_DATA_KEY 必须与 OPS_SECRET_KEY 不同。"
+            if self.DEFAULT_ADMIN_PASS and not password_is_strong(self.DEFAULT_ADMIN_PASS):
+                return (
+                    "启动被拒绝：生产模式 OPS_ADMIN_PASS 为弱口令或公开占位值，"
+                    "必须使用至少 12 位、包含大小写/数字/符号中至少三类的强密码。"
+                )
+            if self.SEED_DEMO:
+                return "启动被拒绝：生产模式不得启用 OPS_SEED_DEMO=true。"
+            if "*" in self.CORS_ORIGINS:
+                return "启动被拒绝：生产模式 OPS_CORS_ORIGINS 禁止使用通配符 *。"
+            if self.AAM_DEV_AUTO_APPROVE:
+                return "启动被拒绝：生产模式不得启用 OPS_AAM_DEV_AUTO_APPROVE=true。"
+        if self.ALLOW_INSECURE_WEBHOOK_DEV and self.is_production():
+            return "启动被拒绝：OPS_ALLOW_INSECURE_WEBHOOK_DEV 仅允许在本地开发/测试模式启用。"
         if self.aam_active() and not self.aam_configured():
             return (
                 "启动被拒绝：已启用 AAM 登录但配置不完整。需要 OPS_AAM_CLIENT_ID、"
@@ -219,35 +378,54 @@ class Settings:
             )
         if self.AAM_DEFAULT_ROLE not in {"viewer", "operator", "admin"}:
             return "启动被拒绝：OPS_AAM_DEFAULT_ROLE 必须是 viewer、operator 或 admin。"
+        if not self.SMTP_ALLOWED_PORTS:
+            return "启动被拒绝：OPS_SMTP_ALLOWED_PORTS 不能为空。"
+        try:
+            ports = [int(p) for p in self.SMTP_ALLOWED_PORTS]
+        except (TypeError, ValueError):
+            return "启动被拒绝：OPS_SMTP_ALLOWED_PORTS 必须是逗号分隔的端口号。"
+        if any(p < 1 or p > 65535 for p in ports):
+            return "启动被拒绝：OPS_SMTP_ALLOWED_PORTS 包含非法端口。"
         return None
 
     def insecure_defaults(self) -> list:
         """Return a list of warnings for unsafe default settings (shown at startup)."""
         warns = []
         if self.secret_key_is_default():
-            warns.append("OPS_SECRET_KEY 仍为默认值，请在生产环境替换为随机强密钥")
-        if self.DEFAULT_ADMIN_PASS == "admin123":
-            warns.append("默认管理员口令 admin123 未修改")
+            warns.append("OPS_SECRET_KEY 缺失、过短或仍为公开占位值")
+        if self.data_key_is_default():
+            warns.append("OPS_DATA_KEY 缺失、过短或仍为公开占位值")
+        if self.DEFAULT_ADMIN_PASS and not password_is_strong(self.DEFAULT_ADMIN_PASS):
+            warns.append("OPS_ADMIN_PASS 为弱口令/占位值")
         if "*" in self.CORS_ORIGINS:
             warns.append("CORS 允许所有来源 (OPS_CORS_ORIGINS=*)")
-        if self.DEMO_MODE:
+        if self.SEED_DEMO:
             warns.append(
-                "OPS_DEMO_MODE=true：演示模式使用固定演示口令（admin123 / ops123456），"
-                "登录页会展示演示账号快速填充；切勿用于生产！"
+                "OPS_SEED_DEMO=true：已启用演示业务数据种子（不会创建固定口令账号）；"
+                "仅限显式演示/测试环境。"
             )
         if self.ALLOW_LOCAL_EXEC:
             warns.append(
                 "OPS_ALLOW_LOCAL_EXEC=true：admin 可在管控机本机执行命令/打开本机 shell，"
                 "生产环境建议关闭 (false)"
             )
-        if self.SSH_HOST_KEY_POLICY_RAW not in ("tofu", "strict"):
-            warns.append(
-                f"OPS_SSH_HOST_KEY_POLICY={self.SSH_HOST_KEY_POLICY_RAW!r} 非法，已回退为 tofu"
-            )
         if not self.METRICS_TOKEN:
             warns.append("OPS_METRICS_TOKEN 未配置：/metrics 将拒绝所有抓取请求")
         if not self.REDIS_URL:
             warns.append("OPS_REDIS_URL 未配置：WS 票据防重放/登录限流/令牌吊销降级为进程内状态，多 Worker 不安全")
+        if self.REGISTRY_MODE_RAW not in ("simulation", "harbor"):
+            warns.append(f"OPS_REGISTRY_MODE={self.REGISTRY_MODE_RAW!r} 非法，已回退为 simulation")
+        if self.REGISTRY_MODE == "harbor" and not self.REGISTRY_ALLOWED_HOSTS:
+            warns.append("OPS_REGISTRY_MODE=harbor 但 OPS_REGISTRY_ALLOWED_HOSTS 为空：harbor 模式不可用")
+        for env_name in ("dev", "preprod", "prod"):
+            username, password = self.REGISTRY_CREDENTIALS.get(env_name, ("", ""))
+            if not str(username).strip() or not str(password):
+                warns.append(
+                    f"OPS_REGISTRY_{env_name.upper()}_USER/PASSWORD 凭据缺失：harbor 模式下 {env_name} 库不可用"
+                )
+        if self.REGISTRY_MODE == "harbor" and self.REGISTRY_CA_FILE:
+            if not Path(self.REGISTRY_CA_FILE).expanduser().is_file():
+                warns.append(f"OPS_REGISTRY_CA_FILE 指向的 CA 文件不存在: {self.REGISTRY_CA_FILE}")
         if self.SYSLOG_ENABLED:
             warns.append(
                 f"OPS_SYSLOG_ENABLED=true：scheduler 将监听 {self.SYSLOG_BIND}:{self.SYSLOG_PORT} (UDP/TCP)，"

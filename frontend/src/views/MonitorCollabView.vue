@@ -5,38 +5,43 @@ import {
   Activity,
   AtSign,
   BellRing,
-  BookOpenCheck,
-  CheckCircle2,
-  ExternalLink,
   MessageSquare,
   Plus,
   RefreshCw,
-  Send,
   Siren,
 } from '@lucide/vue'
-import BaseModal from '@/components/BaseModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import CollabDetailPanel from '@/components/collab/CollabDetailPanel.vue'
+import CreateCollabModal from '@/components/collab/CreateCollabModal.vue'
+import { severityMeta, statusMeta, type CollabStatus } from '@/components/collab/collabHelpers'
+import ErrorBanner from '@/components/shared/ErrorBanner.vue'
+import SubTabs from '@/components/shared/SubTabs.vue'
 import AlertsView from '@/views/AlertsView.vue'
 import ObservabilityView from '@/views/ObservabilityView.vue'
 import {
   addCollaborationComment,
-  createCollaboration,
   getCollaboration,
+  listAppMembers,
   listCollaborations,
   promoteCollaborationToWiki,
   updateCollaborationStatus,
   type AlertCollaborationItem,
+  type MentionCandidateItem,
 } from '@/api/bankPlatform'
 import { api } from '@/api/client'
 import type { AlertEvent, Paged } from '@/api/types'
 import { useLatestRequest } from '@/composables/usePolling'
 import { useAppContextStore } from '@/stores/appContext'
 import { useUiStore } from '@/stores/ui'
-import { fmtTime } from '@/utils/time'
 
 type MonitorTab = 'collab' | 'observability' | 'alerts'
-type CollabStatus = 'open' | 'investigating' | 'resolved'
+
+const monitorTabs = [
+  { key: 'collab', label: '告警协同处理', icon: AtSign, testid: 'monitor-tab-collab' },
+  { key: 'observability', label: '指标与实时日志', icon: Activity, testid: 'monitor-tab-observability' },
+  { key: 'alerts', label: '告警规则中心', icon: BellRing, testid: 'monitor-tab-alerts' },
+]
 
 const route = useRoute()
 const router = useRouter()
@@ -68,12 +73,11 @@ const sendingComment = ref(false)
 const updatingStatus = ref(false)
 const promoteNotes = ref('')
 const promotingWiki = ref(false)
+const mentionCandidates = ref<MentionCandidateItem[]>([])
 
 // Create collaboration modal
 const createModalOpen = ref(false)
-const creatingCollab = ref(false)
-const createError = ref('')
-const createForm = reactive({
+const createModalSeed = reactive({
   app_id: '' as number | '',
   alert_event_id: null as number | null,
   title: '',
@@ -86,45 +90,6 @@ const detailLatest = useLatestRequest()
 const alertsLatest = useLatestRequest()
 
 const selectedAppId = computed(() => appContext.selectedAppId)
-
-function severityMeta(severity: string): { label: string; tone: 'danger' | 'warning' | 'info' } {
-  const norm = (severity || '').toLowerCase()
-  if (norm === 'critical') return { label: '严重 P1', tone: 'danger' }
-  if (norm === 'warning') return { label: '告警 P2', tone: 'warning' }
-  return { label: '提示 P3', tone: 'info' }
-}
-
-function statusMeta(status: string): { label: string; tone: 'danger' | 'warning' | 'success' } {
-  const norm = (status || '').toLowerCase()
-  if (norm === 'resolved') return { label: '已解决', tone: 'success' }
-  if (norm === 'investigating') return { label: '排查中', tone: 'warning' }
-  return { label: '待排查', tone: 'danger' }
-}
-
-/** Tokenize comment text to highlight @mentions safely without v-html. */
-function splitMentions(content: string): Array<{ text: string; isMention: boolean }> {
-  const regex = /(@[A-Za-z0-9_.-]{2,64})/g
-  const parts: Array<{ text: string; isMention: boolean }> = []
-  let lastIndex = 0
-  for (const match of content.matchAll(regex)) {
-    const idx = match.index ?? 0
-    if (idx > lastIndex) {
-      parts.push({ text: content.slice(lastIndex, idx), isMention: false })
-    }
-    parts.push({ text: match[0], isMention: true })
-    lastIndex = idx + match[0].length
-  }
-  if (lastIndex < content.length) {
-    parts.push({ text: content.slice(lastIndex), isMention: false })
-  }
-  return parts
-}
-
-function appendMentionToken(handle: string): void {
-  const token = handle.startsWith('@') ? handle : `@${handle}`
-  const current = commentDraft.value.trimEnd()
-  commentDraft.value = current ? `${current} ${token} ` : `${token} `
-}
 
 async function loadFiringAlerts(): Promise<void> {
   const token = alertsLatest.begin()
@@ -139,6 +104,15 @@ async function loadFiringAlerts(): Promise<void> {
   }
 }
 
+async function loadMentionCandidates(appId: number): Promise<void> {
+  try {
+    const members = await listAppMembers(appId)
+    mentionCandidates.value = Array.isArray(members) ? members : []
+  } catch {
+    mentionCandidates.value = []
+  }
+}
+
 async function openCollaboration(collabId: number): Promise<void> {
   selectedCollabId.value = collabId
   const token = detailLatest.begin()
@@ -147,6 +121,9 @@ async function openCollaboration(collabId: number): Promise<void> {
     const detail = await getCollaboration(collabId)
     if (!detailLatest.isCurrent(token)) return
     selectedCollab.value = detail
+    if (detail.app_id) {
+      void loadMentionCandidates(detail.app_id)
+    }
   } catch (err) {
     if (detailLatest.isCurrent(token)) {
       ui.notify((err as Error).message || '加载协同单详情失败', 'error')
@@ -177,10 +154,13 @@ async function loadCollaborations(): Promise<void> {
       return
     }
 
+    const qCollabId = Number(route.query.collab ?? route.query.collab_id)
     const keepId =
-      selectedCollabId.value && list.some((item) => item.id === selectedCollabId.value)
-        ? selectedCollabId.value
-        : list[0].id
+      Number.isFinite(qCollabId) && qCollabId > 0 && list.some((item) => item.id === qCollabId)
+        ? qCollabId
+        : selectedCollabId.value && list.some((item) => item.id === selectedCollabId.value)
+          ? selectedCollabId.value
+          : list[0].id
     await openCollaboration(keepId)
   } catch (err) {
     if (collabLatest.isCurrent(token)) {
@@ -198,54 +178,26 @@ async function refreshAllCollab(): Promise<void> {
 }
 
 function openCreateModal(alertEvent?: AlertEvent): void {
-  createError.value = ''
-  createForm.app_id = selectedAppId.value ?? appContext.authorizedApps[0]?.id ?? ''
+  createModalSeed.app_id = selectedAppId.value ?? appContext.authorizedApps[0]?.id ?? ''
   if (alertEvent) {
-    createForm.alert_event_id = alertEvent.id
-    createForm.title = `[${alertEvent.hostname}] ${alertEvent.rule_name}`.slice(0, 200)
+    createModalSeed.alert_event_id = alertEvent.id
+    createModalSeed.title = `[${alertEvent.hostname}] ${alertEvent.rule_name}`.slice(0, 200)
     const sev = alertEvent.severity.toLowerCase()
-    createForm.severity = sev === 'critical' || sev === 'info' ? sev : 'warning'
-    createForm.summary = `${alertEvent.message}（当前值 ${alertEvent.current_value} / 阈值 ${alertEvent.threshold}）`
+    createModalSeed.severity = sev === 'critical' || sev === 'info' ? sev : 'warning'
+    createModalSeed.summary = `${alertEvent.message}（当前值 ${alertEvent.current_value} / 阈值 ${alertEvent.threshold}）`
   } else {
-    createForm.alert_event_id = null
-    createForm.title = ''
-    createForm.severity = 'warning'
-    createForm.summary = ''
+    createModalSeed.alert_event_id = null
+    createModalSeed.title = ''
+    createModalSeed.severity = 'warning'
+    createModalSeed.summary = ''
   }
   createModalOpen.value = true
 }
 
-async function submitCreateCollab(): Promise<void> {
-  if (creatingCollab.value) return
-  createError.value = ''
-  if (!createForm.app_id) {
-    createError.value = '请选择协同单所属业务系统'
-    return
-  }
-  if (!createForm.title.trim()) {
-    createError.value = '请输入告警协同标题'
-    return
-  }
-
-  creatingCollab.value = true
-  try {
-    const created = await createCollaboration({
-      app_id: Number(createForm.app_id),
-      alert_event_id: createForm.alert_event_id ?? undefined,
-      title: createForm.title.trim(),
-      severity: createForm.severity,
-      summary: createForm.summary.trim(),
-    })
-    createModalOpen.value = false
-    ui.notify('告警协同处理贴已创建', 'success')
-    await loadCollaborations()
-    await openCollaboration(created.id)
-    void appContext.refreshNotifications()
-  } catch (err) {
-    createError.value = (err as Error).message || '发起告警协同失败'
-  } finally {
-    creatingCollab.value = false
-  }
+async function handleCollabCreated(created: AlertCollaborationItem): Promise<void> {
+  createModalOpen.value = false
+  await loadCollaborations()
+  await openCollaboration(created.id)
 }
 
 async function submitComment(): Promise<void> {
@@ -280,7 +232,7 @@ async function submitComment(): Promise<void> {
   }
 }
 
-async function changeStatus(nextStatus: CollabStatus): Promise<void> {
+async function changeStatus(nextStatus: 'open' | 'investigating' | 'resolved'): Promise<void> {
   const collab = selectedCollab.value
   if (!collab || updatingStatus.value || collab.status === nextStatus) return
   updatingStatus.value = true
@@ -338,10 +290,13 @@ function jumpToPromotedWiki(collab: AlertCollaborationItem): void {
 watch(
   selectedAppId,
   () => {
+    collaborations.value = []
     selectedCollabId.value = null
     selectedCollab.value = null
+    mentionCandidates.value = []
     commentDraft.value = ''
     promoteNotes.value = ''
+    createModalOpen.value = false
     detailLatest.begin()
     void refreshAllCollab()
   },
@@ -351,53 +306,47 @@ watch(
 watch([statusFilter, severityFilter], () => {
   void loadCollaborations()
 })
+
+function applyRouteDeepLink(): void {
+  const qTab = typeof route.query.tab === 'string' ? route.query.tab : ''
+  if (qTab === 'collab' || qTab === 'observability' || qTab === 'alerts') {
+    activeTab.value = qTab
+  }
+  const qCollabId = Number(route.query.collab ?? route.query.collab_id)
+  if (Number.isFinite(qCollabId) && qCollabId > 0) {
+    activeTab.value = 'collab'
+    void openCollaboration(qCollabId)
+  }
+  const qAlertId = Number(route.query.create_from_alert)
+  if (Number.isFinite(qAlertId) && qAlertId > 0) {
+    activeTab.value = 'collab'
+    const sevRaw = typeof route.query.severity === 'string' ? route.query.severity.toLowerCase() : 'warning'
+    createModalSeed.app_id = selectedAppId.value ?? appContext.authorizedApps[0]?.id ?? ''
+    createModalSeed.alert_event_id = qAlertId
+    createModalSeed.title = (typeof route.query.title === 'string' ? route.query.title : `告警事件 #${qAlertId} 协同排查`).slice(0, 200)
+    createModalSeed.severity = sevRaw === 'critical' || sevRaw === 'info' ? sevRaw : 'warning'
+    createModalSeed.summary = typeof route.query.summary === 'string' ? route.query.summary : ''
+    createModalOpen.value = true
+  }
+}
+
+watch(
+  () => [route.query.tab, route.query.collab_id, route.query.create_from_alert],
+  () => {
+    applyRouteDeepLink()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <section class="page-shell">
     <PageHeader
       title="监控与协同"
-      description="围绕告警事件发起 @ 跨团队排障协同、查看主机指标与实时 syslog 日志、管理告警规则与通知渠道，并将排障成果一键沉淀至业务 Wiki。"
+      description="围绕告警事件发起跨团队排障协同（评论中支持 @用户名 提醒）、查看主机指标与实时 syslog 日志、管理告警规则与通知渠道，并将排障成果一键沉淀至业务 Wiki。"
     >
       <template #actions>
-        <div class="result-tabs" role="tablist" aria-label="监控与协同子页签">
-          <button
-            type="button"
-            role="tab"
-            data-testid="monitor-tab-collab"
-            class="result-tab flex items-center gap-1.5"
-            :class="{ 'result-tab-active': activeTab === 'collab' }"
-            :aria-selected="activeTab === 'collab'"
-            @click="activeTab = 'collab'"
-          >
-            <AtSign class="h-3.5 w-3.5" />
-            <span>告警 @ 协同处理</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="monitor-tab-observability"
-            class="result-tab flex items-center gap-1.5"
-            :class="{ 'result-tab-active': activeTab === 'observability' }"
-            :aria-selected="activeTab === 'observability'"
-            @click="activeTab = 'observability'"
-          >
-            <Activity class="h-3.5 w-3.5" />
-            <span>指标与实时日志</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="monitor-tab-alerts"
-            class="result-tab flex items-center gap-1.5"
-            :class="{ 'result-tab-active': activeTab === 'alerts' }"
-            :aria-selected="activeTab === 'alerts'"
-            @click="activeTab = 'alerts'"
-          >
-            <BellRing class="h-3.5 w-3.5" />
-            <span>告警规则中心</span>
-          </button>
-        </div>
+        <SubTabs v-model="activeTab" :tabs="monitorTabs" aria-label="监控与协同子页签" />
       </template>
     </PageHeader>
 
@@ -411,7 +360,7 @@ watch([statusFilter, severityFilter], () => {
             <h3 class="text-xs font-semibold text-ink-strong">
               当前触发中告警 ({{ firingAlerts.length }})
             </h3>
-            <span class="text-[11px] text-ink-subtle">支持从活跃告警一键发起 @ 跨部门排障协同</span>
+            <span class="text-[11px] text-ink-subtle">支持从活跃告警一键发起跨部门排障协同</span>
           </div>
           <div class="flex items-center gap-2">
             <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingList" @click="refreshAllCollab">
@@ -425,13 +374,13 @@ watch([statusFilter, severityFilter], () => {
               @click="openCreateModal()"
             >
               <Plus class="h-3.5 w-3.5" />
-              <span>发起 @ 协同</span>
+              <span>发起协同</span>
             </button>
           </div>
         </div>
 
         <div v-if="firingAlerts.length === 0" class="rounded-control border border-dashed border-line py-3 text-center text-xs text-ink-subtle">
-          当前集群无触发中 (firing) 告警，您仍可通过右上角「发起 @ 协同」创建专题排障协同单。
+          当前集群无触发中 (firing) 告警，您仍可通过右上角「发起协同」创建专题排障协同单。
         </div>
         <div v-else class="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
           <div
@@ -454,7 +403,7 @@ watch([statusFilter, severityFilter], () => {
               class="btn btn-secondary btn-sm shrink-0"
               @click="openCreateModal(ev)"
             >
-              发起 @ 协同
+              发起协同
             </button>
           </div>
         </div>
@@ -479,9 +428,7 @@ watch([statusFilter, severityFilter], () => {
         <span class="tabular-mono text-xs text-ink-subtle">共 {{ collaborations.length }} 条协同记录</span>
       </div>
 
-      <div v-if="listError" role="alert" class="rounded-control border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-status-danger">
-        {{ listError }}
-      </div>
+      <ErrorBanner :message="listError" show-retry @retry="loadCollaborations" />
 
       <!-- Two-Pane Collaboration List + Thread Detail -->
       <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -491,7 +438,7 @@ watch([statusFilter, severityFilter], () => {
             正在加载协同处理列表...
           </div>
           <div v-else-if="collaborations.length === 0" class="py-10 text-center text-xs text-ink-subtle">
-            暂无告警协同单，点击上方「发起 @ 协同」启动跨团队排障。
+            暂无告警协同单，点击上方「发起协同」启动跨团队排障。
           </div>
           <button
             v-for="item in collaborations"
@@ -530,181 +477,20 @@ watch([statusFilter, severityFilter], () => {
         </div>
 
         <!-- Right Thread Detail -->
-        <div class="surface-card flex flex-col gap-4 p-4 xl:col-span-7">
-          <div v-if="loadingDetail && !selectedCollab" class="py-16 text-center text-xs text-ink-subtle">
-            加载协同详情中...
-          </div>
-          <div v-else-if="!selectedCollab" class="py-16 text-center text-xs text-ink-subtle">
-            请从左侧选择一条协同处理单查看详情并发送 `@` 排障评论。
-          </div>
-          <template v-else>
-            <!-- Detail Header -->
-            <div class="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
-              <div>
-                <div class="flex flex-wrap items-center gap-2">
-                  <StatusBadge :tone="severityMeta(selectedCollab.severity).tone" :label="severityMeta(selectedCollab.severity).label" />
-                  <StatusBadge :tone="statusMeta(selectedCollab.status).tone" :label="statusMeta(selectedCollab.status).label" />
-                  <span class="tabular-mono rounded bg-surface-raised px-1.5 py-0.5 text-[11px] text-ink-muted">
-                    {{ selectedCollab.app_name || selectedCollab.app_code }}
-                  </span>
-                </div>
-                <h3 class="mt-2 text-base font-bold text-ink-strong">{{ selectedCollab.title }}</h3>
-                <p class="mt-1 text-xs text-ink-muted">
-                  发起人: {{ selectedCollab.created_by }} · 创建于 {{ fmtTime(selectedCollab.created_at) }}
-                </p>
-              </div>
-
-              <!-- Status Controls -->
-              <div class="flex flex-wrap items-center gap-1.5">
-                <button
-                  v-for="st in (['open', 'investigating', 'resolved'] as CollabStatus[])"
-                  :key="st"
-                  type="button"
-                  :data-testid="`collab-status-${st}`"
-                  class="btn btn-sm"
-                  :class="selectedCollab.status === st ? 'btn-primary' : 'btn-secondary'"
-                  :disabled="updatingStatus"
-                  @click="changeStatus(st)"
-                >
-                  {{ statusMeta(st).label }}
-                </button>
-              </div>
-            </div>
-
-            <!-- Summary & Alert Snapshot -->
-            <div class="rounded-card border border-line bg-surface-raised p-3 text-xs">
-              <div class="font-semibold text-ink-strong">故障摘要与告警上下文</div>
-              <p class="mt-1 whitespace-pre-wrap text-ink-muted">{{ selectedCollab.summary || '暂无摘要说明' }}</p>
-              <div
-                v-if="selectedCollab.alert_event"
-                class="mt-2 grid grid-cols-2 gap-2 border-t border-line pt-2 text-[11px] sm:grid-cols-4"
-              >
-                <div>主机: <span class="tabular-mono text-ink-strong">{{ selectedCollab.alert_event.hostname }}</span></div>
-                <div>规则: <span class="text-ink-strong">{{ selectedCollab.alert_event.rule_name }}</span></div>
-                <div>
-                  当前值:
-                  <span class="tabular-mono font-semibold text-status-danger">
-                    {{ selectedCollab.alert_event.current_value }}
-                  </span>
-                </div>
-                <div>阈值: <span class="tabular-mono">{{ selectedCollab.alert_event.threshold }}</span></div>
-              </div>
-            </div>
-
-            <!-- Promote to Business Wiki Bar -->
-            <div class="rounded-card border border-line bg-surface-raised p-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <BookOpenCheck class="h-4 w-4 text-ink-brand" />
-                  <span class="text-xs font-semibold text-ink-strong">故障复盘沉淀至业务 Wiki</span>
-                </div>
-                <div v-if="selectedCollab.promoted_wiki_id" class="flex items-center gap-2">
-                  <StatusBadge tone="success" :label="`已沉淀 Wiki #${selectedCollab.promoted_wiki_id}`" />
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    @click="jumpToPromotedWiki(selectedCollab)"
-                  >
-                    <span>打开复盘文档</span>
-                    <ExternalLink class="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-              <div class="mt-2 flex flex-wrap items-center gap-2">
-                <input
-                  v-model="promoteNotes"
-                  type="text"
-                  data-testid="promote-notes-input"
-                  placeholder="可选：补充根因结论或改进措施（沉淀后自动生成 Postmortem 文档并标记解决）"
-                  class="cyber-input min-w-[220px] flex-1 px-3 py-1.5 text-xs"
-                />
-                <button
-                  type="button"
-                  data-testid="promote-to-wiki-btn"
-                  class="btn btn-primary btn-sm shrink-0"
-                  :disabled="promotingWiki"
-                  @click="handlePromoteToWiki"
-                >
-                  <CheckCircle2 class="h-3.5 w-3.5" />
-                  <span>{{ promotingWiki ? '沉淀中...' : '一键沉淀到业务 Wiki' }}</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Comment Stream -->
-            <div class="space-y-2.5">
-              <div class="flex items-center justify-between">
-                <h4 class="text-xs font-semibold text-ink-strong">
-                  排障协同记录 ({{ selectedCollab.comments?.length ?? 0 }})
-                </h4>
-                <div class="flex items-center gap-1 text-[11px]">
-                  <span class="text-ink-subtle">快捷 @:</span>
-                  <button
-                    v-for="handle in ['ops_bob', 'dev_alice', 'admin']"
-                    :key="handle"
-                    type="button"
-                    class="rounded border border-line bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] text-ink-brand hover:bg-surface-hover"
-                    @click="appendMentionToken(handle)"
-                  >
-                    @{{ handle }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="max-h-64 space-y-2 overflow-y-auto rounded-card border border-line bg-surface-raised p-3">
-                <div
-                  v-if="!selectedCollab.comments || selectedCollab.comments.length === 0"
-                  class="py-6 text-center text-xs text-ink-subtle"
-                >
-                  暂无排障评论，发送首条评论并 `@用户名` 可立即触发站内消息提醒。
-                </div>
-                <div
-                  v-for="c in selectedCollab.comments ?? []"
-                  :key="c.id"
-                  class="rounded-control border border-line bg-surface p-2.5 text-xs"
-                >
-                  <div class="flex items-center justify-between gap-2 text-[11px] text-ink-subtle">
-                    <span class="font-semibold text-ink-strong">{{ c.author_username || 'system' }}</span>
-                    <span class="tabular-mono">{{ fmtTime(c.created_at) }}</span>
-                  </div>
-                  <p class="mt-1 whitespace-pre-wrap text-ink">
-                    <template v-for="(seg, sIdx) in splitMentions(c.content)" :key="sIdx">
-                      <span
-                        v-if="seg.isMention"
-                        class="rounded bg-brand-600/15 px-1 font-mono font-semibold text-ink-brand"
-                      >
-                        {{ seg.text }}
-                      </span>
-                      <template v-else>{{ seg.text }}</template>
-                    </template>
-                  </p>
-                </div>
-              </div>
-
-              <!-- Comment Composer -->
-              <div class="flex gap-2">
-                <input
-                  v-model="commentDraft"
-                  type="text"
-                  data-testid="collab-comment-input"
-                  placeholder="输入排查进展，使用 @用户名 提醒相关开发/运维人员..."
-                  class="cyber-input flex-1 px-3 py-2 text-xs"
-                  @keyup.enter="submitComment"
-                />
-                <button
-                  type="button"
-                  data-testid="collab-comment-submit"
-                  class="btn btn-primary btn-sm shrink-0"
-                  :disabled="sendingComment || !commentDraft.trim()"
-                  @click="submitComment"
-                >
-                  <Send class="h-3.5 w-3.5" />
-                  <span>{{ sendingComment ? '发送中...' : '发送评论' }}</span>
-                </button>
-              </div>
-            </div>
-          </template>
-        </div>
+        <CollabDetailPanel
+          v-model:comment-draft="commentDraft"
+          v-model:promote-notes="promoteNotes"
+          :collab="selectedCollab"
+          :loading="loadingDetail"
+          :mention-candidates="mentionCandidates"
+          :updating-status="updatingStatus"
+          :promoting-wiki="promotingWiki"
+          :sending-comment="sendingComment"
+          @change-status="changeStatus"
+          @promote-to-wiki="handlePromoteToWiki"
+          @jump-to-promoted-wiki="jumpToPromotedWiki"
+          @submit-comment="submitComment"
+        />
       </div>
     </div>
 
@@ -718,82 +504,15 @@ watch([statusFilter, severityFilter], () => {
       <AlertsView />
     </div>
 
-    <!-- Create Collaboration Modal -->
-    <BaseModal
+    <CreateCollabModal
       v-if="createModalOpen"
-      title="发起告警 @ 协同处理"
-      width-class="max-w-lg"
-      :close-on-overlay="false"
+      :default-app-id="createModalSeed.app_id"
+      :alert-event-id="createModalSeed.alert_event_id"
+      :initial-title="createModalSeed.title"
+      :initial-severity="createModalSeed.severity"
+      :initial-summary="createModalSeed.summary"
       @close="createModalOpen = false"
-    >
-      <form
-        id="create-collab-form"
-        data-testid="create-collab-modal"
-        class="space-y-3 text-ink"
-        @submit.prevent="submitCreateCollab"
-      >
-        <div
-          v-if="createError"
-          role="alert"
-          class="rounded-control border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-status-danger"
-        >
-          {{ createError }}
-        </div>
-
-        <div>
-          <label class="mb-1 block text-xs font-medium text-ink-muted">所属业务系统 *</label>
-          <select v-model="createForm.app_id" data-testid="create-collab-app" class="cyber-input w-full px-3 py-1.5 text-xs">
-            <option value="">请选择已授权应用</option>
-            <option v-for="app in appContext.authorizedApps" :key="app.id" :value="app.id">
-              {{ app.name }} ({{ app.code }})
-            </option>
-          </select>
-        </div>
-
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div class="sm:col-span-2">
-            <label class="mb-1 block text-xs font-medium text-ink-muted">协同主题 *</label>
-            <input
-              v-model="createForm.title"
-              type="text"
-              data-testid="create-collab-title"
-              placeholder="简述故障现象"
-              class="cyber-input w-full px-3 py-1.5 text-xs"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-ink-muted">级别</label>
-            <select v-model="createForm.severity" class="cyber-input w-full px-3 py-1.5 text-xs">
-              <option value="critical">严重 (critical)</option>
-              <option value="warning">警告 (warning)</option>
-              <option value="info">信息 (info)</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label class="mb-1 block text-xs font-medium text-ink-muted">排查上下文与 @ 提及人员</label>
-          <textarea
-            v-model="createForm.summary"
-            rows="3"
-            data-testid="create-collab-summary"
-            placeholder="补充报错现象，可使用 @ops_bob 等触发站内通知"
-            class="cyber-input w-full px-3 py-2 text-xs"
-          ></textarea>
-        </div>
-      </form>
-      <template #footer>
-        <button type="button" class="btn btn-secondary btn-sm" @click="createModalOpen = false">取消</button>
-        <button
-          type="submit"
-          form="create-collab-form"
-          data-testid="create-collab-submit"
-          class="btn btn-primary btn-sm"
-          :disabled="creatingCollab"
-        >
-          {{ creatingCollab ? '创建中...' : '发起协同' }}
-        </button>
-      </template>
-    </BaseModal>
+      @created="handleCollabCreated"
+    />
   </section>
 </template>

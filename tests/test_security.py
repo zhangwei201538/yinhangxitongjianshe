@@ -1,4 +1,3 @@
-import pytest
 from fastapi.testclient import TestClient
 
 from backend.core.database import SessionLocal
@@ -31,7 +30,7 @@ def test_role_hierarchy():
     assert not role_at_least(None, "viewer")
 
 
-def test_viewer_is_read_only_and_operator_cannot_delete():
+def test_viewer_is_read_only_and_operator_cannot_create_update_or_delete_assets():
     with TestClient(app) as client:
         _ensure_user("pytest_viewer", "viewer")
         _ensure_user("pytest_operator", "operator")
@@ -52,11 +51,15 @@ def test_viewer_is_read_only_and_operator_cannot_delete():
             == 403
         )
 
-        # operator: can create, but delete is admin-only
-        created = client.post("/api/v1/cmdb/assets", headers=operator, json=body)
+        # operator: asset create/update/delete are admin-only; probe is allowed.
+        assert client.post("/api/v1/cmdb/assets", headers=operator, json=body).status_code == 403
+        admin = _headers(client, "admin", "admin123")
+        created = client.post("/api/v1/cmdb/assets", headers=admin, json=body)
         assert created.status_code == 200, created.text
         aid = created.json()["id"]
+        assert client.put(f"/api/v1/cmdb/assets/{aid}", headers=operator, json={"description": "x"}).status_code == 403
         assert client.delete(f"/api/v1/cmdb/assets/{aid}", headers=operator).status_code == 403
+        assert client.post(f"/api/v1/cmdb/assets/{aid}/probe", headers=operator).status_code == 200
 
         # operator cannot run commands on the control-plane host (auth_type=local)
         local_id = next(a["id"] for a in client.get("/api/v1/cmdb/assets", headers=operator).json() if a["auth_type"] == "local")
@@ -70,13 +73,14 @@ def test_viewer_is_read_only_and_operator_cannot_delete():
         )
 
         # viewer cannot open a Web SSH session
-        ticket = client.post("/api/v1/auth/ws-ticket", headers=viewer).json()["ticket"]
-        with pytest.raises(Exception):
-            with client.websocket_connect(f"/ws/ssh/{aid}?ticket={ticket}") as ws:
-                ws.receive_text()
+        denied_ticket = client.post(
+            "/api/v1/auth/ws-ticket",
+            headers=viewer,
+            json={"purpose": "ssh", "asset_id": aid},
+        )
+        assert denied_ticket.status_code == 403
 
         # admin cleanup
-        admin = _headers(client, "admin", "admin123")
         assert client.delete(f"/api/v1/cmdb/assets/{aid}", headers=admin).status_code == 200
 
 

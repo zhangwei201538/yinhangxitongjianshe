@@ -66,9 +66,9 @@ function statusText(status: string): string {
   align-items: center;
   justify-content: center;
   border-radius: 999px;
-  border: 1px solid #3a4655;
-  background: #171e28;
-  color: #9aa7b6;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-raised);
+  color: var(--color-muted);
   font-size: 0.75rem;
   font-weight: 700;
 }
@@ -94,27 +94,27 @@ function statusText(status: string): string {
 }
 
 .flow-success {
-  border-color: rgba(95, 191, 143, 0.65);
-  background: rgba(95, 191, 143, 0.14);
-  color: #8ed2b0;
+  border-color: var(--color-badge-success-border);
+  background: var(--color-badge-success-bg);
+  color: var(--color-badge-success-fg);
 }
 
 .flow-running {
-  border-color: rgba(208, 138, 82, 0.8);
-  background: rgba(208, 138, 82, 0.18);
-  color: #f0b27c;
+  border-color: var(--color-brand-border);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
 }
 
 .flow-warning {
-  border-color: rgba(226, 160, 63, 0.7);
-  background: rgba(226, 160, 63, 0.14);
-  color: #e7b65d;
+  border-color: var(--color-badge-warning-border);
+  background: var(--color-badge-warning-bg);
+  color: var(--color-badge-warning-fg);
 }
 
 .flow-danger {
-  border-color: rgba(224, 108, 117, 0.75);
-  background: rgba(224, 108, 117, 0.16);
-  color: #eda1a7;
+  border-color: var(--color-badge-danger-border);
+  background: var(--color-badge-danger-bg);
+  color: var(--color-badge-danger-fg);
 }
 
 .flow-connector {
@@ -123,7 +123,7 @@ function statusText(status: string): string {
   left: 2.1rem;
   right: 0.2rem;
   height: 1px;
-  background: #2a3441;
+  background: var(--color-border);
 }
 
 .pipeline-flow-compact .flow-connector {
@@ -133,7 +133,7 @@ function statusText(status: string): string {
 }
 
 .flow-connector-done {
-  background: rgba(95, 191, 143, 0.55);
+  background: var(--color-success);
 }
 
 .flow-copy {
@@ -143,36 +143,36 @@ function statusText(status: string): string {
 .flow-name {
   font-size: 0.78rem;
   font-weight: 600;
-  color: #dbe3ed;
+  color: var(--color-text-strong);
 }
 
 .flow-desc {
   margin-top: 0.25rem;
   font-size: 0.7rem;
   line-height: 1.5;
-  color: #738193;
+  color: var(--color-muted);
 }
 
 .flow-status {
   margin-top: 0.25rem;
   font-size: 0.68rem;
-  color: #738193;
+  color: var(--color-subtle);
 }
 
 .flow-status-success {
-  color: #8ed2b0;
+  color: var(--color-badge-success-fg);
 }
 
 .flow-status-running {
-  color: #f0b27c;
+  color: var(--color-brand);
 }
 
 .flow-status-warning {
-  color: #e7b65d;
+  color: var(--color-badge-warning-fg);
 }
 
 .flow-status-danger,
 .flow-status-failed {
-  color: #eda1a7;
+  color: var(--color-badge-danger-fg);
 }
 </style>

@@ -30,6 +30,19 @@ class Application(Base):
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     owner_username = Column(String(64), default="")
+    # 三角色负责人（规范 §7.1）：开发 / 测试 / 运维负责人均可审批本应用的权限申请
+    dev_owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    dev_owner_username = Column(String(64), default="")
+    qa_owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    qa_owner_username = Column(String(64), default="")
+    ops_owner_user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    ops_owner_username = Column(String(64), default="")
     description = Column(Text, default="")
 
     # 三环境容器镜像库地址
@@ -527,6 +540,52 @@ class WikiPage(Base):
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     application = relationship("Application", back_populates="wiki_pages")
+
+
+class WikiPageVersion(Base):
+    """每次内容变更留下的不可变快照：支持查看历史与按版本恢复。"""
+
+    __tablename__ = "wiki_page_versions"
+    __table_args__ = (
+        UniqueConstraint("page_id", "version", name="uq_wiki_page_versions_page_version"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    page_id = Column(
+        Integer, ForeignKey("wiki_pages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    app_id = Column(
+        Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version = Column(Integer, nullable=False)
+    title = Column(String(200), nullable=False, default="")
+    content_md = Column(Text, default="")
+    content_size = Column(Integer, nullable=False, default=0)
+    updated_by = Column(String(64), default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+
+class WikiImage(Base):
+    """Wiki 页面内上传的图片元数据；文件本身存放在 UPLOAD_DIR/wiki/<app_id>/<page_id>/ 下。"""
+
+    __tablename__ = "wiki_images"
+    __table_args__ = (
+        UniqueConstraint("page_id", "name", name="uq_wiki_images_page_name"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    app_id = Column(
+        Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    page_id = Column(
+        Integer, ForeignKey("wiki_pages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String(80), nullable=False)
+    original_name = Column(String(255), default="")
+    content_type = Column(String(64), nullable=False, default="")
+    size = Column(Integer, nullable=False, default=0)
+    uploaded_by = Column(String(64), default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
 
 
 class SoftwarePackage(Base):

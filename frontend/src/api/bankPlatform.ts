@@ -1,6 +1,4 @@
-import { ApiError, api, getAccessToken, refreshSession } from '@/api/client'
-
-const API_BASE = '/api/v1'
+import { api } from '@/api/client'
 
 export type BankEnv = 'dev' | 'preprod' | 'prod'
 export type AppRole = 'dev' | 'qa' | 'ops' | 'viewer' | 'admin'
@@ -9,84 +7,6 @@ export type VariableLevel = 'common' | 'node'
 export type VariableScopeType = 'env' | 'version'
 export type WikiCategory = 'overview' | 'api' | 'deploy' | 'runbook' | 'postmortem'
 export type PackageCategory = 'runtime' | 'dev_tool' | 'database' | 'middleware_patch' | 'os_patch'
-
-// ---- Internal HTTP helpers for PATCH & multipart/form-data -------------------------------
-
-function detailToMessage(detail: unknown, fallback: string): string {
-  if (!detail) return fallback
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) {
-    return detail
-      .map((item) => {
-        const record = item as Record<string, unknown>
-        const loc = Array.isArray(record.loc) ? record.loc.slice(1).join('.') : ''
-        return loc ? `${loc}: ${String(record.msg ?? '')}` : String(record.msg ?? JSON.stringify(item))
-      })
-      .join('；')
-  }
-  if (typeof detail === 'object' && detail && 'msg' in detail) {
-    return String((detail as { msg: unknown }).msg)
-  }
-  return fallback
-}
-
-async function rawFetchWithAuth(path: string, init: RequestInit): Promise<Response> {
-  const buildHeaders = (): Headers => {
-    const headers = new Headers(init.headers ?? {})
-    headers.set('Accept', 'application/json')
-    const token = getAccessToken()
-    if (token) headers.set('Authorization', `Bearer ${token}`)
-    return headers
-  }
-
-  let response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: buildHeaders(),
-    credentials: 'same-origin',
-  })
-
-  if (response.status === 401) {
-    const session = await refreshSession()
-    if (session) {
-      response = await fetch(`${API_BASE}${path}`, {
-        ...init,
-        headers: buildHeaders(),
-        credentials: 'same-origin',
-      })
-    }
-  }
-
-  if (!response.ok) {
-    let message = `请求失败 (${response.status})`
-    let detail: unknown = null
-    try {
-      const body = (await response.json()) as { detail?: unknown }
-      detail = body.detail ?? null
-      message = detailToMessage(body.detail, message)
-    } catch {
-      // Non-JSON error body
-    }
-    throw new ApiError(message, response.status, detail)
-  }
-  return response
-}
-
-async function patchJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await rawFetchWithAuth(path, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  return (await response.json()) as T
-}
-
-async function postFormData<T>(path: string, formData: FormData): Promise<T> {
-  const response = await rawFetchWithAuth(path, {
-    method: 'POST',
-    body: formData,
-  })
-  return (await response.json()) as T
-}
 
 function toQueryString(params: Record<string, string | number | boolean | null | undefined>): string {
   const usp = new URLSearchParams()
@@ -109,6 +29,9 @@ export interface BankApplicationBasic {
   tier: string
   owner_user_id: number | null
   owner_username: string
+  dev_owner?: string
+  qa_owner?: string
+  ops_owner?: string
   status: string
 }
 
@@ -161,6 +84,9 @@ export interface ApplicationCreatePayload {
   department?: string
   tier?: string
   owner_user_id?: number | null
+  dev_owner?: string
+  qa_owner?: string
+  ops_owner?: string
   description?: string
   dev_registry?: string
   preprod_registry?: string
@@ -177,6 +103,9 @@ export interface ApplicationUpdatePayload {
   department?: string
   tier?: string
   owner_user_id?: number | null
+  dev_owner?: string
+  qa_owner?: string
+  ops_owner?: string
   description?: string
   dev_registry?: string
   preprod_registry?: string
@@ -311,6 +240,13 @@ export interface ExcelImportPreviewResponse {
   rows: ExcelPreviewRow[]
 }
 
+export interface SystemCapabilities {
+  registry_mode: 'simulation' | 'harbor' | string
+  pipeline_live_enabled: boolean
+  ai_audit?: Record<string, unknown>
+  executors?: Record<string, unknown>
+}
+
 export interface ImageRecordItem {
   id: number
   app_id: number
@@ -322,6 +258,8 @@ export interface ImageRecordItem {
   git_commit: string
   source_image_id: number | null
   promoted_from_env: string
+  mode?: string
+  simulated?: boolean
   created_by: string
   created_at: string | null
 }
@@ -357,6 +295,9 @@ export interface ReleaseBundleItem {
   qa_signed_by: string
   qa_signed_at: string | null
   status: string
+  mode?: string
+  execution_mode?: string
+  simulated?: boolean
   created_at: string | null
 }
 
@@ -389,7 +330,9 @@ export interface PipelineRunItem {
   version_ref: string
   status: string
   execution_mode: string
-  triggered_by: string
+  submitted_by?: number | null
+  submitted_by_username?: string
+  triggered_by?: string
   qa_signed_by: string
   ops_approved_by: string
   dev_image_id: number | null
@@ -400,6 +343,7 @@ export interface PipelineRunItem {
   change_summary: string
   started_at: string | null
   finished_at: string | null
+  allowed_actions?: string[]
   steps?: Array<Record<string, unknown>>
   bundle?: ReleaseBundleItem | null
 }
@@ -467,6 +411,18 @@ export interface WikiPageItem {
   children?: WikiPageItem[]
 }
 
+export interface WikiPageVersionItem {
+  id: number
+  page_id: number
+  app_id: number
+  version: number
+  title: string
+  category: WikiCategory | string
+  content_md: string
+  updated_by: string
+  created_at: string | null
+}
+
 export interface WikiListResponse {
   app_id: number
   view: 'list' | 'tree'
@@ -492,6 +448,12 @@ export interface SoftwarePackageItem {
   download_count: number
   created_at: string | null
   updated_at: string | null
+}
+
+// ---- System Capabilities API -------------------------------------------------------------
+
+export function getCapabilities(): Promise<SystemCapabilities> {
+  return api.get<SystemCapabilities>('/system/capabilities')
 }
 
 // ---- Applications API --------------------------------------------------------------------
@@ -541,7 +503,11 @@ export function updateAppArchitecture(
 export function uploadAppArchitecture(appId: number, file: File): Promise<{ architecture_image_url: string }> {
   const form = new FormData()
   form.append('file', file)
-  return postFormData(`/apps/${appId}/architecture/upload`, form)
+  return api.postFormData(`/apps/${appId}/architecture/upload`, form)
+}
+
+export function listAppMembers(appId: number): Promise<MentionCandidateItem[]> {
+  return api.get<MentionCandidateItem[]>(`/apps/${appId}/members`)
 }
 
 export function listAppAnnouncements(appId: number): Promise<AppAnnouncementItem[]> {
@@ -560,6 +526,25 @@ export function createAppAnnouncement(
   },
 ): Promise<AppAnnouncementItem> {
   return api.post<AppAnnouncementItem>(`/apps/${appId}/announcements`, payload)
+}
+
+export function updateAppAnnouncement(
+  appId: number,
+  annId: number,
+  payload: {
+    title?: string
+    content?: string
+    planned_update_time?: string | null
+    env?: string
+    severity?: 'info' | 'warning' | 'critical'
+    is_pinned?: boolean
+  },
+): Promise<AppAnnouncementItem> {
+  return api.put<AppAnnouncementItem>(`/apps/${appId}/announcements/${annId}`, payload)
+}
+
+export function deleteAppAnnouncement(appId: number, annId: number): Promise<{ deleted: boolean; id: number }> {
+  return api.del<{ deleted: boolean; id: number }>(`/apps/${appId}/announcements/${annId}`)
 }
 
 // ---- Permissions API ---------------------------------------------------------------------
@@ -585,6 +570,18 @@ export function reviewPermissionRequest(
 
 export function listMyActivePermissions(): Promise<ActivePermissionItem[]> {
   return api.get<ActivePermissionItem[]>('/permissions/my')
+}
+
+export function listAppPermissionGrants(appId: number): Promise<Array<ActivePermissionItem & { username?: string }>> {
+  return api.get<Array<ActivePermissionItem & { username?: string }>>(`/permissions/apps/${appId}/grants`)
+}
+
+export function revokePermissionGrant(grantId: number): Promise<{ revoked: boolean; id: number }> {
+  return api.post<{ revoked: boolean; id: number }>(`/permissions/grants/${grantId}/revoke`, {})
+}
+
+export function revokePermission(permId: number): Promise<{ revoked: boolean; id: number }> {
+  return api.del<{ revoked: boolean; id: number }>(`/permissions/${permId}`)
 }
 
 // ---- Variables API -----------------------------------------------------------------------
@@ -674,7 +671,7 @@ export function previewVariablesExcelImport(
   form.append('app_id', String(params.app_id))
   form.append('scope_type', params.scope_type)
   form.append('scope_ref', params.scope_ref)
-  return postFormData<ExcelImportPreviewResponse>('/variables/excel/import/preview', form)
+  return api.postFormData<ExcelImportPreviewResponse>('/variables/excel/import/preview', form)
 }
 
 export function commitVariablesExcelImport(payload: {
@@ -744,6 +741,10 @@ export function getReleaseBundleDetail(bundleId: number): Promise<ReleaseBundleI
   return api.get<ReleaseBundleItem>(`/registries/bundles/${bundleId}`)
 }
 
+export function exportReleaseBundle(bundleId: number): Promise<void> {
+  return api.download(`/registries/bundles/${bundleId}/export`, `release_bundle_${bundleId}.json`)
+}
+
 // ---- Visual Pipelines API ----------------------------------------------------------------
 
 export function getPipelineTemplates(): Promise<{
@@ -797,6 +798,7 @@ export function triggerPipelineRun(
     change_doc?: string
     image_tag?: string
     git_commit?: string
+    image_digest?: string
     package_media?: Array<Record<string, unknown>>
   },
 ): Promise<PipelineRunItem> {
@@ -816,6 +818,10 @@ export function getPipelineRunDetail(runId: number): Promise<PipelineRunItem> {
   return api.get<PipelineRunItem>(`/pipelines/runs/${runId}`)
 }
 
+export function getPipelineRunSteps(runId: number): Promise<Array<Record<string, unknown>>> {
+  return api.get<Array<Record<string, unknown>>>(`/pipelines/runs/${runId}/steps`)
+}
+
 export function qaSignoffPipelineRun(
   runId: number,
   payload: { comment?: string; change_doc?: string; package_media?: Array<Record<string, unknown>> },
@@ -831,7 +837,23 @@ export function rollbackPipelineRun(runId: number, payload: { reason?: string })
   return api.post<PipelineRunItem>(`/pipelines/runs/${runId}/rollback`, payload)
 }
 
+export function cancelPipelineRun(runId: number, payload?: { reason?: string }): Promise<PipelineRunItem> {
+  return api.post<PipelineRunItem>(`/pipelines/runs/${runId}/cancel`, payload ?? {})
+}
+
 // ---- Collaborations & Notifications API --------------------------------------------------
+
+export interface MentionCandidateItem {
+  id: number
+  username: string
+  full_name: string
+  role: string
+  app_roles: string[]
+}
+
+export function listMentionCandidates(appId: number): Promise<MentionCandidateItem[]> {
+  return api.get<MentionCandidateItem[]>(`/collaborations/mention-candidates${toQueryString({ app_id: appId })}`)
+}
 
 export function listCollaborations(params?: {
   app_id?: number
@@ -864,7 +886,7 @@ export function updateCollaborationStatus(
   collabId: number,
   payload: { status: 'open' | 'investigating' | 'resolved'; summary?: string; assignee_user_id?: number },
 ): Promise<AlertCollaborationItem> {
-  return patchJson<AlertCollaborationItem>(`/collaborations/${collabId}/status`, payload)
+  return api.patch<AlertCollaborationItem>(`/collaborations/${collabId}/status`, payload)
 }
 
 export function promoteCollaborationToWiki(
@@ -933,6 +955,40 @@ export function deleteWikiPage(pageId: number): Promise<{ deleted: boolean; id: 
   return api.del(`/wiki/${pageId}`)
 }
 
+export function listWikiVersions(pageId: number): Promise<WikiPageVersionItem[]> {
+  return api.get<WikiPageVersionItem[]>(`/wiki/${pageId}/versions`)
+}
+
+export function getWikiVersion(pageId: number, version: number): Promise<WikiPageVersionItem> {
+  return api.get<WikiPageVersionItem>(`/wiki/${pageId}/versions/${version}`)
+}
+
+export function restoreWikiVersion(pageId: number, version: number): Promise<WikiPageItem> {
+  return api.post<WikiPageItem>(`/wiki/${pageId}/versions/${version}/restore`, {})
+}
+
+export function rollbackWikiVersion(pageId: number, version: number): Promise<WikiPageItem> {
+  return api.post<WikiPageItem>(`/wiki/${pageId}/rollback/${version}`, {})
+}
+
+export function uploadWikiPageImage(
+  pageId: number,
+  file: File,
+): Promise<{ page_id?: number; filename: string; url: string; size_bytes?: number }> {
+  const form = new FormData()
+  form.append('file', file)
+  return api.postFormData(`/wiki/${pageId}/images`, form)
+}
+
+export function uploadWikiAttachment(
+  appId: number,
+  file: File,
+): Promise<{ app_id: number; filename: string; url: string; size_bytes: number }> {
+  const form = new FormData()
+  form.append('file', file)
+  return api.postFormData(`/wiki/attachments/upload?app_id=${appId}`, form)
+}
+
 // ---- Software Packages API ---------------------------------------------------------------
 
 export function listPackages(params?: {
@@ -963,7 +1019,7 @@ export function uploadPackage(
   if (meta.os_arch) form.append('os_arch', meta.os_arch)
   form.append('is_baseline', String(Boolean(meta.is_baseline)))
   if (meta.release_notes) form.append('release_notes', meta.release_notes)
-  return postFormData<SoftwarePackageItem>('/packages/upload', form)
+  return api.postFormData<SoftwarePackageItem>('/packages/upload', form)
 }
 
 export function registerExternalPackage(payload: {
@@ -984,7 +1040,7 @@ export function updatePackageStatus(
   pkgId: number,
   payload: { status: 'active' | 'archived'; is_baseline?: boolean },
 ): Promise<SoftwarePackageItem> {
-  return patchJson<SoftwarePackageItem>(`/packages/${pkgId}/status`, payload)
+  return api.patch<SoftwarePackageItem>(`/packages/${pkgId}/status`, payload)
 }
 
 export function downloadUploadedPackage(pkgId: number, filename: string): Promise<void> {

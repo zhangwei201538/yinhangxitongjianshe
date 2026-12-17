@@ -7,10 +7,11 @@ import MetricsViewerModal from '@/components/MetricsViewerModal.vue'
 import { api } from '@/api/client'
 import { nodeMetricsOption } from '@/charts/options'
 import { useLatestRequest, usePolling } from '@/composables/usePolling'
+import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
 import { useUiStore } from '@/stores/ui'
-import { statusBadgeClass, statusLabel } from '@/utils/display'
+import { statusBadgeClass, statusLabel, telemetrySourceBadgeClass, telemetrySourceLabel } from '@/utils/display'
 import { fmtTime, timeZoneLabel } from '@/utils/time'
 import {
   parseWsSessionRevoked,
@@ -24,10 +25,12 @@ import type { MetricPoint, SystemLog } from '@/api/types'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const appContext = useAppContextStore()
 const cmdb = useCmdbStore()
 const ui = useUiStore()
 
 const selectedAssetId = ref<number | null>(null)
+const selectedAsset = computed(() => cmdb.allAssets.find((asset) => asset.id === selectedAssetId.value) ?? null)
 const metricRows = ref<MetricPoint[]>([])
 const metricLoading = ref(false)
 const metricError = ref('')
@@ -35,7 +38,7 @@ const metricsModalOpen = ref(false)
 const metricsLatest = useLatestRequest()
 const metricLimit = ref(30)
 
-const chartOption = computed(() => nodeMetricsOption(metricRows.value))
+const chartOption = computed(() => nodeMetricsOption(metricRows.value, appContext.theme))
 
 function assetIdFromRoute(): number | null {
   const raw = Array.isArray(route.query.asset_id) ? route.query.asset_id[0] : route.query.asset_id
@@ -377,13 +380,13 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="space-y-5 p-4 sm:p-6">
-    <div class="glass-card rounded-xl p-5">
+    <div class="surface-card rounded-card p-5">
       <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-3">
-          <h3 class="text-sm font-semibold text-brand-200">主机指标时序监控 (Prometheus / Psutil)</h3>
+          <h3 class="text-sm font-semibold text-ink-strong">主机指标时序监控 (Prometheus / Psutil)</h3>
           <select
             v-model.number="selectedAssetId"
-            class="cyber-input rounded-lg px-3 py-1 text-xs"
+            class="cyber-input rounded-control px-3 py-1 text-xs"
             aria-label="选择指标主机"
             @change="onAssetSelect"
           >
@@ -392,7 +395,10 @@ onBeforeUnmount(() => {
               {{ asset.hostname }} ({{ asset.ip }})
             </option>
           </select>
-          <select v-model.number="metricLimit" class="cyber-input rounded-lg px-2 py-1 text-xs" aria-label="查询点数">
+          <span v-if="selectedAsset" :class="telemetrySourceBadgeClass(selectedAsset.auth_type)">
+            {{ telemetrySourceLabel(selectedAsset.auth_type) }}
+          </span>
+          <select v-model.number="metricLimit" class="cyber-input rounded-control px-2 py-1 text-xs" aria-label="查询点数">
             <option :value="30">最近 30 点</option>
             <option :value="60">最近 60 点</option>
             <option :value="120">最近 120 点</option>
@@ -400,13 +406,13 @@ onBeforeUnmount(() => {
           </select>
         </div>
         <div class="flex items-center gap-3">
-          <span class="text-[10px] text-slate-400">时序时间轴: {{ timeZoneLabel() }}</span>
-          <button type="button" class="text-xs text-brand-300 hover:underline" @click="metricsModalOpen = true">
+          <span class="text-[10px] text-ink-subtle">时序时间轴: {{ timeZoneLabel() }}</span>
+          <button type="button" class="text-xs text-ink-brand hover:underline" @click="metricsModalOpen = true">
             查看 Prometheus 原始指标 /metrics →
           </button>
         </div>
       </div>
-      <div v-if="metricError" role="alert" class="mb-2 rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+      <div v-if="metricError" role="alert" class="mb-2 rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger">
         {{ metricError }}
       </div>
       <ChartPanel
@@ -418,35 +424,35 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <div class="glass-card space-y-3 rounded-xl p-5">
+    <div class="surface-card space-y-3 rounded-card p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2.5">
-          <h3 class="text-sm font-semibold text-brand-200">实时日志流式控制台 (WebSocket Stream)</h3>
+          <h3 class="text-sm font-semibold text-ink-strong">实时日志流式控制台 (WebSocket Stream)</h3>
           <span
-            class="rounded-full px-2 py-0.5 text-[10px]"
+            class="status-badge"
             :class="
               logWsRevoked
-                ? 'bg-rose-500/20 text-rose-300'
+                ? 'status-badge-danger'
                 : logWsConnected
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'bg-slate-700 text-slate-400'
+                  ? 'status-badge-success'
+                  : 'status-badge-neutral'
             "
           >
             {{
               logWsRevoked
-                ? `○ ${WS_SESSION_REVOKED_MESSAGE}`
+                ? WS_SESSION_REVOKED_MESSAGE
                 : logWsConnected
-                  ? '● 实时推流中'
-                  : '○ 重连中 / 未连接'
+                  ? '实时推流中'
+                  : '重连中 / 未连接'
             }}
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <select v-model="logFilter.hostname" class="cyber-input rounded px-2.5 py-1 text-xs" aria-label="按主机筛选日志">
+          <select v-model="logFilter.hostname" class="cyber-input rounded-control px-2.5 py-1 text-xs" aria-label="按主机筛选日志">
             <option value="ALL">全部主机</option>
             <option v-for="host in logHostOptions" :key="host" :value="host">{{ host }}</option>
           </select>
-          <select v-model="logFilter.level" class="cyber-input rounded px-2.5 py-1 text-xs" aria-label="按级别筛选日志">
+          <select v-model="logFilter.level" class="cyber-input rounded-control px-2.5 py-1 text-xs" aria-label="按级别筛选日志">
             <option value="ALL">全部级别</option>
             <option value="INFO">INFO</option>
             <option value="WARN">WARN</option>
@@ -455,27 +461,22 @@ onBeforeUnmount(() => {
           </select>
           <input
             v-model="logFilter.service"
-            class="cyber-input w-32 rounded px-2.5 py-1 text-xs"
+            class="cyber-input w-32 rounded-control px-2.5 py-1 text-xs"
             placeholder="服务筛选..."
             aria-label="按服务筛选日志"
             @keyup.enter="flushLogFilters"
           />
           <input
             v-model="logFilter.keyword"
-            class="cyber-input w-44 rounded px-2.5 py-1 text-xs"
+            class="cyber-input w-44 rounded-control px-2.5 py-1 text-xs"
             placeholder="关键字检索..."
             aria-label="日志关键字"
             @keyup.enter="flushLogFilters"
           />
-          <button type="button" class="cyber-btn rounded px-2.5 py-1 text-xs" @click="flushLogFilters">查询</button>
+          <button type="button" class="btn btn-primary btn-sm" @click="flushLogFilters">查询</button>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs"
-            :class="
-              logPaused
-                ? 'border-brand-400/40 bg-brand-500/10 text-brand-200'
-                : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
-            "
+            class="btn btn-secondary btn-sm inline-flex items-center gap-1"
             @click="toggleLogPause"
           >
             <component :is="logPaused ? Play : Pause" class="h-3 w-3" aria-hidden="true" />
@@ -485,11 +486,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="auth.isOperator" class="flex flex-wrap gap-2 pt-1">
-        <select v-model="newLog.hostname" class="cyber-input rounded px-2 py-1 text-xs" aria-label="日志主机">
+        <select v-model="newLog.hostname" class="cyber-input rounded-control px-2 py-1 text-xs" aria-label="日志主机">
           <option v-if="cmdb.allAssets.length === 0" value="">control-plane-local (本机)</option>
           <option v-for="asset in cmdb.allAssets" :key="asset.id" :value="asset.hostname">{{ asset.hostname }}</option>
         </select>
-        <select v-model="newLog.level" class="cyber-input rounded px-2 py-1 text-xs" aria-label="日志级别">
+        <select v-model="newLog.level" class="cyber-input rounded-control px-2 py-1 text-xs" aria-label="日志级别">
           <option value="INFO">INFO</option>
           <option value="WARN">WARN</option>
           <option value="ERROR">ERROR</option>
@@ -497,40 +498,40 @@ onBeforeUnmount(() => {
         </select>
         <input
           v-model="newLog.message"
-          class="cyber-input min-w-[200px] flex-1 rounded px-3 py-1 text-xs"
+          class="cyber-input min-w-[200px] flex-1 rounded-control px-3 py-1 text-xs"
           placeholder="输入测试日志内容并实时广播至流控制台..."
           aria-label="测试日志内容"
           @keyup.enter="ingestLog"
         />
-        <button type="button" class="cyber-btn rounded px-3 py-1 text-xs" :disabled="ingestBusy" @click="ingestLog">
+        <button type="button" class="btn btn-primary btn-sm" :disabled="ingestBusy" @click="ingestLog">
           {{ ingestBusy ? '写入中...' : '写入日志' }}
         </button>
       </div>
 
-      <div v-if="logError" role="alert" class="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+      <div v-if="logError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger">
         {{ logError }}
       </div>
 
-      <div class="h-80 space-y-1.5 overflow-y-auto rounded-lg border border-brand-500/20 bg-[#0b1016] p-3 font-mono text-xs">
-        <div v-if="logPaused && pausedBuffer.length > 0" class="sticky top-0 -mx-1 mb-1 rounded bg-amber-500/15 px-3 py-1 text-center text-[11px] text-amber-200">
+      <div class="h-80 space-y-1.5 overflow-y-auto rounded-card border border-line bg-surface-raised p-3 font-mono text-xs">
+        <div v-if="logPaused && pausedBuffer.length > 0" class="sticky top-0 -mx-1 mb-1 rounded-control border border-status-warning/40 bg-surface px-3 py-1 text-center text-[11px] text-status-warning shadow-card">
           滚动已暂停，新增 {{ pausedBuffer.length }} 条日志暂存中（上限 {{ PAUSED_BUFFER_LIMIT }} 条）
         </div>
-        <div v-if="logLoading && logs.length === 0" class="animate-pulse py-10 text-center text-slate-400">
+        <div v-if="logLoading && logs.length === 0" class="animate-pulse py-10 text-center text-ink-muted">
           正在加载日志流...
         </div>
-        <div v-else-if="logs.length === 0" class="py-10 text-center text-slate-400">暂无符合条件的实时日志</div>
+        <div v-else-if="logs.length === 0" class="py-10 text-center text-ink-muted">暂无符合条件的实时日志</div>
         <div
           v-for="item in logs"
           :key="`${item.id}-${item.created_at}`"
-          class="flex items-start gap-2 border-b border-slate-800/50 pb-1 leading-relaxed"
+          class="flex items-start gap-2 border-b border-line-subtle pb-1 leading-relaxed"
         >
-          <span class="shrink-0 text-slate-400">{{ fmtTime(item.created_at) }}</span>
-          <span class="shrink-0 rounded px-1.5 text-[10px]" :class="statusBadgeClass(item.level)">{{ statusLabel(item.level) }}</span>
-          <span class="shrink-0 text-brand-400">[{{ item.hostname }}/{{ item.service }}]</span>
-          <span class="break-all text-slate-200">{{ item.message }}</span>
+          <span class="shrink-0 text-ink-subtle">{{ fmtTime(item.created_at) }}</span>
+          <span class="shrink-0" :class="statusBadgeClass(item.level)">{{ statusLabel(item.level) }}</span>
+          <span class="shrink-0 font-semibold text-ink-brand">[{{ item.hostname }}/{{ item.service }}]</span>
+          <span class="break-all text-ink">{{ item.message }}</span>
         </div>
       </div>
-      <div class="text-right text-[10px] text-slate-400">日志时间显示为本地时区: {{ timeZoneLabel() }}</div>
+      <div class="text-right text-[10px] text-ink-subtle">日志时间显示为本地时区: {{ timeZoneLabel() }}</div>
     </div>
 
     <MetricsViewerModal v-if="metricsModalOpen" @close="metricsModalOpen = false" />

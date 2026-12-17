@@ -86,11 +86,11 @@ def test_channel_update_preserves_unmentioned_and_masked_config():
             assert stored["webhook_url"] == "https://hook.example/x"
             assert _response_config(client, headers, channel_id)["secret"] == MASK
 
-            # Explicit empty string clears the value but keeps the key.
+            # Blank sensitive input means "keep stored credential" (never overwrite with empty).
             resp = _update(client, headers, channel_id, {"secret": ""})
             assert resp.status_code == 200, resp.text
             stored = _channel_config(channel_id)
-            assert stored["secret"] == ""
+            assert stored["secret"] == "NewSecret"
             assert "secret" in stored
             assert stored["webhook_url"] == "https://hook.example/x"
 

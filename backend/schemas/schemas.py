@@ -1,5 +1,7 @@
+import ipaddress
 import json
 import math
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, get_args
 
@@ -39,41 +41,98 @@ class TokenResponse(BaseModel):
 
 
 # ---------- CMDB ----------
+AssetAuthType = Literal["local", "password", "key", "simulated"]
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9_])?$")
+
+
+def _validate_hostname(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 128 or ".." in cleaned or not _HOSTNAME_RE.match(cleaned):
+        raise ValueError("主机名格式无效（仅允许字母/数字/._-，长度 1~128）")
+    return cleaned
+
+
+def _validate_ip_or_host(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 64:
+        raise ValueError("IP 或域名长度必须在 1~64 之间")
+    try:
+        ipaddress.ip_address(cleaned)
+        return cleaned
+    except ValueError:
+        pass
+    if _HOSTNAME_RE.match(cleaned) and ".." not in cleaned:
+        return cleaned
+    raise ValueError("IP 地址或域名格式无效")
+
+
 class ServerAssetCreate(BaseModel):
     hostname: str = Field(..., min_length=1, max_length=128)
     ip: str = Field(..., min_length=1, max_length=64)
     port: int = Field(22, ge=1, le=65535)
-    ssh_user: str = Field("root", max_length=64)
-    auth_type: str = "simulated"  # local / password / key / simulated
+    ssh_user: str = Field("root", min_length=1, max_length=64)
+    auth_type: AssetAuthType = "simulated"  # local / password / key / simulated
     ssh_password: str = ""
     ssh_key: str = ""
+    ssh_host_key_fingerprint: str = Field("", max_length=128)
     # 非演示模式的新资产默认不携带任何虚构硬件信息（0/空值由前端显示为 “—”）。
-    group_name: str = Field("未分组", max_length=64)
+    group_name: str = Field("未分组", min_length=1, max_length=64)
     region: str = Field("", max_length=64)
     os_info: str = Field("", max_length=128)
-    cpu_cores: int = Field(0, ge=0)
-    memory_gb: float = Field(0.0, ge=0, allow_inf_nan=False)
-    disk_gb: float = Field(0.0, ge=0, allow_inf_nan=False)
-    tags: List[str] = Field(default_factory=list)
-    description: str = ""
+    cpu_cores: int = Field(0, ge=0, le=4096)
+    memory_gb: float = Field(0.0, ge=0, le=1048576, allow_inf_nan=False)
+    disk_gb: float = Field(0.0, ge=0, le=10485760, allow_inf_nan=False)
+    tags: List[str] = Field(default_factory=list, max_length=50)
+    description: str = Field("", max_length=1024)
+
+    _check_hostname = field_validator("hostname")(_validate_hostname)
+    _check_ip = field_validator("ip")(_validate_ip_or_host)
+
+    @field_validator("group_name", "ssh_user")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("字段不能为空")
+        return cleaned
 
 
 class ServerAssetUpdate(BaseModel):
     hostname: Optional[str] = Field(None, min_length=1, max_length=128)
     ip: Optional[str] = Field(None, min_length=1, max_length=64)
     port: Optional[int] = Field(None, ge=1, le=65535)
-    ssh_user: Optional[str] = Field(None, max_length=64)
-    auth_type: Optional[str] = None
+    ssh_user: Optional[str] = Field(None, min_length=1, max_length=64)
+    auth_type: Optional[AssetAuthType] = None
     ssh_password: Optional[str] = None
     ssh_key: Optional[str] = None
-    group_name: Optional[str] = Field(None, max_length=64)
+    # Only an admin can supply these fields (asset update itself is admin-only).
+    ssh_host_key_fingerprint: Optional[str] = Field(None, max_length=128)
+    confirm_host_key_change: bool = False
+    group_name: Optional[str] = Field(None, min_length=1, max_length=64)
     region: Optional[str] = Field(None, max_length=64)
     os_info: Optional[str] = Field(None, max_length=128)
-    cpu_cores: Optional[int] = Field(None, ge=0)
-    memory_gb: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
-    disk_gb: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
-    tags: Optional[List[str]] = None
-    description: Optional[str] = None
+    cpu_cores: Optional[int] = Field(None, ge=0, le=4096)
+    memory_gb: Optional[float] = Field(None, ge=0, le=1048576, allow_inf_nan=False)
+    disk_gb: Optional[float] = Field(None, ge=0, le=10485760, allow_inf_nan=False)
+    tags: Optional[List[str]] = Field(None, max_length=50)
+    description: Optional[str] = Field(None, max_length=1024)
+
+    _check_hostname = field_validator("hostname")(_validate_hostname)
+    _check_ip = field_validator("ip")(_validate_ip_or_host)
+
+    @field_validator("group_name", "ssh_user")
+    @classmethod
+    def _strip_optional_non_empty(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("字段不能为空")
+        return cleaned
 
     @model_validator(mode="before")
     @classmethod
@@ -95,6 +154,7 @@ class ServerAssetOut(BaseModel):
     port: int
     ssh_user: str
     auth_type: str
+    ssh_host_key_fingerprint: str = ""
     group_name: str
     region: str
     os_info: str
@@ -121,12 +181,20 @@ class ServerAssetOut(BaseModel):
 
 
 # ---------- Observability ----------
+LogLevel = Literal["DEBUG", "INFO", "WARN", "WARNING", "ERROR", "CRITICAL"]
+
+
 class LogCreate(BaseModel):
-    hostname: str = Field("control-plane-01", max_length=128)
-    service: str = Field("app-gateway", max_length=64)
-    level: str = Field("INFO", max_length=16)
-    message: str = Field(..., max_length=8192)
+    hostname: str = Field("control-plane-01", min_length=1, max_length=128)
+    service: str = Field("app-gateway", min_length=1, max_length=64)
+    level: LogLevel = "INFO"
+    message: str = Field(..., min_length=1, max_length=8192)
     source: str = Field("/var/log/aether-ops.log", max_length=128)
+
+    @field_validator("level", mode="before")
+    @classmethod
+    def _normalize_level(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
 
 
 # ---------- Alerts ----------
@@ -232,32 +300,72 @@ class AlertRuleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     metric: AlertMetric
     operator: AlertOperator = ">="
-    threshold: float = Field(85.0, ge=0, allow_inf_nan=False)
+    threshold: float = Field(85.0, ge=0, le=1000000, allow_inf_nan=False)
     severity: AlertSeverity = "warning"
-    target_group: str = Field("ALL", max_length=64)
-    denoise_window_seconds: int = Field(180, ge=0)
+    target_group: str = Field("ALL", min_length=1, max_length=64)
+    denoise_window_seconds: int = Field(180, ge=0, le=604800)
     for_seconds: int = Field(0, ge=0, le=86400)
     notify_on_resolve: bool = True
     enabled: bool = True
-    channel_ids: List[int] = Field(default_factory=list)
+    channel_ids: List[int] = Field(default_factory=list, max_length=50)
 
     _normalize_name = field_validator("name")(_normalize_rule_name)
+
+    @field_validator("target_group")
+    @classmethod
+    def _normalize_target_group(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("目标分组不能为空")
+        return cleaned
+
+    @field_validator("channel_ids")
+    @classmethod
+    def _normalize_channel_ids(cls, value: List[int]) -> List[int]:
+        if any(cid <= 0 for cid in value):
+            raise ValueError("通知渠道 ID 必须为正整数")
+        return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def _check_percentage_threshold(self):
+        if self.metric in ("cpu_usage", "mem_usage", "disk_usage") and self.threshold > 100:
+            raise ValueError("百分比指标阈值必须在 0~100 之间")
+        return self
 
 
 class AlertRuleUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=128)
     metric: Optional[AlertMetric] = None
     operator: Optional[AlertOperator] = None
-    threshold: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    threshold: Optional[float] = Field(None, ge=0, le=1000000, allow_inf_nan=False)
     severity: Optional[AlertSeverity] = None
-    target_group: Optional[str] = Field(None, max_length=64)
-    denoise_window_seconds: Optional[int] = Field(None, ge=0)
+    target_group: Optional[str] = Field(None, min_length=1, max_length=64)
+    denoise_window_seconds: Optional[int] = Field(None, ge=0, le=604800)
     for_seconds: Optional[int] = Field(None, ge=0, le=86400)
     notify_on_resolve: Optional[bool] = None
     enabled: Optional[bool] = None
-    channel_ids: Optional[List[int]] = None
+    channel_ids: Optional[List[int]] = Field(None, max_length=50)
 
     _normalize_name = field_validator("name")(_normalize_rule_name)
+
+    @field_validator("target_group")
+    @classmethod
+    def _normalize_optional_group(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("目标分组不能为空")
+        return cleaned
+
+    @field_validator("channel_ids")
+    @classmethod
+    def _normalize_optional_channel_ids(cls, value: Optional[List[int]]) -> Optional[List[int]]:
+        if value is None:
+            return None
+        if any(cid <= 0 for cid in value):
+            raise ValueError("通知渠道 ID 必须为正整数")
+        return list(dict.fromkeys(value))
 
     @model_validator(mode="before")
     @classmethod
@@ -278,8 +386,23 @@ class SilenceRequest(BaseModel):
 
 # ---------- Batch Operations ----------
 class BatchJobCreate(BaseModel):
-    name: str = Field("批量命令下发", max_length=128)
+    name: str = Field("批量命令下发", min_length=1, max_length=128)
     execution_type: Literal["command", "script"] = "command"  # command / script
-    command: str = Field(..., min_length=1)
-    target_asset_ids: List[int] = Field(..., min_length=1)
+    command: str = Field(..., min_length=1, max_length=16384)
+    target_asset_ids: List[int] = Field(..., min_length=1, max_length=200)
     confirm: bool = False  # must be true to run commands flagged as dangerous by the command guard
+
+    @field_validator("name", "command")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("字段不能为空白")
+        return cleaned
+
+    @field_validator("target_asset_ids")
+    @classmethod
+    def _dedup_positive_ids(cls, value: List[int]) -> List[int]:
+        if any(aid <= 0 for aid in value):
+            raise ValueError("目标服务器 ID 必须为正整数")
+        return list(dict.fromkeys(value))

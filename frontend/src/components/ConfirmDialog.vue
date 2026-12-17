@@ -13,28 +13,24 @@ const ui = useUiStore()
     focus-selector="[data-confirm-cancel]"
     @close="ui.resolveConfirm(false)"
   >
-    <p class="whitespace-pre-line leading-relaxed text-slate-200">{{ ui.confirmState.message }}</p>
+    <p class="whitespace-pre-line leading-relaxed text-ink">{{ ui.confirmState.message }}</p>
     <pre
       v-if="ui.confirmState.code"
-      class="overflow-x-auto rounded-lg border border-slate-700 bg-slate-950/90 p-3 font-mono text-xs text-amber-300"
+      class="code-block overflow-x-auto text-xs text-status-warning"
     >{{ ui.confirmState.code }}</pre>
     <template #footer>
       <button
         data-confirm-cancel
         type="button"
-        class="rounded-lg bg-slate-800 px-4 py-2 text-slate-300 hover:bg-slate-700"
+        class="btn btn-secondary"
         @click="ui.resolveConfirm(false)"
       >
         取消
       </button>
       <button
         type="button"
-        class="rounded-lg px-4 py-2 font-medium"
-        :class="
-          ui.confirmState.danger
-            ? 'bg-rose-500/80 text-white hover:bg-rose-500'
-            : 'bg-amber-500/80 text-slate-950 hover:bg-amber-400'
-        "
+        class="btn font-medium"
+        :class="ui.confirmState.danger ? 'btn-danger' : 'btn-primary'"
         @click="ui.resolveConfirm(true)"
       >
         {{ ui.confirmState.confirmText }}

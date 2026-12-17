@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from backend.api.permissions import _perm_env_set, assert_app_role, get_user_active_permissions
 from backend.core.crypto import encrypt_text
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_now
 from backend.models.bank_platform import Application, AppVariable
@@ -190,6 +191,8 @@ def list_variables(
     var_type: Optional[str] = Query(None),
     level: Optional[str] = Query(None),
     target_node_id: Optional[int] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -247,7 +250,13 @@ def list_variables(
     if target_node_id is not None:
         q = q.filter(AppVariable.target_node_id == target_node_id)
 
-    rows = q.order_by(AppVariable.var_type.asc(), AppVariable.level.asc(), AppVariable.key.asc()).all()
+    q = q.order_by(AppVariable.var_type.asc(), AppVariable.level.asc(), AppVariable.key.asc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([serialize_variable(r, mask_secrets=True) for r in rows], current_page, size, total)
+    rows = q.all()
     return [serialize_variable(r, mask_secrets=True) for r in rows]
 
 
@@ -353,7 +362,7 @@ def export_variables_as_excel(
 
 
 @router.post("/excel/import/preview")
-async def preview_excel_import(
+def preview_excel_import(
     request: Request,
     file: UploadFile = File(...),
     app_id: Optional[int] = Form(None),
@@ -389,12 +398,12 @@ async def preview_excel_import(
         else:
             assert_app_role(db, current_user, parsed_app_id, allowed_roles={"dev", "ops"})
 
-    file_bytes = await file.read(_MAX_EXCEL_UPLOAD_BYTES + 1)
+    file_bytes = file.file.read(_MAX_EXCEL_UPLOAD_BYTES + 1)
     if not file_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传的 Excel 文件为空")
     if len(file_bytes) > _MAX_EXCEL_UPLOAD_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="上传的 Excel 文件大小超过 10MB 限制",
         )
 

@@ -3,10 +3,10 @@
 - **设计系统代号**：Bank Ledger Pro v3.0（银行企业级金融控制台）
 - **OpenDesign 本地项目**：`bank-unified-ops-platform`（项目名：`银行研发运维一体化平台`，`conversationId`: `7684ae4d-8f45-4e57-b891-1d2b3039a9e6`）
 - **前端样式落地**：
-  - [tokens.css](file:///e:/ops_control_center/ops_control_center/frontend/src/styles/tokens.css)
-  - [main.css](file:///e:/ops_control_center/ops_control_center/frontend/src/styles/main.css)
-  - [tailwind.config.js](file:///e:/ops_control_center/ops_control_center/frontend/tailwind.config.js)
-- **约束基线**：100% 银行内网离线构建可用（严禁引入任何外部 CDN 样式、字体或脚本）；严禁 AI 霓虹发光、玻璃拟态 `backdrop-filter` 与装饰性渐变背景。
+  - [tokens.css](../frontend/src/styles/tokens.css)
+  - [main.css](../frontend/src/styles/main.css)
+  - [tailwind.config.js](../frontend/tailwind.config.js)
+- **约束基线**：100% 银行内网离线构建可用（严禁引入任何外部 CDN 样式、字体或脚本）；严禁 `v-html` XSS 注入、AI 霓虹发光、玻璃拟态 `backdrop-filter` 与装饰性渐变背景。
 
 ---
 
@@ -63,7 +63,7 @@
 
 ## 3. 锁定双层导航与核心入口规范
 
-为彻底消除旧 16 页入口重复与缺少应用主轴的问题，后续前端重构（Task 7–9）必须严格遵守以下布局骨架：
+已全面落地为当前平台前端信息架构与壳层基线（8 大核心功能域 + 安全与治理，旧路由均已收口并重定向），严格遵循以下布局骨架：
 
 1. **上方功能菜单（Top Primary Nav，高度 `52px`）**：
    - 水平排列 **8 大核心功能域**：`总览`、`应用中心`、`研发发布`、`镜像仓库`、`监控协同`、`基础设施`、`业务 Wiki`、`软件制品库`。
@@ -88,3 +88,25 @@
 - **三维变量与 Excel 预检**：表格需清晰展示生效来源层级（`版本-节点级 > 版本-公共级 > 环境-节点级 > 环境-公共级`），导入预检弹窗逐行区分 `新增 / 修改 Diff / 跳过 ***MASKED*** / 报错行号`。
 - **傻瓜式可视化流水线**：采用横向「阶段泳道 + 步骤卡片」与右侧抽屉（Drawer）纯点击参数配置，严禁要求用户手写 YAML。
 - **测试二次比对冻结包三大件（`ReleaseBundle`）**：在签核详情页以三栏结构化卡片锁定展示「**① 变量修改手册**」「**② 本次改造内容**」「**③ 对应程序版本包介质**」与不可变 `SHA256 Digest`。
+- **离线架构图与安全富文本渲染**：
+  - [MermaidDiagram.vue](../frontend/src/components/MermaidDiagram.vue)：构建期打包 `mermaid`（零 CDN），通过路由懒加载并强制 `securityLevel: 'strict'` 与浅/深主题同步，采用 `DOMParser` 安全插入 SVG。
+  - [SafeMarkdownView.vue](../frontend/src/components/SafeMarkdownView.vue) & [AuthImage.vue](../frontend/src/components/AuthImage.vue)：基于词法 Token 实现零依赖离线代码语法高亮与鉴权 Blob 图片渲染，杜绝 `v-html`。
+- **共享原语与模块化目录**（[shared/](../frontend/src/components/shared/)）：
+  - `SubTabs.vue`：统一子页签切换条（`.result-tabs` / `.result-tab-active`）。
+  - `ErrorBanner.vue`：语义化错误与告警提示条，支持重试动作。
+  - `DataTable.vue`：统一表格外框与加载态/空态占位渲染。
+  - 业务拆分目录：`components/apps/`、`components/cmdb/`、`components/collab/`、`components/pipeline/`、`components/release/`、`components/variables/`。
+
+---
+
+## 5. 质量工程、门禁与实测截图（2026-12-16 复检）
+
+- **静态检查与代码规范**：
+  - `vue-tsc --noEmit`（TypeScript 全量类型检查）
+  - ESLint（`frontend/eslint.config.mjs`，含 `vue/no-v-html: error`）
+  - Stylelint（`frontend/.stylelintrc.json` + Prettier `.prettierrc.json`）
+  - Vitest + V8 覆盖率（`frontend/vitest.config.ts`，输出 `text / html / json-summary`）
+- **实测验收截图（1440×900，浅色 / 深色双主题）**：
+  - 登录与全局工作台：[登录页（浅色）](./screenshots/v3/v3-login-light.png)、[总览（浅色）](./screenshots/v3/v3-dashboard-light.png)、[总览（深色）](./screenshots/v3/v3-dashboard-dark.png)
+  - 应用与资产协同：[应用中心（浅色）](./screenshots/v3/v3-apps-light.png)、[应用中心（深色）](./screenshots/v3/v3-apps-dark.png)、[监控与协同（浅色）](./screenshots/v3/v3-monitor-collab-light.png)、[监控与协同（深色）](./screenshots/v3/v3-monitor-collab-dark.png)
+  - 研发发布与知识治理：[研发发布（浅色）](./screenshots/v3/v3-dev-release-light.png)、[研发发布（深色）](./screenshots/v3/v3-dev-release-dark.png)、[业务 Wiki（浅色）](./screenshots/v3/v3-wiki-light.png)、[安全与治理（浅色）](./screenshots/v3/v3-governance-light.png)、[安全与治理（深色）](./screenshots/v3/v3-governance-dark.png)

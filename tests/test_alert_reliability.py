@@ -154,7 +154,8 @@ def test_update_rule_rejects_explicit_null_and_keeps_rule_unchanged(field):
 
 
 # ---------- A2/A3: per-rule isolation + explicit metric mapping ----------
-def test_bad_rule_is_isolated_other_rules_still_fire_and_api_reports_skip():
+def test_bad_rule_is_isolated_other_rules_still_fire_and_api_reports_skip(monkeypatch):
+    monkeypatch.setattr(alert_service, "dispatch_notification", lambda ch, title, msg: (False, "stubbed"))
     with TestClient(app) as client:
         headers = _admin(client)
         group = f"alert-iso-{uuid.uuid4().hex[:8]}"
@@ -209,6 +210,7 @@ def test_bad_rule_is_isolated_other_rules_still_fire_and_api_reports_skip():
 
 
 def test_bad_rule_value_error_logs_one_line_without_traceback(monkeypatch):
+    monkeypatch.setattr(alert_service, "dispatch_notification", lambda ch, title, msg: (False, "stubbed"))
     assert alert_service.logger.name == "uvicorn.error"
     calls = []
 
@@ -252,6 +254,7 @@ def test_bad_rule_value_error_logs_one_line_without_traceback(monkeypatch):
 
 
 def test_bad_rule_other_error_keeps_traceback(monkeypatch):
+    monkeypatch.setattr(alert_service, "dispatch_notification", lambda ch, title, msg: (False, "stubbed"))
     calls = []
 
     def fake_error(*args, **kwargs):
@@ -316,7 +319,7 @@ def test_bad_rule_other_error_keeps_traceback(monkeypatch):
 def test_http_dispatch_requires_2xx_and_errcode_zero(
     monkeypatch, channel_type, status, payload, json_error, expected_ok, expected_detail
 ):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(
         alert_service,
         "_post_json_pinned",
@@ -336,7 +339,7 @@ def test_http_dispatch_requires_2xx_and_errcode_zero(
 
 # ---------- B7: DingTalk signing ----------
 def test_dingtalk_secret_adds_timestamp_and_valid_sign(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     calls = []
 
     def fake_post(url, payload, *, scheme, hostname, port, ip, fallback_ips=()):
@@ -368,7 +371,7 @@ def test_dingtalk_secret_adds_timestamp_and_valid_sign(monkeypatch):
 
 
 def test_dingtalk_without_secret_does_not_add_signature(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     calls = []
 
     def fake_post(url, payload, *, scheme, hostname, port, ip, fallback_ips=()):
@@ -389,7 +392,7 @@ def test_dingtalk_without_secret_does_not_add_signature(monkeypatch):
 
 # ---------- B6: simulation is demo-only; .internal is a real address ----------
 def test_non_demo_missing_targets_fail_with_reason(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     webhook = NotificationChannel(name="no-url", channel_type="webhook", config_json="{}")
     ok, detail = dispatch_notification(webhook, "title", "message")
     assert ok is False
@@ -402,7 +405,7 @@ def test_non_demo_missing_targets_fail_with_reason(monkeypatch):
 
 
 def test_demo_mode_simulates_missing_targets(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
     webhook = NotificationChannel(name="demo-no-url", channel_type="webhook", config_json="{}")
     ok, detail = dispatch_notification(webhook, "title", "message")
     assert ok is True and "模拟" in detail
@@ -414,7 +417,7 @@ def test_demo_mode_simulates_missing_targets(monkeypatch):
 
 def test_private_resolved_target_is_blocked_outside_demo(monkeypatch):
     """SSRF guard: even a hostname that resolves to loopback is rejected."""
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["127.0.0.1"])
     calls = []
 

@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="银行内部发布审核与合规中心：投产变更单、AI 变量比对、三权分立审批、冻结发布包与审计留痕。">
+<title>发布审核与合规中心 · 银行内部系统</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<div class="bank">
+  <header class="topbar">
+    <button class="brand" type="button" data-action="view" data-view="overview" aria-label="发布审核与合规中心，返回治理总览">
+      <span class="brand-mark" aria-hidden="true">审</span>
+      <span class="brand-text">
+        <span class="brand-title">发布审核与合规中心</span>
+        <span class="brand-sub">受控域 · 银行内部系统</span>
+      </span>
+    </button>
+
+    <nav class="tabs" id="main-tabs" aria-label="功能切换">
+      <button class="tab" type="button" data-action="view" data-view="tickets">投产变更单</button>
+      <button class="tab" type="button" data-action="view" data-view="diff">AI 变量比对</button>
+      <button class="tab" type="button" data-action="view" data-view="sod">三权分立审批</button>
+      <button class="tab" type="button" data-action="view" data-view="bundles">冻结发布包</button>
+      <button class="tab" type="button" data-action="view" data-view="knowledge">规范知识库与审计</button>
+    </nav>
+
+    <div class="account" id="account">
+      <button class="account-btn" type="button" data-action="account-toggle" aria-haspopup="true" aria-expanded="false" aria-controls="account-menu">
+        <span class="avatar" id="account-avatar" aria-hidden="true">陈</span>
+        <span class="account-text">
+          <span class="account-name" id="account-name">陈立</span>
+          <span class="account-role" id="account-role">研发 · 开发提交人</span>
+        </span>
+        <span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="account-menu" id="account-menu" hidden>
+        <p class="menu-head">行员身份 · 演示切换</p>
+        <button class="menu-item" type="button" data-action="identity" data-identity="dev" aria-pressed="true">
+          <span class="menu-name">陈立</span><span class="menu-role">研发 · 开发提交人</span>
+        </button>
+        <button class="menu-item" type="button" data-action="identity" data-identity="qa" aria-pressed="false">
+          <span class="menu-name">周敏</span><span class="menu-role">质量 · 签核人</span>
+        </button>
+        <button class="menu-item" type="button" data-action="identity" data-identity="qa2" aria-pressed="false">
+          <span class="menu-name">赵箐</span><span class="menu-role">质量 · 备岗签核人</span>
+        </button>
+        <button class="menu-item" type="button" data-action="identity" data-identity="ops" aria-pressed="false">
+          <span class="menu-name">李砚</span><span class="menu-role">运维 · 投产审批人</span>
+        </button>
+        <p class="menu-foot">机构 001 · 工号 08731 · 受控终端</p>
+      </div>
+    </div>
+  </header>
+
+  <div class="bank-body">
+    <aside class="sidebar" aria-label="待审应用">
+      <p class="side-label">待审应用</p>
+      <nav class="app-nav" id="app-list" aria-label="切换当前应用"></nav>
+      <div class="side-foot">
+        <p class="side-foot-line">制度版本 v2026.12</p>
+        <p class="side-foot-line">示例数据 · 仅内存生效</p>
+      </div>
+    </aside>
+
+    <div class="shell">
+      <div class="contextbar">
+        <p class="context-item">
+          <span class="ctx-label">当前应用</span>
+          <span class="ctx-strong" id="context-app">核心账务系统</span>
+          <span class="ctx-code" id="context-code">CORE</span>
+        </p>
+        <p class="context-item">
+          <span class="ctx-label">当前功能</span>
+          <span class="ctx-strong" id="crumb-view">治理总览</span>
+        </p>
+        <p class="context-item context-clock">
+          <span class="ctx-label">审核时钟</span>
+          <span class="ctx-strong" id="clock">2026-12-16 10:24</span>
+        </p>
+      </div>
+
+      <main id="main" tabindex="-1">
+
+        <!-- 治理总览 -->
+        <section class="view" id="view-overview" data-view-panel="overview">
+          <header class="doc-head">
+            <div class="doc-head-main">
+              <p class="doc-kicker">治理总览 · 第 51 周</p>
+              <h1 class="doc-title">发布审核与合规中心</h1>
+              <p class="doc-sub">统一承接投产窗口登记、变更文档与平台变量二次比对、三权分立签核与冻结包完整性校验。<span id="overview-app-note">当前应用：核心账务系统</span></p>
+            </div>
+            <div class="doc-side">
+              <p class="doc-code">FORM GV-01</p>
+              <p class="seal" aria-label="受控印章">受控</p>
+            </div>
+          </header>
+
+          <div class="stat-strip" id="kpi-grid"></div>
+
+          <section class="param-panel">
+            <h2 class="param-title">应用投产参数</h2>
+            <dl class="param-grid" id="app-params"></dl>
+          </section>
+
+          <div class="grid-2">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">投产窗口序列</h2>
+                <p class="panel-meta" id="chart-meta">—</p>
+              </div>
+              <div class="panel-body">
+                <svg id="trend-chart" class="chart" viewBox="0 0 640 220" role="img" aria-label="当前应用各投产窗口的变更单数量与未闭合差异项数量"></svg>
+                <ul class="legend">
+                  <li><span class="swatch is-black" aria-hidden="true"></span>变更单</li>
+                  <li><span class="swatch is-red" aria-hidden="true"></span>未闭合差异</li>
+                </ul>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">我的待办</h2>
+                <p class="panel-meta" id="todo-meta">—</p>
+              </div>
+              <div class="panel-body panel-body-flush" id="todo-list"></div>
+            </section>
+          </div>
+
+          <section class="panel panel-gap">
+            <div class="panel-head">
+              <h2 class="panel-title">应用在途概况</h2>
+              <p class="panel-meta">点击行切换当前应用</p>
+            </div>
+            <div class="table-wrap">
+              <table class="grid-table" id="app-table">
+                <thead>
+                  <tr>
+                    <th scope="col">应用</th>
+                    <th scope="col">代码</th>
+                    <th scope="col">在途变更</th>
+                    <th scope="col">未闭合差异</th>
+                    <th scope="col">最近窗口</th>
+                    <th scope="col">状态</th>
+                  </tr>
+                </thead>
+                <tbody id="app-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <div class="grid-2">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">投产窗口负荷</h2>
+                <p class="panel-meta">按窗口计 · 未闭合差异单列</p>
+              </div>
+              <div class="panel-body panel-body-flush" id="window-load"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">审计事件流</h2>
+                <button class="btn btn-sm" type="button" data-action="view" data-view="knowledge">查看全部</button>
+              </div>
+              <div class="panel-body panel-body-flush" id="audit-stream"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- 投产变更单 -->
+        <section class="view" id="view-tickets" data-view-panel="tickets" hidden>
+          <header class="doc-head">
+            <div class="doc-head-main">
+              <p class="doc-kicker">第 02 节 · 变更管理</p>
+              <h1 class="doc-title">投产变更单</h1>
+              <p class="doc-sub">每张变更单须登记投产日期、变更摘要、影响系统与回滚预案，登记后方可进入三权分立审批流水。</p>
+            </div>
+            <div class="doc-head-actions">
+              <p class="doc-code">FORM CM-02</p>
+              <button class="btn btn-primary" type="button" data-action="new-ticket">新建变更单</button>
+            </div>
+          </header>
+
+          <section class="param-panel">
+            <h2 class="param-title">投产窗口参数</h2>
+            <dl class="param-grid" id="app-params-tickets"></dl>
+          </section>
+
+          <div class="toolbar">
+            <div class="chips" id="ticket-filters" role="group" aria-label="按环节筛选变更单"></div>
+            <label class="search">
+              <span class="search-label">检索</span>
+              <input type="search" id="ticket-search" placeholder="变更单号 / 摘要 / 影响系统" aria-label="检索变更单" autocomplete="off">
+            </label>
+          </div>
+
+          <div class="panel">
+            <div class="table-wrap">
+              <table class="grid-table" id="ticket-table">
+                <thead>
+                  <tr>
+                    <th scope="col">变更单</th>
+                    <th scope="col">投产窗口</th>
+                    <th scope="col">变更摘要</th>
+                    <th scope="col">影响系统</th>
+                    <th scope="col">风险</th>
+                    <th scope="col">当前环节</th>
+                    <th scope="col">差异</th>
+                  </tr>
+                </thead>
+                <tbody id="ticket-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="ticket-empty" hidden>
+              <p class="empty-title">没有匹配的变更单</p>
+              <p class="empty-text">当前应用在此筛选与检索条件下没有记录，清除筛选后可查看全部变更单。</p>
+              <button class="btn btn-sm" type="button" data-action="reset-ticket-filter">清除筛选</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- AI 变量比对 -->
+        <section class="view" id="view-diff" data-view-panel="diff" hidden>
+          <header class="doc-head">
+            <div class="doc-head-main">
+              <p class="doc-kicker">第 03 节 · 文档与配置核对</p>
+              <h1 class="doc-title">变更文档与平台变量二次比对</h1>
+              <p class="doc-sub">以变更文档声明值与配置中心登记值逐项比对，冲突项、未登记项与离线节点阻断项须在 QA 签核前闭环。</p>
+            </div>
+            <div class="doc-head-actions">
+              <p class="doc-code">FORM DF-03</p>
+              <button class="btn" type="button" data-action="recompare">重新比对</button>
+            </div>
+          </header>
+
+          <div class="stat-strip" id="diff-stats"></div>
+          <div class="banner" id="diff-banner" hidden></div>
+
+          <div class="toolbar">
+            <div class="chips" id="diff-filters" role="group" aria-label="按判定结果筛选比对项"></div>
+            <label class="search">
+              <span class="search-label">检索</span>
+              <input type="search" id="diff-search" placeholder="配置项 / 变更单号 / 影响系统" aria-label="检索比对项" autocomplete="off">
+            </label>
+          </div>
+
+          <div class="panel">
+            <div class="table-wrap">
+              <table class="grid-table" id="diff-table">
+                <thead>
+                  <tr>
+                    <th scope="col">配置项</th>
+                    <th scope="col">判定</th>
+                    <th scope="col">变更文档</th>
+                    <th scope="col">平台登记</th>
+                    <th scope="col">影响系统</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="diff-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="diff-empty" hidden>
+              <p class="empty-title">没有匹配的比对项</p>
+              <p class="empty-text">当前应用在此判定筛选与检索条件下没有记录；变更单提交送审并完成比对后，此处生成核对表。</p>
+              <button class="btn btn-sm" type="button" data-action="reset-diff-filter">清除筛选</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 三权分立审批 -->
+        <section class="view" id="view-sod" data-view-panel="sod" hidden>
+          <header class="doc-head">
+            <div class="doc-head-main">
+              <p class="doc-kicker">第 04 节 · 审批意见</p>
+              <h1 class="doc-title">三权分立审批</h1>
+              <p class="doc-sub">研发提交 → 质量签核并冻结 ReleaseBundle → 运维生产审批。同一自然人不得兼任同一变更单的两个签核岗位；审批身份由右上角账户菜单切换。</p>
+            </div>
+            <div class="doc-side">
+              <p class="doc-code">FORM SD-04</p>
+              <p class="doc-rule">RG-SOD-007</p>
+            </div>
+          </header>
+
+          <div class="identity-strip">
+            <p class="panel-meta" id="sod-meta">—</p>
+            <p class="identity-note">审批意见须与岗位身份一致，越权与 SoD 冲突将被实时阻断并写入审计日志。</p>
+          </div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">变更单审批卡</h2>
+              <p class="panel-meta">按当前应用与环节排序</p>
+            </div>
+            <div id="sod-list" class="sod-list"></div>
+          </section>
+
+          <section class="panel panel-gap">
+            <div class="panel-head">
+              <h2 class="panel-title">签核流水</h2>
+              <p class="panel-meta">按时间倒序 · 不可覆盖</p>
+            </div>
+            <div class="table-wrap">
+              <table class="grid-table" id="flow-table">
+                <thead>
+                  <tr>
+                    <th scope="col">时间</th>
+                    <th scope="col">变更单</th>
+                    <th scope="col">环节</th>
+                    <th scope="col">操作人</th>
+                    <th scope="col">动作</th>
+                    <th scope="col">摘要指纹</th>
+                  </tr>
+                </thead>
+                <tbody id="flow-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- 冻结发布包 -->
+        <section class="view" id="view-bundles" data-view-panel="bundles" hidden>
+          <header class="doc-head">
+            <div class="doc-head-main">
+              <p class="doc-kicker">第 05 节 · 发布包校验</p>
+              <h1 class="doc-title">冻结发布包</h1>
+              <p class="doc-sub">QA 签核时生成不可篡改的 ReleaseBundle 并登记 SHA256；运维投产前须完成完整性校验，校验通过方可审批投产。</p>
+            </div>
+            <div class="doc-head-actions">
+              <p class="doc-code">FORM RB-05</p>
+              <button class="btn" type="button" data-action="verify-all">校验全部</button>
+            </div>
+          </header>
+
+          <section class="param-panel">
+            <h2 class="param-title">SHA256 校验参数</h2>
+            <dl class="param-grid param-grid-4" id="bundle-params"></dl>
+          </section>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">发布包清单</h2>
+              <p class="panel-meta" id="bundle-meta">—</p>
+            </div>
+            <div class="table-wrap">
+              <table class="grid-table" id="bundle-table">
+                <thead>
+                  <tr>
+                    <th scope="col">发布包</th>
+                    <th scope="col">变更单</th>
+                    <th scope="col">版本</th>
+                    <th scope="col">冻结</th>
+                    <th scope="col">SHA256</th>
+                    <th scope="col">校验</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="bundle-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="bundle-empty" hidden>
+              <p class="empty-title">当前应用暂无冻结发布包</p>
+              <p class="empty-text">变更单通过 QA 签核后会在此生成 ReleaseBundle 与 SHA256 摘要。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 规范知识库与审计 -->
+        <section class="view" id="view-knowledge" data-view-panel="knowledge" hidden>
+          <header class="doc-head">
+            <div class="doc-head-main">
+              <p class="doc-kicker">第 06 节 · 制度与留痕</p>
+              <h1 class="doc-title">规范知识库与审计</h1>
+              <p class="doc-sub">变更管理、权限分离、审计留痕与投产窗口条款集中检索；签核、比对与校验动作按当前应用留痕。</p>
+            </div>
+            <div class="doc-side">
+              <p class="doc-code">FORM KB-06</p>
+              <p class="doc-rule">6 条生效条款</p>
+            </div>
+          </header>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">规范条款</h2>
+              <p class="panel-meta">检索命中后高亮关键词</p>
+            </div>
+            <div class="toolbar toolbar-inset">
+              <div class="chips" id="kb-filters" role="group" aria-label="按分类筛选规范条款"></div>
+              <label class="search">
+                <span class="search-label">检索</span>
+                <input type="search" id="kb-search" placeholder="条款号 / 标题 / 关键词" aria-label="检索规范条款" autocomplete="off">
+              </label>
+            </div>
+            <div class="rule-grid" id="kb-list"></div>
+            <div class="empty" id="kb-empty" hidden>
+              <p class="empty-title">未检索到条款</p>
+              <p class="empty-text">换用条款号（如 RG-SOD-007）或更短的关键词重试。</p>
+              <button class="btn btn-sm" type="button" data-action="reset-kb-filter">清除筛选</button>
+            </div>
+          </section>
+
+          <section class="panel panel-gap">
+            <div class="panel-head">
+              <h2 class="panel-title">审计日志</h2>
+              <p class="panel-meta" id="audit-meta">—</p>
+            </div>
+            <div class="toolbar toolbar-inset">
+              <div class="chips" id="audit-filters" role="group" aria-label="按事件类型筛选日志"></div>
+              <label class="search">
+                <span class="search-label">检索</span>
+                <input type="search" id="audit-search" placeholder="对象 / 操作人 / 摘要" aria-label="检索审计日志" autocomplete="off">
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="grid-table" id="audit-table">
+                <thead>
+                  <tr>
+                    <th scope="col">时间</th>
+                    <th scope="col">事件</th>
+                    <th scope="col">对象</th>
+                    <th scope="col">岗位 · 操作人</th>
+                    <th scope="col">结果</th>
+                    <th scope="col">摘要</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="audit-empty" hidden>
+              <p class="empty-title">该条件下没有日志</p>
+              <p class="empty-text">当前应用在时间范围内的签核、比对与校验事件会实时追加到此处。</p>
+              <button class="btn btn-sm" type="button" data-action="reset-audit-filter">清除筛选</button>
+            </div>
+          </section>
+        </section>
+
+      </main>
+
+      <footer class="page-foot">
+        <p>制度版本 v2026.12 · 示例数据，不连接真实生产系统 · 所有操作仅在本页内存中生效</p>
+        <p class="foot-keys">1–6 切换功能 · Esc 关闭浮层</p>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
+  <div class="drawer-head">
+    <div>
+      <p class="doc-kicker" id="drawer-kicker">变更单</p>
+      <h2 class="drawer-title" id="drawer-title">—</h2>
+    </div>
+    <button class="btn btn-sm" type="button" data-action="close-drawer">关闭</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-foot" id="drawer-foot"></div>
+</dialog>
+
+<dialog id="dialog-ticket" class="dialog" aria-labelledby="ticket-dialog-title">
+  <div class="dialog-head">
+    <div>
+      <p class="doc-kicker">FORM CM-02 · 变更登记</p>
+      <h2 class="dialog-title" id="ticket-dialog-title">新建变更单</h2>
+    </div>
+    <button class="btn btn-sm" type="button" data-action="close-ticket-dialog">关闭</button>
+  </div>
+  <div class="dialog-body">
+    <p class="dialog-intro">登记后进入「待 Dev 提交」队列，由研发身份在审批流水中正式提交送审。带 <span class="req">*</span> 项为必填。</p>
+
+    <fieldset class="field-set">
+      <legend>一、投产安排</legend>
+      <div class="form-grid">
+        <div class="field" id="field-date">
+          <label for="f-date">投产日期 <span class="req">*</span></label>
+          <input type="date" id="f-date" value="2026-12-20">
+          <p class="field-error" id="f-date-err" hidden></p>
+        </div>
+        <div class="field" id="field-window">
+          <label for="f-window">投产窗口 <span class="req">*</span></label>
+          <select id="f-window">
+            <option value="00:30–03:30">00:30–03:30</option>
+            <option value="01:00–03:00">01:00–03:00</option>
+            <option value="01:30–05:00" selected>01:30–05:00</option>
+            <option value="02:00–04:00">02:00–04:00</option>
+          </select>
+          <p class="field-error" id="f-window-err" hidden></p>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="field-set">
+      <legend>二、变更内容</legend>
+      <div class="field" id="field-summary">
+        <label for="f-summary">变更摘要 <span class="req">*</span></label>
+        <input type="text" id="f-summary" maxlength="60" placeholder="例：核心账务利息计提精度修正">
+        <p class="hint">一句话说明发布内容，不超过 60 字。</p>
+        <p class="field-error" id="f-summary-err" hidden></p>
+      </div>
+      <div class="field" id="field-systems">
+        <span class="field-label">影响系统 <span class="req">*</span></span>
+        <div class="check-grid" id="f-systems"></div>
+        <p class="field-error" id="f-systems-err" hidden></p>
+      </div>
+      <div class="field">
+        <span class="field-label">风险等级</span>
+        <div class="radio-row">
+          <label class="check"><input type="radio" name="f-risk" value="低"><span>低</span></label>
+          <label class="check"><input type="radio" name="f-risk" value="中" checked><span>中</span></label>
+          <label class="check"><input type="radio" name="f-risk" value="高"><span>高</span></label>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="field-set">
+      <legend>三、回滚预案</legend>
+      <div class="field" id="field-rollback">
+        <label for="f-rollback">回滚预案 <span class="req">*</span></label>
+        <textarea id="f-rollback" rows="3" maxlength="200" placeholder="回滚触发条件、回切步骤与预计耗时"></textarea>
+        <p class="hint">至少 12 字，须写明回切手段与预计耗时。</p>
+        <p class="field-error" id="f-rollback-err" hidden></p>
+      </div>
+    </fieldset>
+  </div>
+  <div class="dialog-foot">
+    <span class="dialog-note" id="ticket-submitter">登记人：陈立 · 研发</span>
+    <button class="btn" type="button" data-action="close-ticket-dialog">取消</button>
+    <button class="btn btn-primary" type="button" data-action="create-ticket">登记变更单</button>
+  </div>
+</dialog>
+
+<dialog id="dialog-freeze" class="dialog" aria-labelledby="freeze-title"><div id="freeze-content"></div></dialog>
+<dialog id="dialog-approve" class="dialog" aria-labelledby="approve-title"><div id="approve-content"></div></dialog>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+<noscript>
+  <p class="noscript">本原型依赖浏览器脚本运行，请启用 JavaScript 后重新打开。</p>
+</noscript>
+
+<script src="app.js"></script>
+</body>
+</html>

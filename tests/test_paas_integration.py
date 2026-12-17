@@ -168,7 +168,17 @@ def test_paas_api_rbac_app_permission_and_audit(monkeypatch):
 
     client = TestClient(fastapi_app)
     admin_hdrs = _auth_headers(client, "admin", "admin123")
-    ops_hdrs = _auth_headers(client, "sre_ops", "ops123456")
+    # The fixed legacy demo operator (sre_ops/ops123456) is disabled by the P0 account
+    # hardening on this branch; create a dedicated operator for the RBAC checks below.
+    import uuid
+    op_name = f"paas_ops_{uuid.uuid4().hex[:8]}"
+    created = client.post(
+        "/api/v1/users",
+        headers=admin_hdrs,
+        json={"username": op_name, "password": "Str0ng-pass1", "role": "operator"},
+    )
+    assert created.status_code == 200, created.text
+    ops_hdrs = _auth_headers(client, op_name, "Str0ng-pass1")
 
     # Ensure config PUT requires admin, GET masks token
     r_put_ops = client.put(
@@ -191,7 +201,7 @@ def test_paas_api_rbac_app_permission_and_audit(monkeypatch):
     assert r_put_admin.status_code == 200, r_put_admin.text
     assert r_put_admin.json()["gitea_token"] == svc.TOKEN_MASK
 
-    # Create a bound Application without granting sre_ops AppPermission
+    # Create a bound Application without granting the operator AppPermission
     db = SessionLocal()
     try:
         bound_app = db.query(Application).filter(Application.code == "paas-api-bound").first()
@@ -215,7 +225,7 @@ def test_paas_api_rbac_app_permission_and_audit(monkeypatch):
         lambda db, uuid, force_rebuild=False: {"ok": True, "app_uuid": uuid, "deployment_uuid": "dep-1"},
     )
 
-    # sre_ops lacks AppPermission on bound_app -> 403
+    # operator lacks AppPermission on bound_app -> 403
     r_dep_ops = client.post("/api/v1/paas/coolify/apps/uuid-bound-1/deploy", headers=ops_hdrs)
     assert r_dep_ops.status_code == 403
 

@@ -58,11 +58,10 @@ const visibleAssets = computed(() => {
 })
 
 function statusDotClass(status: string): string {
-  if (status === 'online') return 'bg-emerald-400'
-  if (status === 'warning') return 'bg-amber-400'
-  if (status === 'critical') return 'bg-rose-500'
-  if (status === 'unknown') return 'bg-slate-400'
-  return 'bg-slate-500'
+  if (status === 'online') return 'bg-status-success'
+  if (status === 'warning') return 'bg-status-warning'
+  if (status === 'critical') return 'bg-status-danger'
+  return 'bg-ink-subtle'
 }
 
 function fit(): void {
@@ -360,16 +359,16 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="grid grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-12 lg:gap-5">
-    <div class="glass-card space-y-2 rounded-xl p-4 min-w-0 lg:col-span-3">
-      <h3 class="mb-1 text-xs font-semibold uppercase text-brand-200">选择目标节点</h3>
+    <div class="surface-card space-y-2 rounded-card p-4 min-w-0 lg:col-span-4">
+      <h3 class="mb-1 text-xs font-semibold uppercase text-ink-strong">选择目标节点</h3>
       <input
         v-model="hostSearch"
-        class="cyber-input w-full rounded-lg px-3 py-1.5 text-xs"
+        class="cyber-input w-full rounded-control px-3 py-1.5 text-xs"
         placeholder="搜索主机名 / IP / 分组..."
         aria-label="搜索主机"
       />
-      <div class="max-h-[480px] space-y-1.5 overflow-y-auto">
-        <div v-if="visibleAssets.length === 0" class="py-6 text-center text-xs text-slate-400">没有匹配的主机</div>
+      <div class="max-h-[420px] space-y-1.5 overflow-y-auto">
+        <div v-if="visibleAssets.length === 0" class="py-6 text-center text-xs text-ink-muted">没有匹配的主机</div>
         <div
           v-for="asset in visibleAssets"
           :key="asset.id"
@@ -377,26 +376,26 @@ onBeforeUnmount(() => {
         >
           <button
             type="button"
-            class="min-w-0 flex-1 rounded-lg border p-2.5 text-left text-xs transition"
-            :class="connectedAssetId === asset.id ? 'border-emerald-400/80 bg-emerald-500/15' : selectedAssetId === asset.id ? 'border-brand-400/60 bg-brand-500/5' : 'border-slate-800 hover:border-brand-500/40'"
+            class="min-w-0 flex-1 rounded-control border p-2.5 text-left text-xs transition"
+            :class="connectedAssetId === asset.id ? 'border-status-success bg-emerald-500/10' : selectedAssetId === asset.id ? 'border-brand-600 bg-brand-600/10' : 'border-line hover:bg-surface-hover'"
             @click="selectOnly(asset.id)"
           >
-            <div class="flex items-center justify-between">
-              <span class="truncate font-semibold text-slate-100">{{ asset.hostname }}</span>
-              <span class="flex shrink-0 items-center gap-1.5">
-                <span v-if="connectedAssetId === asset.id" class="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">已连接</span>
-                <span v-else-if="selectedAssetId === asset.id" class="rounded bg-brand-500/15 px-1.5 py-0.5 text-[10px] text-brand-300">当前选中</span>
-                <span class="h-2 w-2 rounded-full" :class="statusDotClass(asset.status)"></span>
-              </span>
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="truncate font-semibold text-ink-strong">{{ asset.hostname }}</span>
+              <span class="h-2 w-2 shrink-0 rounded-full" :class="statusDotClass(asset.status)"></span>
             </div>
-            <div class="mt-0.5 flex items-center justify-between font-mono text-[11px] text-slate-400">
+            <div class="mt-0.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-ink-muted">
               <span class="truncate">{{ asset.ip }}:{{ asset.port }} · {{ asset.auth_type }}</span>
-              <span v-if="asset.auth_type === 'local'" class="shrink-0 text-amber-400"> 仅Admin</span>
+              <span class="flex shrink-0 items-center gap-1">
+                <span v-if="connectedAssetId === asset.id" class="status-badge status-badge-success">已连接</span>
+                <span v-else-if="selectedAssetId === asset.id" class="status-badge status-badge-info">当前选中</span>
+                <span v-if="asset.auth_type === 'local'" class="text-status-warning">仅Admin</span>
+              </span>
             </div>
           </button>
           <button
             type="button"
-            class="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-2 text-[11px] text-emerald-300 hover:bg-emerald-500/30"
+            class="btn btn-secondary btn-sm shrink-0"
             :aria-label="`连接到 ${asset.hostname}`"
             @click="connectManual(asset.id)"
           >
@@ -406,18 +405,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="flex flex-col gap-3 min-w-0 lg:col-span-9">
-      <div class="glass-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5">
+    <div class="flex flex-col gap-3 min-w-0 lg:col-span-8">
+      <div class="surface-card flex flex-wrap items-center justify-between gap-2 rounded-card px-4 py-2.5">
         <div class="flex items-center gap-2 text-xs">
-          <span class="pulse-dot" :class="connected ? 'bg-emerald-400 text-emerald-400' : 'bg-rose-500 text-rose-500'"></span>
-          <span class="font-mono text-emerald-300">{{ statusText }}</span>
+          <span class="pulse-dot" :class="connected ? 'bg-emerald-600 text-emerald-600' : 'bg-rose-600 text-rose-600'"></span>
+          <span class="font-mono text-ink-strong">{{ statusText }}</span>
         </div>
         <div class="flex flex-wrap gap-1.5">
           <button
             v-for="command in quickCommands"
             :key="command"
             type="button"
-            class="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+            class="btn btn-secondary btn-sm font-mono disabled:opacity-40"
             :disabled="!connected"
             @click="sendQuickCommand(command)"
           >
@@ -425,16 +424,16 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="rounded bg-amber-500/15 px-2 py-1 text-[11px] text-amber-300 disabled:opacity-40"
+            class="btn btn-secondary btn-sm disabled:opacity-40"
             :disabled="!connected"
             @click="sendCtrlC"
           >
             Ctrl+C
           </button>
-          <button type="button" class="rounded bg-slate-700 px-2 py-1 text-[11px] text-slate-200" @click="clearTerminal">清屏</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="clearTerminal">清屏</button>
           <button
             type="button"
-            class="rounded bg-brand-500/20 px-2 py-1 text-[11px] text-brand-200 disabled:opacity-40"
+            class="btn btn-primary btn-sm disabled:opacity-40"
             :disabled="!selectedAssetId"
             @click="connect()"
           >
@@ -442,7 +441,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="rounded bg-rose-500/20 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/30 disabled:opacity-40"
+            class="btn btn-danger btn-sm disabled:opacity-40"
             :disabled="!connected && !connecting"
             @click="disconnect(false)"
           >
@@ -451,10 +450,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="ssh-terminal-box h-[calc(100vh-15rem)] min-h-[420px] rounded-xl">
+      <div class="ssh-terminal-box h-[calc(100vh-14rem)] min-h-[400px] rounded-card">
         <div ref="container" class="ssh-xterm"></div>
       </div>
-      <div class="text-[10px] text-slate-400">
+      <div class="text-[10px] text-ink-subtle">
         xterm.js 真终端 · 输入/resize 使用带类型 WebSocket 帧 · 全部指令写入审计日志
       </div>
     </div>

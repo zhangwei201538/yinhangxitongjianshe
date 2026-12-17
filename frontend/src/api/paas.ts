@@ -1,6 +1,6 @@
 import { api } from '@/api/client'
 
-const PAAS_BASE = '/api/v1/paas'
+const PAAS_BASE = '/paas'
 
 export interface PaasConfigPublic {
   gitea_url: string

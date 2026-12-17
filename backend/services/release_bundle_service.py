@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from functools import lru_cache
+
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -23,12 +25,96 @@ from backend.services.variable_service import (
 VALID_ENVS = {"dev", "preprod", "prod"}
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
+# 文档用掩码占位符代替敏感值时的写法。文档解析器会按 Markdown 规则去掉星号，占位符到达这里时
+# 两边的星号可能已被吃掉，所以对星号数量不作假设。
+_MASK_PLACEHOLDER_RE = re.compile(r"^[\*`_]*MASKED[\*`_]*$", re.IGNORECASE)
+# 键名像敏感项：password / token / secret / key 等，按整词匹配。
+_SECRET_LIKE_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:password|passwd|passphrase|passcode|secret|token|credential|pwd"
+    r"|api[_\-.]?keys?|access[_\-.]?keys?|private[_\-.]?keys?|keys?)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# 与文档解析器识别的 key=value / key: value 行形式一致。
+_KV_LINE_RE = re.compile(
+    r"^(?:[-*•]\s*)?(?:\*\*|__)?`?(?P<key>[A-Za-z0-9_./:\-]+)`?(?:\*\*|__)?\s*(?P<sep>[:=]\s*)(?P<value>.+)$"
+)
+_INLINE_KV_RE = re.compile(r"(?<![A-Za-z0-9_./:\-])(?P<key>[A-Za-z0-9_./:\-]+)\s*[:=]\s*(?P<value>[^\s|,;\)\]]+)")
+
+
+def is_mask_placeholder(value: str) -> bool:
+    """True when the document wrote the mask instead of the value."""
+    return bool(_MASK_PLACEHOLDER_RE.fullmatch((value or "").strip()))
+
+
+def is_secret_like_key(key: str) -> bool:
+    """True for key names that look sensitive. Over-matching is fine: it only hides more text."""
+    return bool(_SECRET_LIKE_KEY_RE.search(key or ""))
+
+
+def _mask_table_row(line: str) -> Optional[str]:
+    if not (line.startswith("|") and line.endswith("|")) or len(line) < 2:
+        return None
+    cells = line[1:-1].split("|")
+    if len(cells) < 2 or not is_secret_like_key(cells[0].strip().strip("*`_")):
+        return None
+    cells[1] = f" {MASKED_SECRET} "
+    return "|" + "|".join(cells) + "|"
+
+
+def _mask_inline_value(match: "re.Match") -> str:
+    if not is_secret_like_key(match.group("key")):
+        return match.group(0)
+    value_start, value_end = match.span("value")
+    return match.string[match.start() : value_start] + MASKED_SECRET + match.string[value_end : match.end()]
+
+
+def mask_secret_like_assignments(text: str) -> str:
+    """Hide the value of every sensitive-looking key in a document, wherever the key appears.
+
+    Covers key=value lines, Markdown table rows and inline mentions, so it also catches text the
+    comparison parser skips (fenced blocks, comments): anything stored or returned is cleaned.
+    """
+    if not text:
+        return ""
+    lines: List[str] = []
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line or not _SECRET_LIKE_KEY_RE.search(line):
+            lines.append(raw_line)
+            continue
+        table_row = _mask_table_row(line)
+        if table_row is not None:
+            lines.append(table_row)
+            continue
+        full = _KV_LINE_RE.match(line)
+        if full and is_secret_like_key(full.group("key")):
+            value_start = len(raw_line) - len(line) + full.start("value")
+            lines.append(raw_line[:value_start] + MASKED_SECRET)
+            continue
+        lines.append(_INLINE_KV_RE.sub(_mask_inline_value, raw_line))
+    return "\n".join(lines)
+
+
+def redact_change_doc(db: Session, app_id: int, text: str) -> str:
+    """Document text safe to store in a bundle or return to a client.
+
+    Known secret values are replaced first; then any sensitive-looking assignment is hidden even
+    when the platform has no such variable and cannot know its value.
+    """
+    return mask_secret_like_assignments(_redact_secrets_in_text(db, app_id, text))
+
 
 def _load_app_or_404(db: Session, app_id: int) -> Application:
     app_obj = db.query(Application).filter(Application.id == app_id).first()
     if app_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标应用不存在")
     return app_obj
+
+
+@lru_cache(maxsize=512)
+def _decrypt_secret_cached(cipher_text: str) -> str:
+    """Decrypting a ciphertext is deterministic and slow; the set of secrets is still queried fresh."""
+    return decrypt_text(cipher_text)
 
 
 def _redact_secrets_in_text(db: Session, app_id: int, text: str) -> str:
@@ -43,7 +129,8 @@ def _redact_secrets_in_text(db: Session, app_id: int, text: str) -> str:
     redacted = text
     secret_values: List[str] = []
     for row in secret_rows:
-        plain = decrypt_text(row.value_enc or "")
+        cipher_text = row.value_enc or ""
+        plain = _decrypt_secret_cached(cipher_text) if cipher_text else ""
         if plain and plain != MASKED_SECRET:
             secret_values.append(plain)
     # Replace longest secrets first to avoid partial substring issues
@@ -117,31 +204,34 @@ def run_qa_secondary_diff(
         version_ref=ver_norm,
     )
 
-    # Mask any secret keys inside doc_conflicts
+    # Conflicts on a secret (or sensitive-looking) key never show either value.
     doc_conflicts: List[dict] = []
     for conflict in raw_conflicts:
         ckey = conflict["key"]
         eff = effective_map.get(ckey)
-        is_sec = bool(eff and eff.get("is_secret"))
+        hide = bool(eff and eff.get("is_secret")) or is_secret_like_key(ckey)
         doc_conflicts.append(
             {
                 "key": ckey,
-                "first": MASKED_SECRET if is_sec else conflict["first"],
-                "second": MASKED_SECRET if is_sec else conflict["second"],
+                "first": MASKED_SECRET if hide else conflict["first"],
+                "second": MASKED_SECRET if hide else conflict["second"],
             }
         )
 
     matched: List[dict] = []
     mismatched: List[dict] = []
     missing_in_platform: List[dict] = []
+    unverifiable: List[dict] = []
 
     for key, doc_val in sorted(doc_kv.items()):
         eff = effective_map.get(key)
         if eff is None:
+            hide = is_secret_like_key(key)
             missing_in_platform.append(
                 {
                     "key": key,
-                    "doc_value": doc_val,
+                    "doc_value": MASKED_SECRET if hide else doc_val,
+                    "doc_value_is_secret_like": hide,
                     "actual_value": None,
                     "reason": f"文档声明变量 {key} 在平台 {env_norm}/{ver_norm} 中不存在",
                 }
@@ -153,9 +243,28 @@ def run_qa_secondary_diff(
         display_doc = MASKED_SECRET if is_secret else doc_val
         display_actual = MASKED_SECRET if is_secret else actual_val
 
+        # A mask says nothing about the real value. For a secret it is reported as "cannot be
+        # verified" (and needs attention); it is never counted as a match.
+        if is_secret and is_mask_placeholder(doc_val):
+            unverifiable.append(
+                {
+                    "key": key,
+                    "doc_value": MASKED_SECRET,
+                    "actual_value": MASKED_SECRET,
+                    "var_type": eff.get("var_type", ""),
+                    "source_layer": eff.get("source_layer", ""),
+                    "is_secret": True,
+                    "reason": (
+                        f"文档以 {MASKED_SECRET} 代替敏感变量 {key} 的值，无法核对；"
+                        "请线下确认或填写真实值后再比对"
+                    ),
+                }
+            )
+            continue
+
         # Exact comparison for secrets; canonical comparison for non-secrets
         if is_secret:
-            is_equal = doc_val == actual_val or doc_val == MASKED_SECRET
+            is_equal = doc_val == actual_val
         else:
             is_equal = canonical_config_value(doc_val) == canonical_config_value(actual_val)
 
@@ -208,7 +317,7 @@ def run_qa_secondary_diff(
     # 4. Deterministic verdict
     if mismatched or missing_in_platform or doc_conflicts:
         verdict = "BLOCK"
-    elif undocumented_changes or offline_servers:
+    elif undocumented_changes or offline_servers or unverifiable:
         verdict = "WARN"
     else:
         verdict = "PASS"
@@ -224,6 +333,7 @@ def run_qa_secondary_diff(
             "matched_count": len(matched),
             "mismatched_count": len(mismatched),
             "missing_in_platform_count": len(missing_in_platform),
+            "unverifiable_count": len(unverifiable),
             "undocumented_changes_count": len(undocumented_changes),
             "doc_conflicts_count": len(doc_conflicts),
             "cmdb_server_count": len(cmdb_servers),
@@ -233,6 +343,7 @@ def run_qa_secondary_diff(
             "matched": matched,
             "mismatched": mismatched,
             "missing_in_platform": missing_in_platform,
+            "unverifiable": unverifiable,
             "undocumented_changes": undocumented_changes,
             "doc_conflicts": doc_conflicts,
         },
@@ -384,7 +495,7 @@ def freeze_release_bundle(
     )
 
     # Mandatory Section 2: change_content (summary, redacted change_doc, diff summary & QA sign-off)
-    redacted_doc = _redact_secrets_in_text(db, app_id, change_doc or "")
+    redacted_doc = redact_change_doc(db, app_id, change_doc or "")
     redacted_summary = _redact_secrets_in_text(db, app_id, (change_summary or "").strip())
     change_content = {
         "version_ref": ver_norm,
@@ -448,27 +559,36 @@ def freeze_release_bundle(
     return bundle
 
 
-def serialize_release_bundle(bundle: ReleaseBundle) -> dict:
+def serialize_release_bundle(bundle: ReleaseBundle, *, restricted: bool = False) -> dict:
+    """Serialize a bundle. ``restricted`` keeps the metadata (identity, hash, signer) but not the
+    frozen content: that needs preprod access on the application."""
     def _safe_load(raw: str) -> Any:
         try:
             return json.loads(raw or "{}")
         except json.JSONDecodeError:
             return {}
 
-    return {
+    payload = {
         "id": bundle.id,
         "app_id": bundle.app_id,
         "version_ref": bundle.version_ref,
         "image_record_id": bundle.image_record_id,
         "image_digest": bundle.image_digest,
-        "variable_manual": _safe_load(bundle.variable_manual_json),
-        "change_content": _safe_load(bundle.change_content_json),
-        "artifact_media": _safe_load(bundle.artifact_media_json),
-        "qa_diff_report": _safe_load(bundle.qa_diff_report_json),
         "qa_signed_by": bundle.qa_signed_by,
         "qa_signed_at": utc_iso_z(bundle.qa_signed_at),
         "bundle_sha256": bundle.bundle_sha256,
         "is_frozen": bool(bundle.is_frozen),
         "integrity_valid": verify_bundle_integrity(bundle),
         "created_at": utc_iso_z(bundle.created_at),
+        "bundle_restricted": restricted,
     }
+    if not restricted:
+        payload.update(
+            {
+                "variable_manual": _safe_load(bundle.variable_manual_json),
+                "change_content": _safe_load(bundle.change_content_json),
+                "artifact_media": _safe_load(bundle.artifact_media_json),
+                "qa_diff_report": _safe_load(bundle.qa_diff_report_json),
+            }
+        )
+    return payload

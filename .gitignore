@@ -18,6 +18,8 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+# 本地测试日志
+pytest-*.log
 
 # 前端依赖与构建产物
 node_modules/
@@ -28,3 +30,6 @@ frontend/dist/
 .tools/
 
 .superpowers/
+
+# 代理本地计划缓存（zcode）
+.zcode/

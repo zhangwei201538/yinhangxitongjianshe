@@ -2,10 +2,11 @@ import hmac
 import logging
 import secrets
 from typing import Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
@@ -20,6 +21,7 @@ from backend.core.security import (
     login_ip_limiter,
     login_limiter,
     revoke_access_token,
+    role_at_least,
     verify_password,
 )
 from backend.core.token_service import (
@@ -29,7 +31,7 @@ from backend.core.token_service import (
     peek_refresh_session,
     revoke_refresh_token,
 )
-from backend.models.models import User
+from backend.models.models import ServerAsset, User
 from backend.schemas.schemas import LoginRequest, TokenResponse, UserOut
 from backend.services.audit_service import record_audit
 from backend.services.aam_service import (
@@ -46,13 +48,18 @@ router = APIRouter(prefix="/auth", tags=["认证与权限"])
 logger = logging.getLogger("uvicorn.error")
 
 REFRESH_COOKIE_NAME = "aether_ops_refresh"
-REFRESH_COOKIE_PATH = "/api/v1/auth"
+REFRESH_COOKIE_PATH = "/"
 AAM_STATE_COOKIE_NAME = "aether_ops_aam_state"
 AAM_COOKIE_PATH = "/api/v1/auth/aam"
 
 # Constant-cost dummy hash: unknown usernames still run one PBKDF2 verification
 # so response timing cannot be used to enumerate accounts.
 _DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(32))
+
+
+class WsTicketRequest(BaseModel):
+    purpose: str = Field(..., pattern=r"^(ssh|logs)$")
+    asset_id: Optional[int] = Field(None, ge=1)
 
 
 def _is_https(request: Request) -> bool:
@@ -64,7 +71,7 @@ def _same_origin(request: Request) -> bool:
     """CSRF defense for the only cookie-authenticated endpoints.
 
     Access tokens are sent via Authorization headers (never cookies), so state-changing
-    API calls are immune to CSRF. Refresh/logout rely on the HttpOnly SameSite=Strict
+    API calls are immune to CSRF. Refresh/logout rely on the HttpOnly SameSite=Lax
     cookie; an explicit Origin check rejects cross-site form/fetch attempts as defense in depth.
     """
     origin = request.headers.get("origin")
@@ -83,7 +90,7 @@ def _set_refresh_cookie(response: Response, request: Request, raw_token: str, tt
         path=REFRESH_COOKIE_PATH,
         httponly=True,
         secure=_is_https(request),
-        samesite="strict",
+        samesite="lax",
     )
 
 
@@ -93,7 +100,7 @@ def _clear_refresh_cookie(response: Response, request: Request) -> None:
         path=REFRESH_COOKIE_PATH,
         httponly=True,
         secure=_is_https(request),
-        samesite="strict",
+        samesite="lax",
     )
 
 
@@ -119,20 +126,64 @@ def _clear_aam_state_cookie(response: Response, request: Request) -> None:
     )
 
 
-def _start_session(user: User, request: Request, response: Response):
-    token = _start_session(user, request, response)
-    return token
+def _wants_html(request: Request) -> bool:
+    """Browser navigation sends Accept: text/html; API/CLI clients do not."""
+    return "text/html" in (request.headers.get("accept") or "").lower()
+
+
+def _aam_unavailable_page() -> HTMLResponse:
+    """Self-contained 503 page shown when a browser opens AAM login on an unconfigured app."""
+    html = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AAM 统一身份未配置</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f4f5f7;color:#111214;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+  .card{width:min(520px,calc(100vw - 32px));background:#fff;border:1px solid #8e1b1d;border-top:6px solid #dc4446;padding:28px 30px}
+  .eyebrow{margin:0 0 8px;color:#8e1b1d;font-size:12px;letter-spacing:.08em;font-weight:700}
+  h1{margin:0 0 12px;font-family:"Songti SC","SimSun",serif;font-size:24px}
+  p{margin:0 0 10px;font-size:14px;line-height:1.8;color:#3c4146}
+  code{font-family:Consolas,monospace;font-size:12.5px;background:#f4f5f7;border:1px solid #e2e5e9;padding:1px 5px}
+  .actions{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap}
+  a{display:inline-block;padding:8px 16px;border:1px solid #8d9298;color:#111214;text-decoration:none;font-size:13px}
+  a.primary{background:#111214;border-color:#111214;color:#fff}
+  a:hover{opacity:.86}
+</style>
+</head>
+<body>
+<main class="card" role="main">
+  <p class="eyebrow">统一身份认证 · AAM OIDC / PKCE</p>
+  <h1>AAM 统一身份未配置</h1>
+  <p>当前子系统未启用或未完整配置 AAM 单点登录（缺少客户端凭据、回调地址或授权端点）。</p>
+  <p>请管理员检查 <code>OPS_AAM_ENABLED</code>、<code>OPS_AAM_REQUIRED</code> 与 AAM 端点配置后重试；本页面不会显示任何令牌或配置密钥。</p>
+  <div class="actions">
+    <a class="primary" href="/api/v1/auth/aam/login">重试统一认证</a>
+    <a href="/">返回系统首页</a>
+  </div>
+</main>
+</body>
+</html>"""
+    return HTMLResponse(content=html, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
 def _aam_frontend_redirect(
     next_path: str, request: Request, *, error: Optional[str] = None
 ) -> RedirectResponse:
-    query = {"next": safe_next_path(next_path)}
+    """Redirect back to the relying app path; failures carry aam_error for the UI.
+
+    Successful logins go straight back to the same-origin ``next`` path (default ``/``).
+    No token or authorization code is placed in the redirect URL.
+    """
+    target = safe_next_path(next_path)
     if error:
-        query["aam_error"] = error
-    else:
-        query["aam"] = "success"
-    response = RedirectResponse(f"/login?{urlencode(query)}", status_code=status.HTTP_303_SEE_OTHER)
+        parts = urlsplit(target)
+        query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in {"aam_error", "aam"}]
+        query.append(("aam_error", error))
+        target = urlunsplit(("", "", parts.path or "/", urlencode(query), ""))
+    response = RedirectResponse(target, status_code=status.HTTP_303_SEE_OTHER)
     _clear_aam_state_cookie(response, request)
     return response
 
@@ -141,7 +192,7 @@ def _aam_frontend_redirect(
 def auth_config():
     """Public, unauthenticated UI bootstrap flags (no secrets, no account data)."""
     return {
-        "demo_mode": settings.DEMO_MODE,
+        "demo_mode": settings.SEED_DEMO,
         "aam_enabled": settings.aam_ready(),
         "aam_required": bool(settings.AAM_REQUIRED),
         "aam_provider_name": settings.AAM_PROVIDER_NAME if settings.aam_ready() else "AAM",
@@ -168,7 +219,7 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
     password_ok = verify_password(
         req.password, user.password_hash if user else _DUMMY_PASSWORD_HASH
     )
-    if not user or not password_ok:
+    if not user or not password_ok or not user.is_active:
         login_limiter.record_failure(limiter_key)
         login_ip_limiter.record_failure(client_ip)
         record_audit(
@@ -182,9 +233,6 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
             status="failed",
         )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
-
-    if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号已被禁用")
 
     user.last_login_at = utc_now()
     login_limiter.reset(limiter_key)
@@ -212,9 +260,11 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
 
 
 @router.get("/aam/login")
-def aam_login(request: Request, next: str = "/dashboard"):
+def aam_login(request: Request, next: str = "/"):
     """Start AAM/OIDC Authorization Code + PKCE login."""
     if not settings.aam_ready():
+        if _wants_html(request):
+            return _aam_unavailable_page()
         raise HTTPException(status_code=404, detail="AAM 登录未启用")
     try:
         authorization_url, state = build_authorization_url(next)
@@ -236,7 +286,7 @@ def aam_callback(
     """Consume the AAM callback and create the same refresh-cookie session as local login."""
     if not settings.aam_ready():
         raise HTTPException(status_code=404, detail="AAM 登录未启用")
-    next_path = "/dashboard"
+    next_path = "/"
     cookie_state = request.cookies.get(AAM_STATE_COOKIE_NAME)
     if not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
         return _aam_frontend_redirect(next_path, request, error="aam_state_invalid")
@@ -349,11 +399,74 @@ def me(current_user: User = Depends(get_current_user)):
 
 
 @router.post("/ws-ticket")
-def create_ws_ticket(current_user: User = Depends(get_current_user)):
+def create_ws_ticket(
+    payload: WsTicketRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Issue a short-lived single-use ticket bound to the current login session."""
-    from backend.core.config import settings
-
     sid = getattr(current_user, "auth_sid", None)
     if not sid:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录会话标识缺失，请重新登录")
-    return {"ticket": issue_ws_ticket(current_user, str(sid)), "expires_in": settings.WS_TICKET_SECONDS}
+    if payload.purpose == "ssh":
+        if not role_at_least(current_user.role, "operator"):
+            record_audit(
+                db,
+                username=current_user.username,
+                module="SSH",
+                action="SSH_SESSION_DENIED",
+                target=f"asset#{payload.asset_id}",
+                detail="角色不足：Web SSH 需要 operator 及以上角色",
+                client_ip=request.client.host if request.client else "127.0.0.1",
+                status="failed",
+            )
+            raise HTTPException(status_code=403, detail="权限不足：Web SSH 需要 operator 及以上角色")
+        if payload.asset_id is None:
+            raise HTTPException(status_code=422, detail="purpose=ssh 时必须提供 asset_id")
+        asset = db.query(ServerAsset).filter(ServerAsset.id == payload.asset_id).first()
+        if not asset:
+            raise HTTPException(status_code=404, detail="目标服务器资产不存在")
+        if asset.auth_type == "local":
+            if not settings.ALLOW_LOCAL_EXEC:
+                record_audit(
+                    db,
+                    username=current_user.username,
+                    module="SSH",
+                    action="SSH_SESSION_DENIED",
+                    target=f"{asset.hostname} ({asset.ip}:{asset.port})",
+                    detail="本机 PTY 执行已被全局禁用 (OPS_ALLOW_LOCAL_EXEC=false)",
+                    client_ip=request.client.host if request.client else "127.0.0.1",
+                    status="failed",
+                )
+                raise HTTPException(status_code=403, detail="管控节点本机执行已被全局禁用")
+            if not role_at_least(current_user.role, "admin"):
+                record_audit(
+                    db,
+                    username=current_user.username,
+                    module="SSH",
+                    action="SSH_SESSION_DENIED",
+                    target=f"{asset.hostname} ({asset.ip}:{asset.port})",
+                    detail="本机 PTY 仅 admin 可用（当前角色不足）",
+                    client_ip=request.client.host if request.client else "127.0.0.1",
+                    status="failed",
+                )
+                raise HTTPException(status_code=403, detail="权限不足：本机 Web SSH 需要 admin 角色")
+        ticket = issue_ws_ticket(
+            current_user, str(sid), purpose="ssh", asset_id=int(asset.id)
+        )
+        return {
+            "ticket": ticket,
+            "expires_in": settings.WS_TICKET_SECONDS,
+            "purpose": "ssh",
+            "asset_id": int(asset.id),
+        }
+    if payload.asset_id is not None:
+        raise HTTPException(status_code=422, detail="purpose=logs 时不要提供 asset_id")
+    ticket = issue_ws_ticket(current_user, str(sid), purpose="logs")
+    return {
+        "ticket": ticket,
+        "expires_in": settings.WS_TICKET_SECONDS,
+        "purpose": "logs",
+        "asset_id": None,
+    }

@@ -43,7 +43,9 @@ class AAMError(RuntimeError):
 
 
 def _is_loopback(host: str) -> bool:
-    return (host or "").strip().lower().strip("[]") in {"localhost", "127.0.0.1", "::1"}
+    normalized = (host or "").strip().lower().strip("[]")
+    # RFC 6761: *.localhost is a loopback name (used by the local five-process runner).
+    return normalized in {"localhost", "127.0.0.1", "::1"} or normalized.endswith(".localhost")
 
 
 def _validate_url(raw: str, field: str) -> str:
@@ -62,7 +64,7 @@ def _validate_url(raw: str, field: str) -> str:
     return value
 
 
-def safe_next_path(raw: Any, default: str = "/dashboard") -> str:
+def safe_next_path(raw: Any, default: str = "/") -> str:
     """Only allow same-origin absolute paths; reject scheme-relative/backslash tricks."""
     if not isinstance(raw, str):
         return default

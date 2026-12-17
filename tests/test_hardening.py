@@ -33,7 +33,11 @@ def test_token_in_query_string_is_rejected_for_rest():
 def test_ws_ticket_is_single_use_and_not_a_rest_token():
     with TestClient(app) as client:
         h = _login(client, "admin", "admin123")
-        ticket = client.post("/api/v1/auth/ws-ticket", headers=h).json()["ticket"]
+        ticket_resp = client.post(
+            "/api/v1/auth/ws-ticket", headers=h, json={"purpose": "logs"}
+        )
+        assert ticket_resp.status_code == 200, ticket_resp.text
+        ticket = ticket_resp.json()["ticket"]
 
         # a ticket cannot authenticate REST calls
         assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {ticket}"}).status_code == 401
@@ -124,7 +128,13 @@ def test_local_exec_global_switch(monkeypatch):
             json={"name": "x", "execution_type": "command", "command": "id", "target_asset_ids": [local_id]},
         )
         assert r.status_code == 403
-        ticket = client.post("/api/v1/auth/ws-ticket", headers=h).json()["ticket"]
+        ticket_resp = client.post(
+            "/api/v1/auth/ws-ticket",
+            headers=h,
+            json={"purpose": "ssh", "asset_id": local_id},
+        )
+        assert ticket_resp.status_code == 403
+        ticket = "not-issued"
         with pytest.raises(Exception):
             with client.websocket_connect(f"/ws/ssh/{local_id}?ticket={ticket}") as ws:
                 ws.receive_text()
@@ -164,9 +174,9 @@ def test_asset_update_preserves_secret_and_rejects_duplicate_hostname():
             finally:
                 db.close()
 
-            # Renaming to an existing hostname returns 400 (not 500 IntegrityError)
+            # Renaming to an existing hostname returns 409 Conflict (not 500 IntegrityError)
             dup = client.put(f"/api/v1/cmdb/assets/{id2}", headers=h, json={"hostname": h1})
-            assert dup.status_code == 400
+            assert dup.status_code == 409
         finally:
             client.delete(f"/api/v1/cmdb/assets/{id1}", headers=h)
             client.delete(f"/api/v1/cmdb/assets/{id2}", headers=h)

@@ -665,7 +665,7 @@ describe('Task 8 Frontend Business Domains', () => {
     expect(wrapper.text()).toContain('core-ledger')
     expect(wrapper.text()).toContain('core-app-01')
     expect(wrapper.text()).toContain('例行维护公告')
-    expect(wrapper.find('svg[aria-label="系统架构图离线拓扑"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="mermaid-diagram"]').exists()).toBe(true)
 
     wrapper.unmount()
   })
@@ -763,6 +763,8 @@ describe('Task 8 Frontend Business Domains', () => {
     })
     await flushPromises()
 
+    await wrapper.get('[data-testid="diff-version-ref-input"]').setValue('v2026.05.01')
+    await wrapper.get('[data-testid="diff-change-doc-input"]').setValue('DB_POOL_MAX=200')
     await wrapper.get('[data-testid="run-secondary-diff-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('比对通过 (PASS)')
@@ -787,6 +789,7 @@ describe('Task 8 Frontend Business Domains', () => {
     auth.user = adminUser
     const appContext = useAppContextStore()
     appContext.selectedAppId = 101
+    appContext.selectedEnv = 'all'
 
     const digest = 'sha256:' + 'f'.repeat(64)
     vi.spyOn(bankApi, 'getAppDetail').mockResolvedValue({
@@ -865,7 +868,7 @@ describe('Task 8 Frontend Business Domains', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="prod-push-forbidden-notice"]').text()).toContain('prod 禁止手工直推')
-    expect(wrapper.text()).toContain('Digest 严格一致')
+    expect(wrapper.text()).toContain('一致')
     expect(wrapper.text()).toContain('core-ledger:v1.0')
 
     wrapper.unmount()

@@ -87,7 +87,7 @@ def seed_initial_data(db: Session):
 
     # Non-demo installations start empty. Never fill business tables just because they are
     # empty, and never delete/modify demo data that already exists.
-    if not settings.DEMO_MODE:
+    if not settings.SEED_DEMO:
         warn_existing_demo_artifacts(db)
         return
 
@@ -539,7 +539,7 @@ def seed_initial_data(db: Session):
         audits = [
             AuditLog(username="system", module="SYSTEM", action="INIT_CLUSTER", target="AETHER-OPS", detail="初始化默认集群资产 (10台) 与告警规则引擎 (5条)", client_ip="127.0.0.1", status="success", created_at=now - timedelta(minutes=30)),
             AuditLog(username="admin", module="AUTH", action="USER_LOGIN", target="admin", detail="管理员通过 JWT 认证登录管控中心", client_ip="10.20.0.10", status="success", created_at=now - timedelta(minutes=25)),
-            AuditLog(username="sre_ops", module="CMDB", action="PROBE_HEALTH", target="K8s 容器集群", detail="执行集群批量健康状态与端口存活探测", client_ip="10.20.0.18", status="success", created_at=now - timedelta(minutes=15)),
+            AuditLog(username="ops-demo", module="CMDB", action="PROBE_HEALTH", target="K8s 容器集群", detail="执行集群批量健康状态与端口存活探测", client_ip="10.20.0.18", status="success", created_at=now - timedelta(minutes=15)),
             AuditLog(username="admin", module="ALERT", action="UPDATE_RULE", target="CPU 负载严重超限 (>90%)", detail="调整降噪窗口为 180 秒并绑定钉钉与企业微信通知渠道", client_ip="10.20.0.10", status="success", created_at=now - timedelta(minutes=5)),
         ]
         db.add_all(audits)
@@ -550,3 +550,10 @@ def seed_initial_data(db: Session):
 
     # 10. Bank unified ops platform baseline packages & sample apps/wiki (demo mode only).
     seed_bank_platform_data(db)
+
+    # 11. 独立子系统演示数据（仅显式演示模式；非演示安装保持空表）。
+    from backend.infra_ops.seed import seed_infra_demo
+    from backend.obs_collab.seed import seed_obs_demo
+
+    seed_infra_demo(db)
+    seed_obs_demo(db)

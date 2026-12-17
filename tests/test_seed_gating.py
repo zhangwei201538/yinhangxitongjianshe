@@ -52,7 +52,7 @@ def _counts(db):
 
 
 def test_non_demo_fresh_database_is_empty_except_admin(monkeypatch, db):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Adm1n-Strong-Pass")
 
     seed_initial_data(db)
@@ -74,14 +74,14 @@ def test_non_demo_fresh_database_is_empty_except_admin(monkeypatch, db):
 
 
 def test_demo_mode_keeps_full_legacy_dataset(monkeypatch, db):
-    monkeypatch.setattr(settings, "DEMO_MODE", True)
-    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "")
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Adm1n-Strong-Pass")
 
     seed_initial_data(db)
 
     counts = _counts(db)
     assert counts == {
-        "users": 2,
+        "users": 1,
         "assets": 10,
         "snapshots": 240,
         "channels": 4,
@@ -95,30 +95,27 @@ def test_demo_mode_keeps_full_legacy_dataset(monkeypatch, db):
 
 def _secure_accounts(db):
     admin = db.query(User).filter(User.username == settings.DEFAULT_ADMIN_USER).one()
-    operator = db.query(User).filter(User.username == "sre_ops").one()
     admin.password_hash = hash_password("Manual-Admin-Pass1")
-    operator.password_hash = hash_password("Manual-Operator-Pass1")
     db.commit()
-    return admin, operator
+    return admin
 
 
 def test_non_demo_never_reseeds_empty_tables_or_mutates_existing_data(monkeypatch, db, caplog):
-    monkeypatch.setattr(settings, "DEMO_MODE", True)
-    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "")
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Adm1n-Strong-Pass")
     seed_initial_data(db)
 
     # Simulate an operator deleting every demo notification channel.
     db.query(NotificationChannel).delete()
     db.commit()
-    admin, operator = _secure_accounts(db)
+    admin = _secure_accounts(db)
     admin_hash, admin_active = admin.password_hash, admin.is_active
-    operator_hash, operator_active = operator.password_hash, operator.is_active
     before = _counts(db)
     assert before["channels"] == 0
     assert before["assets"] == 10
     assert before["rules"] == 5
 
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "")
     caplog.set_level(logging.WARNING)
 
@@ -131,12 +128,9 @@ def test_non_demo_never_reseeds_empty_tables_or_mutates_existing_data(monkeypatc
     assert second == before
     assert first["channels"] == 0  # deleting the table does not re-seed it
     assert admin.password_hash == admin_hash and admin.is_active == admin_active
-    assert operator.password_hash == operator_hash and operator.is_active == operator_active
 
     db.refresh(admin)
-    db.refresh(operator)
     assert admin.password_hash == admin_hash and admin.is_active == admin_active
-    assert operator.password_hash == operator_hash and operator.is_active == operator_active
 
     warnings = "\n".join(record.getMessage() for record in caplog.records)
     assert "[DEMO-DATA]" in warnings
@@ -147,7 +141,7 @@ def test_non_demo_never_reseeds_empty_tables_or_mutates_existing_data(monkeypatc
 
 
 def test_non_demo_zero_data_warning_absent(monkeypatch, db, caplog):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Adm1n-Strong-Pass")
     caplog.set_level(logging.WARNING)
     seed_initial_data(db)
@@ -157,7 +151,7 @@ def test_non_demo_zero_data_warning_absent(monkeypatch, db, caplog):
 def test_synthetic_log_stream_follows_demo_mode(monkeypatch):
     from backend.services.monitor_service import should_emit_demo_log_stream
 
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     assert should_emit_demo_log_stream() is False
-    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
     assert should_emit_demo_log_stream() is True

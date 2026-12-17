@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import hmac
+import ipaddress
 import logging
 import math
 import posixpath
@@ -17,17 +18,24 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, dashboard, observability, paas, packages, permissions, pipelines, registries, release_audit, ssh, users, variables, wiki
+from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, dashboard, observability, paas, packages, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
+from backend.aam_portal.router import aam_api_router, oidc_router
+from backend.infra_ops.router import router as infra_ops_router
+from backend.obs_collab.router import router as obs_collab_router
 from backend.core.config import BASE_DIR, settings
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
-from backend.core.security import get_optional_user
+from backend.core.security import get_current_user, get_optional_user, role_at_least
 from backend.core.state_store import state_backend_is_shared
 from backend.models.models import User
 from backend.services.log_service import log_relay_loop
 from backend.services.monitor_service import background_monitor_loop, get_prometheus_metrics_bytes
 from backend.services.seed_service import seed_initial_data
 from backend.services.syslog_service import start_syslog_receiver
+from backend.services.visual_pipeline_service import (
+    mark_interrupted_runs,
+    shutdown_pipeline_executor,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -45,6 +53,10 @@ async def lifespan(_app: FastAPI):
     try:
         seed_initial_data(db)
         encrypt_legacy_credentials(db)
+        # Runs that were executing when this process last stopped are nobody's to finish.
+        interrupted = mark_interrupted_runs(db)
+        if interrupted:
+            logger.warning("[PIPELINE] 服务启动时发现 %s 个运行仍处于 running，已标记为 failed", interrupted)
     finally:
         db.close()
 
@@ -79,6 +91,8 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        # Let a run that is executing finish its current step before the process goes away.
+        shutdown_pipeline_executor(wait=True)
         relay_task = _app.state.log_relay_task
         if relay_task is not None:
             relay_task.cancel()
@@ -98,11 +112,15 @@ async def lifespan(_app: FastAPI):
                 pass
 
 
+_docs_enabled = settings.docs_enabled()
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="企业级可观测性、运维管控与发布审核中心 REST & WebSocket API",
+    description="可观测性、运维管控与发布审核中心 REST & WebSocket API",
     lifespan=lifespan,
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
 )
 app.state.monitor_task = None
 app.state.syslog_receiver = None
@@ -280,6 +298,11 @@ app.include_router(collaborations.notifications_router, prefix=settings.API_PREF
 app.include_router(wiki.router, prefix=settings.API_PREFIX)
 app.include_router(packages.router, prefix=settings.API_PREFIX)
 app.include_router(paas.router, prefix=settings.API_PREFIX)
+app.include_router(system.router, prefix=settings.API_PREFIX)
+app.include_router(aam_api_router)
+app.include_router(oidc_router)
+app.include_router(infra_ops_router, prefix=settings.API_PREFIX)
+app.include_router(obs_collab_router, prefix=settings.API_PREFIX)
 
 # Register WebSocket Routers
 app.include_router(ssh.router)
@@ -316,16 +339,33 @@ def prometheus_metrics(
     When configured, either the scrape token or a logged-in UI access token is accepted
     (the browser cannot attach custom headers to a new tab, so the SPA fetches with a header).
     """
+    if settings.METRICS_ALLOWED_IPS:
+        client_host = request.client.host if request.client else ""
+        allowed = False
+        try:
+            address = ipaddress.ip_address(client_host)
+            for cidr in settings.METRICS_ALLOWED_IPS:
+                try:
+                    if address in ipaddress.ip_network(cidr, strict=False):
+                        allowed = True
+                        break
+                except ValueError:
+                    continue
+        except ValueError:
+            allowed = False
+        if not allowed:
+            raise HTTPException(status_code=403, detail="来源 IP 不在 OPS_METRICS_ALLOWED_IPS 允许列表")
+
     configured = settings.METRICS_TOKEN
     if not configured:
         raise HTTPException(status_code=403, detail="OPS_METRICS_TOKEN 未配置，指标端点已禁用")
     authorization = request.headers.get("authorization", "")
     expected = f"Bearer {configured}"
     if not hmac.compare_digest(authorization.encode("utf-8"), expected.encode("utf-8")):
-        if current_user is None:
+        if current_user is None or not role_at_least(current_user.role, "admin"):
             raise HTTPException(
-                status_code=401,
-                detail="指标端点需要 Bearer 凭据",
+                status_code=401 if current_user is None else 403,
+                detail="指标端点需要独立 metrics token 或 admin 身份",
                 headers={"WWW-Authenticate": "Bearer"},
             )
     return Response(content=get_prometheus_metrics_bytes(), media_type="text/plain; version=0.0.4; charset=utf-8")

@@ -58,15 +58,15 @@ def _delete_asset(client: TestClient, headers: dict, asset_id: int) -> None:
     client.delete(f"/api/v1/cmdb/assets/{asset_id}", headers=headers)
 
 
-def _remote_forbidden_audits(target_fragment: str) -> list:
+def _permission_denied_audits(target: str) -> list:
     db = SessionLocal()
     try:
         return (
             db.query(AuditLog)
             .filter(
-                AuditLog.module == "CMDB",
-                AuditLog.action == "REMOTE_ASSET_ENDPOINT_FORBIDDEN",
-                AuditLog.target.like(f"%{target_fragment}%"),
+                AuditLog.module == "AUTH",
+                AuditLog.action == "PERMISSION_DENIED",
+                AuditLog.target == target,
             )
             .order_by(AuditLog.id.asc())
             .all()
@@ -75,12 +75,14 @@ def _remote_forbidden_audits(target_fragment: str) -> list:
         db.close()
 
 
-def test_operator_cannot_change_remote_asset_connection_endpoint():
+def test_operator_cannot_change_remote_asset_any_field_or_connection_endpoint():
     with TestClient(app) as client:
         admin = _admin(client)
         operator = _operator(client)
         asset_id, hostname, _ip = _create_remote_asset(client, admin)
         try:
+            target = f"PUT /api/v1/cmdb/assets/{asset_id}"
+            before = len(_permission_denied_audits(target))
             for change in (
                 {"ip": "10.87.250.99"},
                 {"port": 2222},
@@ -90,7 +92,6 @@ def test_operator_cannot_change_remote_asset_connection_endpoint():
                 resp = client.put(f"/api/v1/cmdb/assets/{asset_id}", headers=operator, json=change)
                 assert resp.status_code == 403, resp.text
                 assert "admin" in resp.json()["detail"]
-                assert "连接端点" in resp.json()["detail"]
 
             current = next(
                 asset for asset in client.get("/api/v1/cmdb/assets", headers=admin).json() if asset["id"] == asset_id
@@ -100,21 +101,20 @@ def test_operator_cannot_change_remote_asset_connection_endpoint():
             assert current["ssh_user"] == "root"
             assert current["auth_type"] == "password"
 
-            audits = _remote_forbidden_audits(hostname)
-            assert len(audits) == 4
+            audits = _permission_denied_audits(target)
+            assert len(audits) - before == 4
             assert all(row.status == "failed" for row in audits)
-            assert all("连接端点" in row.detail for row in audits)
+            assert all("operator" in row.detail for row in audits)
         finally:
             _delete_asset(client, admin, asset_id)
 
 
-def test_operator_can_update_non_endpoint_fields_on_remote_asset():
+def test_operator_cannot_update_non_endpoint_fields_on_remote_asset():
     with TestClient(app) as client:
         admin = _admin(client)
         operator = _operator(client)
         asset_id, hostname, ip = _create_remote_asset(client, admin)
         try:
-            # 前端编辑表单会回传未改动的端点字段；按值比较后不应误判为改端点。
             resp = client.put(
                 f"/api/v1/cmdb/assets/{asset_id}",
                 headers=operator,
@@ -126,9 +126,11 @@ def test_operator_can_update_non_endpoint_fields_on_remote_asset():
                     "auth_type": "password",
                 },
             )
-            assert resp.status_code == 200, resp.text
-            assert resp.json()["group_name"] == "operator-updated-remote-group"
-            assert resp.json()["ip"] == ip
+            assert resp.status_code == 403, resp.text
+            assert "admin" in resp.json()["detail"]
+            current = next(a for a in client.get("/api/v1/cmdb/assets", headers=admin).json() if a["id"] == asset_id)
+            assert current["group_name"] != "operator-updated-remote-group"
+            assert current["ip"] == ip
         finally:
             _delete_asset(client, admin, asset_id)
 
@@ -158,21 +160,23 @@ def test_operator_cannot_convert_simulated_asset_to_remote_auth():
             json={"hostname": hostname, "ip": "10.87.252.20", "auth_type": "simulated"},
         ).json()["id"]
         try:
+            target = f"PUT /api/v1/cmdb/assets/{asset_id}"
+            before = len(_permission_denied_audits(target))
             resp = client.put(
                 f"/api/v1/cmdb/assets/{asset_id}",
                 headers=operator,
                 json={"auth_type": "password"},
             )
             assert resp.status_code == 403, resp.text
-            assert "连接端点" in resp.json()["detail"]
+            assert "admin" in resp.json()["detail"]
 
             current = next(
                 asset for asset in client.get("/api/v1/cmdb/assets", headers=admin).json() if asset["id"] == asset_id
             )
             assert current["auth_type"] == "simulated"
 
-            audits = _remote_forbidden_audits(hostname)
-            assert len(audits) == 1
+            audits = _permission_denied_audits(target)
+            assert len(audits) - before == 1
             assert audits[0].status == "failed"
         finally:
             _delete_asset(client, admin, asset_id)

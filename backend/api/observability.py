@@ -2,7 +2,7 @@ import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from backend.core.database import SessionLocal, get_db
@@ -74,7 +74,8 @@ def search_logs(
 @router.post("/logs")
 async def ingest_log(
     req: LogCreate,
-    _: User = Depends(require_operator),
+    request: Request,
+    current_user: User = Depends(require_operator),
 ):
     """Sync SQLAlchemy work runs in a worker thread; the event loop only broadcasts."""
 
@@ -96,6 +97,19 @@ async def ingest_log(
             db.close()
 
     data = await asyncio.to_thread(_persist)
+    db = SessionLocal()
+    try:
+        record_audit(
+            db,
+            username=current_user.username,
+            module="SYSTEM",
+            action="LOG_INGEST",
+            target=f"{req.hostname}/{req.service}",
+            detail=f"手动写入日志 level={req.level}; message={req.message[:300]}",
+            client_ip=request.client.host if request.client else "127.0.0.1",
+        )
+    finally:
+        db.close()
     # With Redis this publishes to the log channel (all API workers get it);
     # otherwise it degrades to the local hub.
     await broadcast_log_events([data])
@@ -105,7 +119,7 @@ async def ingest_log(
 def _consume_log_ticket(ticket: Optional[str]):
     db = SessionLocal()
     try:
-        return consume_ws_ticket(ticket, db)
+        return consume_ws_ticket(ticket, db, purpose="logs")
     finally:
         db.close()
 

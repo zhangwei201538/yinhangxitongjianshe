@@ -1,3 +1,5 @@
+> **已由 v3.0 取代**：本文档描述早期 Graphite Ledger 视觉方案，现已由 [UI_DESIGN_V3.md](./UI_DESIGN_V3.md)（Bank Ledger Pro v3.0，浅色默认 + 值班深色双主题）正式取代，仅保留作历史演进参考。
+
 # 界面视觉优化说明
 
 第二轮视觉调整参考了 OpenDesign 的 `design-taste-frontend` 与 `web-design-guidelines` 资源。`design-taste-frontend` 本身声明不适用于仪表盘、数据表和复杂产品界面，因此只把其中“反 AI 套路”的原则用在登录页与品牌表面；控制台主体按企业级数据产品的克制风格处理，并继续用 `web-design-guidelines` 做可访问性与表单检查。

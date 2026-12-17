@@ -45,6 +45,7 @@ def register_ws_connection(
         role=identity.role,
         epoch=identity.epoch,
         pv=identity.pv,
+        token_version=identity.token_version,
         websocket=websocket,
         loop=asyncio.get_running_loop(),
         asset_id=asset.id if asset is not None else None,
@@ -129,6 +130,8 @@ class SessionGuard:
                 return "账号已被禁用或删除"
             if password_fingerprint(user.password_hash) != self.record.pv:
                 return "密码已变更，会话已失效"
+            if int(getattr(user, "token_version", 0) or 0) != self.record.token_version:
+                return "登录凭据已失效，会话已失效"
             if not role_at_least(user.role, self.record.required_role):
                 return "角色权限不足，会话已失效"
             if self.record.asset_auth_type == "local":

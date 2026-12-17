@@ -20,11 +20,10 @@ from backend.main import app
 from backend.models.models import AuditLog, ServerAsset
 from backend.services import batch_service, ssh_service
 from backend.services.ssh_hostkeys import (
-    TrustOnFirstUsePolicy,
-    append_known_host,
+    ConfirmedFingerprintPolicy,
+    SSHHostKeyError,
     create_ssh_client,
     fingerprint,
-    known_hosts_key,
 )
 from backend.services.terminal_audit import (
     BashHistoryReader,
@@ -293,23 +292,17 @@ def test_websocket_handler_connect_disables_agent_and_key_discovery(monkeypatch)
     assert any("SSH CONNECTION ERROR" in text for text in ws.sent)
 
 
-# ---------- A: host key policy ----------
-def test_factory_uses_configured_policy(monkeypatch, tmp_path):
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(tmp_path / "known_hosts"))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "strict")
-    strict_client = create_ssh_client("node-1", 22)
-    assert isinstance(strict_client._policy, paramiko.RejectPolicy)
-
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "tofu")
-    tofu_client = create_ssh_client("node-1", 22)
-    assert isinstance(tofu_client._policy, TrustOnFirstUsePolicy)
+# ---------- A: strict admin-confirmed asset fingerprint policy ----------
+def test_factory_always_uses_confirmed_fingerprint_policy():
+    client = create_ssh_client("node-1", 22, expected_fingerprint="")
+    assert isinstance(client._policy, ConfirmedFingerprintPolicy)
+    assert client._policy.expected_fingerprint == ""
+    assert not client.get_host_keys()
 
 
-def test_tofu_policy_appends_once_and_reloads(tmp_path):
+def test_confirmed_policy_accepts_exact_fingerprint_once_per_client():
     key = paramiko.RSAKey.generate(2048)
-    path = tmp_path / "nested" / "known_hosts"
     host_key = "[127.0.0.1]:2222"
-    learned = []
 
     class _FakeClient:
         def __init__(self):
@@ -318,24 +311,16 @@ def test_tofu_policy_appends_once_and_reloads(tmp_path):
         def get_host_keys(self):
             return self.keys
 
-    policy = TrustOnFirstUsePolicy(path, host_key, on_learned=learned.append)
+    policy = ConfirmedFingerprintPolicy(fingerprint(key), host_key)
     fake_client = _FakeClient()
     policy.missing_host_key(fake_client, host_key, key)
-    policy.missing_host_key(fake_client, host_key, key)
 
-    assert path.exists()
-    lines = path.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 1
-    assert lines[0].startswith(f"{host_key} {key.get_name()} ")
-    assert len(learned) == 2  # callback is fired; file append is deduplicated
-
-    reloaded = paramiko.HostKeys(str(path))
-    assert reloaded.lookup(host_key)[key.get_name()].get_base64() == key.get_base64()
+    assert fake_client.keys.lookup(host_key)[key.get_name()].get_base64() == key.get_base64()
 
 
-def test_tofu_policy_continues_when_known_hosts_write_fails(tmp_path, monkeypatch):
-    key = paramiko.RSAKey.generate(1024)
-    learned = []
+def test_confirmed_policy_rejects_unknown_and_changed_keys_without_updating_trust():
+    expected_key = paramiko.RSAKey.generate(2048)
+    other_key = paramiko.RSAKey.generate(2048)
 
     class _FakeClient:
         def __init__(self):
@@ -344,39 +329,21 @@ def test_tofu_policy_continues_when_known_hosts_write_fails(tmp_path, monkeypatc
         def get_host_keys(self):
             return self.keys
 
-    def exploding_append(*args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr("backend.services.ssh_hostkeys.append_known_host", exploding_append)
-    policy = TrustOnFirstUsePolicy(tmp_path / "known_hosts", "127.0.0.1", on_learned=learned.append)
     fake_client = _FakeClient()
-    policy.missing_host_key(fake_client, "127.0.0.1", key)
+    with pytest.raises(SSHHostKeyError) as unknown:
+        ConfirmedFingerprintPolicy("", "[node]:2222").missing_host_key(fake_client, "node", other_key)
+    assert unknown.value.reason == "unknown"
+    assert unknown.value.actual_fingerprint == fingerprint(other_key)
+    assert not fake_client.keys
 
-    assert learned and fake_client.keys.lookup("127.0.0.1")[key.get_name()].get_base64() == key.get_base64()
-
-
-def test_invalid_host_key_policy_falls_back_and_warns():
-    env = dict(os.environ)
-    env["OPS_SSH_HOST_KEY_POLICY"] = "bogus"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "from backend.core.config import Settings;"
-                "s=Settings();"
-                "print(s.SSH_HOST_KEY_POLICY);"
-                "print(any('SSH_HOST_KEY_POLICY' in w for w in s.insecure_defaults()))"
-            ),
-        ],
-        cwd=str(ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines() == ["tofu", "True"]
+    policy = ConfirmedFingerprintPolicy(fingerprint(expected_key), "[node]:2222")
+    with pytest.raises(SSHHostKeyError) as mismatch:
+        policy.missing_host_key(fake_client, "node", other_key)
+    assert mismatch.value.reason == "mismatch"
+    assert mismatch.value.expected_fingerprint == fingerprint(expected_key)
+    assert mismatch.value.actual_fingerprint == fingerprint(other_key)
+    assert not fake_client.keys
+    assert not policy.expected_fingerprint == fingerprint(other_key)
 
 
 # ---------- A: end-to-end host key verification (batch path) ----------
@@ -474,31 +441,19 @@ def _latest_audit(action: str):
         db.close()
 
 
-def test_tofu_learns_then_rejects_changed_host_key_end_to_end(tmp_path, monkeypatch):
-    known_hosts = tmp_path / "known_hosts"
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(known_hosts))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "tofu")
+def test_pinned_host_key_accepts_confirmed_then_rejects_changed_key_end_to_end():
     key_a = paramiko.RSAKey.generate(2048)
     key_b = paramiko.RSAKey.generate(2048)
     server = _LoopbackSSHServer([key_a, key_b])
     asset = _loopback_asset(server.port)
+    asset.ssh_host_key_fingerprint = fingerprint(key_a)
     try:
         code, out, err = batch_service._execute_paramiko_ssh(asset, "echo ok", operator="alice")
         assert code == 0 and "ok" in out and err == ""
 
-        lines = known_hosts.read_text(encoding="utf-8").splitlines()
-        assert len(lines) == 1
-        assert lines[0].startswith(f"[127.0.0.1]:{server.port} {key_a.get_name()} ")
-
-        learned = _latest_audit("SSH_HOST_KEY_LEARNED")
-        assert learned is not None and learned[0] == "success"
-        assert str(server.port) in learned[1] and fingerprint(key_a) in learned[1]
-        assert learned[3] == "alice"
-
         code2, out2, err2 = batch_service._execute_paramiko_ssh(asset, "echo ok", operator="alice")
         assert code2 == 255
         assert "主机密钥不匹配" in err2
-        assert len(known_hosts.read_text(encoding="utf-8").splitlines()) == 1
 
         mismatch = _latest_audit("SSH_HOST_KEY_MISMATCH")
         assert mismatch is not None and mismatch[0] == "failed"
@@ -508,11 +463,10 @@ def test_tofu_learns_then_rejects_changed_host_key_end_to_end(tmp_path, monkeypa
         server.close()
 
 
-def test_batch_job_host_key_audit_uses_job_operator(tmp_path, monkeypatch):
-    known_hosts = tmp_path / "known_hosts"
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(known_hosts))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "tofu")
-    server = _LoopbackSSHServer([paramiko.RSAKey.generate(2048)])
+def test_batch_job_host_key_mismatch_audit_uses_job_operator():
+    server_key = paramiko.RSAKey.generate(2048)
+    expected_other_key = paramiko.RSAKey.generate(2048)
+    server = _LoopbackSSHServer([server_key])
     hostname = f"batch-operator-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as client:
         headers = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'username': 'admin', 'password': 'admin123'}).json()['access_token']}"}
@@ -526,6 +480,7 @@ def test_batch_job_host_key_audit_uses_job_operator(tmp_path, monkeypatch):
                 "ssh_user": "tester",
                 "auth_type": "password",
                 "ssh_password": "pw",
+                "ssh_host_key_fingerprint": fingerprint(expected_other_key),
             },
         )
         assert asset_resp.status_code == 200, asset_resp.text
@@ -552,10 +507,10 @@ def test_batch_job_host_key_audit_uses_job_operator(tmp_path, monkeypatch):
                 if status in ("completed", "partial_failed", "failed"):
                     break
                 time.sleep(0.1)
-            assert status == "completed"
+            assert status == "failed"
 
-            learned = _latest_audit("SSH_HOST_KEY_LEARNED")
-            assert learned is not None and learned[3] == "admin"
+            mismatch = _latest_audit("SSH_HOST_KEY_MISMATCH")
+            assert mismatch is not None and mismatch[3] == "admin"
         finally:
             db = SessionLocal()
             try:
@@ -571,17 +526,15 @@ def test_batch_job_host_key_audit_uses_job_operator(tmp_path, monkeypatch):
             server.close()
 
 
-def test_strict_rejects_unknown_host_end_to_end(tmp_path, monkeypatch):
-    known_hosts = tmp_path / "known_hosts"
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(known_hosts))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "strict")
+def test_unknown_host_is_rejected_end_to_end():
     server = _LoopbackSSHServer([paramiko.RSAKey.generate(2048)])
     asset = _loopback_asset(server.port)
     try:
-        code, out, err = batch_service._execute_paramiko_ssh(asset, "echo ok")
+        code, out, err = batch_service._execute_paramiko_ssh(asset, "echo ok", operator="alice")
         assert code == 255
-        assert "未知主机（strict 模式）" in err
-        assert not known_hosts.exists()
+        assert "未确认" in err
+        unknown = _latest_audit("SSH_HOST_KEY_UNKNOWN")
+        assert unknown is not None and unknown[0] == "failed" and unknown[3] == "alice"
     finally:
         server.close()
 
@@ -665,7 +618,9 @@ class _LoopbackShellServer:
         self.thread.join(timeout=5)
 
 
-def _create_ws_asset(client: TestClient, headers: dict, port: int, hostname: str) -> int:
+def _create_ws_asset(
+    client: TestClient, headers: dict, port: int, hostname: str, host_fingerprint: str = ""
+) -> int:
     resp = client.post(
         "/api/v1/cmdb/assets",
         headers=headers,
@@ -676,6 +631,7 @@ def _create_ws_asset(client: TestClient, headers: dict, port: int, hostname: str
             "ssh_user": "tester",
             "auth_type": "password",
             "ssh_password": "pw",
+            "ssh_host_key_fingerprint": host_fingerprint,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -686,8 +642,12 @@ def _delete_ws_asset(client: TestClient, headers: dict, asset_id: int) -> None:
     client.delete(f"/api/v1/cmdb/assets/{asset_id}", headers=headers)
 
 
-def _ws_ticket(client: TestClient, headers: dict) -> str:
-    resp = client.post("/api/v1/auth/ws-ticket", headers=headers)
+def _ws_ticket(client: TestClient, headers: dict, asset_id: int) -> str:
+    resp = client.post(
+        "/api/v1/auth/ws-ticket",
+        headers=headers,
+        json={"purpose": "ssh", "asset_id": asset_id},
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()["ticket"]
 
@@ -729,17 +689,15 @@ def _host_key_audit_count(action: str, target: str) -> int:
         db.close()
 
 
-def test_websocket_tofu_learn_and_cross_frame_audit(tmp_path, monkeypatch):
-    known_hosts = tmp_path / "known_hosts"
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(known_hosts))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "tofu")
-    server = _LoopbackShellServer(paramiko.RSAKey.generate(2048))
-    hostname = f"ws-tofu-{uuid.uuid4().hex[:8]}"
+def test_websocket_pinned_host_key_and_cross_frame_audit():
+    host_key = paramiko.RSAKey.generate(2048)
+    server = _LoopbackShellServer(host_key)
+    hostname = f"ws-pinned-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as client:
         headers = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'username': 'admin', 'password': 'admin123'}).json()['access_token']}"}
-        asset_id = _create_ws_asset(client, headers, server.port, hostname)
+        asset_id = _create_ws_asset(client, headers, server.port, hostname, fingerprint(host_key))
         try:
-            ticket = _ws_ticket(client, headers)
+            ticket = _ws_ticket(client, headers, asset_id)
             with client.websocket_connect(f"/ws/ssh/{asset_id}?ticket={ticket}") as ws:
                 ws.send_text("echo 世界")
                 ws.send_text("\r")
@@ -753,30 +711,22 @@ def test_websocket_tofu_learn_and_cross_frame_audit(tmp_path, monkeypatch):
             assert details[1] == "执行终端指令（按键还原，可能不完整；标记: history）: (空)"
             assert details[2] == "执行终端指令: pwd"
 
-            learned = _latest_audit("SSH_HOST_KEY_LEARNED")
-            assert learned is not None and learned[3] == "admin"
-            lines = known_hosts.read_text(encoding="utf-8").splitlines()
-            assert len(lines) == 1
-            assert lines[0].startswith(f"[127.0.0.1]:{server.port} ")
+            assert _host_key_audit_count("SSH_HOST_KEY_LEARNED", f"127.0.0.1:{server.port}") == 0
         finally:
             _delete_ws_asset(client, headers, asset_id)
             server.close()
 
 
-def test_websocket_rejects_changed_host_key(tmp_path, monkeypatch):
-    known_hosts = tmp_path / "known_hosts"
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(known_hosts))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "tofu")
+def test_websocket_rejects_changed_host_key():
     key_a = paramiko.RSAKey.generate(2048)
     key_b = paramiko.RSAKey.generate(2048)
     server = _LoopbackShellServer(key_b)
-    append_known_host(known_hosts, known_hosts_key("127.0.0.1", server.port), key_a)
     hostname = f"ws-mismatch-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as client:
         headers = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'username': 'admin', 'password': 'admin123'}).json()['access_token']}"}
-        asset_id = _create_ws_asset(client, headers, server.port, hostname)
+        asset_id = _create_ws_asset(client, headers, server.port, hostname, fingerprint(key_a))
         try:
-            ticket = _ws_ticket(client, headers)
+            ticket = _ws_ticket(client, headers, asset_id)
             with client.websocket_connect(f"/ws/ssh/{asset_id}?ticket={ticket}") as ws:
                 message = ws.receive_text()
                 assert "主机密钥不匹配" in message
@@ -786,32 +736,28 @@ def test_websocket_rejects_changed_host_key(tmp_path, monkeypatch):
             mismatch = _latest_audit("SSH_HOST_KEY_MISMATCH")
             assert mismatch is not None and mismatch[0] == "failed"
             assert fingerprint(key_a) in mismatch[1] and fingerprint(key_b) in mismatch[1]
-            assert len(known_hosts.read_text(encoding="utf-8").splitlines()) == 1
         finally:
             _delete_ws_asset(client, headers, asset_id)
             server.close()
 
 
-def test_websocket_strict_rejects_unknown_host(tmp_path, monkeypatch):
-    known_hosts = tmp_path / "known_hosts"
-    monkeypatch.setattr(settings, "KNOWN_HOSTS_FILE", str(known_hosts))
-    monkeypatch.setattr(settings, "SSH_HOST_KEY_POLICY", "strict")
+def test_websocket_rejects_unknown_host():
     server = _LoopbackShellServer(paramiko.RSAKey.generate(2048))
-    hostname = f"ws-strict-{uuid.uuid4().hex[:8]}"
+    hostname = f"ws-unknown-{uuid.uuid4().hex[:8]}"
     target = f"127.0.0.1:{server.port}"
     with TestClient(app) as client:
         headers = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'username': 'admin', 'password': 'admin123'}).json()['access_token']}"}
         asset_id = _create_ws_asset(client, headers, server.port, hostname)
         try:
-            ticket = _ws_ticket(client, headers)
+            ticket = _ws_ticket(client, headers, asset_id)
             with client.websocket_connect(f"/ws/ssh/{asset_id}?ticket={ticket}") as ws:
                 message = ws.receive_text()
-                assert "未知主机（strict 模式）" in message
+                assert "未确认" in message and "主机密钥" in message
                 with pytest.raises(WebSocketDisconnect):
                     ws.receive_text()
 
             assert _host_key_audit_count("SSH_HOST_KEY_LEARNED", target) == 0
-            assert not known_hosts.exists()
+            assert _host_key_audit_count("SSH_HOST_KEY_UNKNOWN", target) >= 1
         finally:
             _delete_ws_asset(client, headers, asset_id)
             server.close()

@@ -10,16 +10,45 @@ import asyncio
 import logging
 import os
 import signal
+import time
 
 from backend.core.config import settings
 from backend.core.database import init_db
-from backend.services.monitor_service import background_monitor_loop
 from backend.services.syslog_service import start_syslog_receiver
 
 
 async def _run() -> None:
     loop = asyncio.get_running_loop()
-    monitor_task = asyncio.create_task(background_monitor_loop())
+    heartbeat_file = os.getenv("OPS_SCHEDULER_HEARTBEAT_FILE", "/tmp/aether-scheduler-heartbeat")
+
+    def _touch_heartbeat() -> None:
+        try:
+            from pathlib import Path
+
+            Path(heartbeat_file).write_text(str(int(time.time())), encoding="utf-8")
+        except OSError:
+            logging.getLogger("aether.scheduler").exception("scheduler heartbeat write failed")
+
+    async def _monitor_with_heartbeat() -> None:
+        tick = 0
+        while True:
+            try:
+                from backend.services.log_service import broadcast_log_events
+                from backend.services.monitor_service import _run_monitor_iteration
+
+                payload = await asyncio.to_thread(_run_monitor_iteration, tick)
+                tick += 1
+                if payload is not None:
+                    await broadcast_log_events([payload])
+                _touch_heartbeat()
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                _touch_heartbeat()
+                logging.getLogger("aether.scheduler").exception("monitor loop iteration failed")
+            await asyncio.sleep(settings.COLLECT_INTERVAL_SECONDS)
+
+    monitor_task = asyncio.create_task(_monitor_with_heartbeat())
     receiver = None
     if settings.SYSLOG_ENABLED:
         receiver = await start_syslog_receiver()

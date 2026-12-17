@@ -65,12 +65,18 @@ def _create_user(role: str) -> tuple[str, str]:
     return username, password
 
 
-def _login_and_ticket(http: httpx.Client, username: str, password: str) -> str:
+def _login_and_ticket(
+    http: httpx.Client, username: str, password: str, *, purpose: str = "logs", asset_id=None
+) -> str:
     login = http.post("/api/v1/auth/login", json={"username": username, "password": password})
     assert login.status_code == 200, login.text
+    payload = {"purpose": purpose}
+    if asset_id is not None:
+        payload["asset_id"] = asset_id
     ticket = http.post(
         "/api/v1/auth/ws-ticket",
         headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+        json=payload,
     )
     assert ticket.status_code == 200, ticket.text
     return ticket.json()["ticket"]
@@ -122,8 +128,14 @@ def test_ssh_viewer_is_denied_4403_with_audit(live_server):
     sim_id, _ = _assets()
     username, password = _create_user("viewer")
     with httpx.Client(base_url=live_server, timeout=10, trust_env=False) as http:
-        ticket = _login_and_ticket(http, username, password)
-    _assert_rejected(live_server, f"/ws/ssh/{sim_id}", ticket, 4403)
+        login = http.post("/api/v1/auth/login", json={"username": username, "password": password})
+        assert login.status_code == 200
+        denied = http.post(
+            "/api/v1/auth/ws-ticket",
+            headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+            json={"purpose": "ssh", "asset_id": sim_id},
+        )
+        assert denied.status_code == 403
     audit = _ssh_denied_audit(username)
     assert audit is not None and audit[0] == "failed"
     assert "角色不足" in audit[1]
@@ -134,8 +146,13 @@ def test_ssh_operator_local_asset_is_denied_4403_with_audit(live_server, monkeyp
     monkeypatch.setattr(settings, "ALLOW_LOCAL_EXEC", True)
     username, password = _create_user("operator")
     with httpx.Client(base_url=live_server, timeout=10, trust_env=False) as http:
-        ticket = _login_and_ticket(http, username, password)
-    _assert_rejected(live_server, f"/ws/ssh/{local_id}", ticket, 4403)
+        login = http.post("/api/v1/auth/login", json={"username": username, "password": password})
+        denied = http.post(
+            "/api/v1/auth/ws-ticket",
+            headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+            json={"purpose": "ssh", "asset_id": local_id},
+        )
+        assert denied.status_code == 403
     audit = _ssh_denied_audit(username)
     assert audit is not None and audit[0] == "failed"
     assert "本机 PTY" in audit[1] or "admin" in audit[1]
@@ -145,7 +162,7 @@ def test_ssh_operator_simulated_asset_stays_open(live_server):
     sim_id, _ = _assets()
     username, password = _create_user("operator")
     with httpx.Client(base_url=live_server, timeout=10, trust_env=False) as http:
-        ticket = _login_and_ticket(http, username, password)
+        ticket = _login_and_ticket(http, username, password, purpose="ssh", asset_id=sim_id)
     with connect(_ws_url(live_server, f"/ws/ssh/{sim_id}", ticket), open_timeout=5) as ws:
         banner = ws.recv(timeout=5)
         assert "AETHER-OPS WEB SSH TERMINAL" in banner
@@ -164,7 +181,7 @@ def test_logs_ws_rejects_bogus_ticket_and_opens_with_valid_ticket(live_server):
 
     username, password = _create_user("viewer")
     with httpx.Client(base_url=live_server, timeout=10, trust_env=False) as http:
-        ticket = _login_and_ticket(http, username, password)
+        ticket = _login_and_ticket(http, username, password, purpose="logs")
     with connect(
         _ws_url(live_server, "/api/v1/observability/ws/logs", ticket),
         open_timeout=5,

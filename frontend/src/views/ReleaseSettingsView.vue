@@ -14,8 +14,8 @@ const newKey = ref('')
 const clearKey = ref(false)
 const form = reactive({
   llm_mode: 'mock',
-  llm_base_url: 'https://api.deepseek.com/v1',
-  llm_model: 'deepseek-chat',
+  llm_base_url: '',
+  llm_model: '',
   llm_temperature: '0.1',
   llm_timeout: '30',
   llm_max_steps: '6',
@@ -36,6 +36,8 @@ async function loadSettings(): Promise<void> {
     newKey.value = ''
     clearKey.value = false
   } catch (error) {
+    form.llm_base_url = ''
+    form.llm_model = ''
     ui.notify((error as Error).message, 'error')
   } finally {
     loading.value = false
@@ -64,6 +66,8 @@ async function saveSettings(): Promise<void> {
     ui.notify('发布审核 LLM 配置已保存', 'success')
     await loadSettings()
   } catch (error) {
+    form.llm_base_url = ''
+    form.llm_model = ''
     ui.notify((error as Error).message, 'error')
   } finally {
     saving.value = false
@@ -80,7 +84,7 @@ void loadSettings()
       description="发布审核模块的 OpenAI 兼容大模型接入配置（仅 admin 可见）。"
     />
 
-    <div class="glass-card max-w-4xl rounded-xl p-6">
+    <div class="surface-card max-w-4xl rounded-card p-6">
       <div class="info-callout mb-5">
         安全约束：API Key 不会由接口回传；页面留空表示保持已保存的 Key。真实大模型只能提升风险等级，
         PASS/WARN/BLOCK 的确定性底线由系统策略负责；未配置 Key 时自动使用本地确定性审核。
@@ -115,7 +119,7 @@ void loadSettings()
               <input
                 v-model="form.llm_base_url"
                 class="field-input w-full px-3 py-2 text-sm"
-                placeholder="https://api.deepseek.com/v1"
+                placeholder="填写内网模型服务地址"
                 autocomplete="off"
                 maxlength="2048"
                 required
@@ -124,7 +128,7 @@ void loadSettings()
             </label>
             <label class="field-label">
               模型名称
-              <input v-model="form.llm_model" class="field-input w-full px-3 py-2 text-sm" placeholder="deepseek-chat 或 qwen-plus" maxlength="128" required />
+              <input v-model="form.llm_model" class="field-input w-full px-3 py-2 text-sm" placeholder="填写内网模型名称" maxlength="128" required />
             </label>
             <label class="field-label">
               API Key
@@ -138,7 +142,7 @@ void loadSettings()
               />
             </label>
           </div>
-          <div class="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-400">
+          <div class="mt-3 flex flex-wrap items-center gap-3 text-xs text-ink-muted">
             <span>{{ keySet ? '当前已保存 API Key（不会回显）' : '当前未保存 API Key' }}</span>
             <label class="inline-flex items-center gap-1.5">
               <input v-model="clearKey" type="checkbox" class="h-4 w-4" />
@@ -177,7 +181,7 @@ void loadSettings()
           <button type="button" class="btn btn-secondary" :disabled="loading" @click="loadSettings">
             重新加载
           </button>
-          <span v-if="loading" class="text-xs text-slate-500">配置加载中...</span>
+          <span v-if="loading" class="text-xs text-ink-subtle">配置加载中...</span>
         </div>
       </form>
     </div>

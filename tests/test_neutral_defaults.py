@@ -90,8 +90,8 @@ def test_new_user_model_defaults_are_empty(isolated_db):
 
 
 def test_demo_seed_assets_keep_explicit_hardware_values(monkeypatch, isolated_db):
-    monkeypatch.setattr(settings, "DEMO_MODE", True)
-    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "")
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Adm1n-Strong-Pass")
     seed_initial_data(isolated_db)
 
     assets = isolated_db.query(ServerAsset).all()

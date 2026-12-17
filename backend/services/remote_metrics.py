@@ -5,8 +5,8 @@
 nproc，解析为与 psutil 同口径的指标字典。
 
 设计要点：
-- 所有 SSH 连接必须走 `ssh_hostkeys.create_ssh_client`（tofu/strict 主机密钥策略），
-  主机密钥不匹配时由 paramiko 抛 BadHostKeyException 并写 SSH_HOST_KEY_MISMATCH 审计，绝不降级。
+- 所有 SSH 连接必须走 `ssh_hostkeys.create_ssh_client`（严格资产指纹校验），
+   未知或变化的主机密钥会被拒绝并写审计，绝不降级。
 - CPU / 网络 / 磁盘 IO 是速率，需要两次采样做差。模块级按 asset_id 缓存上一次原始
   计数器与时间戳；首次采样或计数器回绕时这几项返回 None（不伪造 0 或负数）。
 - 采集在工作线程执行，**不使用任何 DB session**：入参是资产快照（纯 dict），
@@ -22,10 +22,12 @@ from typing import Dict, Optional, Tuple
 import paramiko
 
 from backend.core.config import settings
+from backend.core.redaction import redact_sensitive_text
 from backend.services.ssh_hostkeys import (
+    SSHHostKeyError,
     create_ssh_client,
     fingerprint,
-    record_host_key_learned,
+    record_host_key_error,
     record_host_key_mismatch,
 )
 from backend.services.ssh_service import exec_command_bounded, load_ssh_private_key
@@ -395,9 +397,7 @@ def _connect_and_collect(asset_snapshot: Dict) -> Dict[str, object]:
     client = create_ssh_client(
         asset_snapshot["ip"],
         asset_snapshot["port"],
-        on_learned=lambda key: record_host_key_learned(
-            "system", asset_snapshot["ip"], asset_snapshot["port"], key
-        ),
+        expected_fingerprint=asset_snapshot.get("ssh_host_key_fingerprint", ""),
     )
     try:
         timeout = _connection_timeout()
@@ -411,19 +411,35 @@ def _connect_and_collect(asset_snapshot: Dict) -> Dict[str, object]:
             "allow_agent": False,
             "look_for_keys": False,
         }
-        if asset_snapshot.get("auth_type") == "key" and asset_snapshot.get("ssh_key"):
+        if asset_snapshot.get("auth_type") == "key":
+            if not asset_snapshot.get("ssh_key"):
+                raise RuntimeError("SSH key 资产未配置私钥，拒绝连接")
             connect_kwargs["pkey"] = load_ssh_private_key(asset_snapshot["ssh_key"])
+        elif asset_snapshot.get("auth_type") == "password":
+            if not asset_snapshot.get("ssh_password"):
+                raise RuntimeError("SSH password 资产未配置密码，拒绝连接")
+            connect_kwargs["password"] = asset_snapshot["ssh_password"]
         else:
-            connect_kwargs["password"] = asset_snapshot.get("ssh_password") or ""
+            raise RuntimeError(f"不支持的远程认证类型: {asset_snapshot.get('auth_type')}")
         client.connect(**connect_kwargs)
         exit_code, out_text, err_text = exec_command_bounded(client, METRICS_SCRIPT, timeout)
         if exit_code != 0:
             # 只记录 stderr 摘要与退出码，不回显任何凭据
-            raise RuntimeError(f"采集脚本退出码 {exit_code}: {err_text.strip()[:200] or '无 stderr'}")
+            raise RuntimeError(
+                redact_sensitive_text(
+                    f"采集脚本退出码 {exit_code}: {err_text.strip()[:200] or '无 stderr'}"
+                )
+            )
         metrics, new_sample = parse_metrics(out_text, _get_prev_sample(int(asset_snapshot["id"])))
         # 先保存样本再返回：即使调用方后续写库失败，下一轮仍能正常做差
         _store_sample(int(asset_snapshot["id"]), new_sample)
         return metrics, new_sample
+    except SSHHostKeyError as exc:
+        record_host_key_error("system", asset_snapshot["ip"], asset_snapshot["port"], exc)
+        prefix = "SSH 主机密钥未确认" if exc.reason == "unknown" else "SSH 主机密钥不匹配"
+        raise HostKeyMismatchError(
+            f"{prefix}，已拒绝采集 ({asset_snapshot['ip']}:{asset_snapshot['port']})"
+        ) from exc
     except paramiko.BadHostKeyException as exc:
         # 沿用统一审计；调用方必须拒绝该资产，不得降级重试
         record_host_key_mismatch(
@@ -448,5 +464,7 @@ def collect_remote_metrics(asset_snapshot: Dict) -> Tuple[Optional[Dict[str, obj
     except HostKeyMismatchError as exc:
         return None, str(exc)
     except Exception as exc:  # 认证失败、超时、解析失败等：统一为错误摘要
-        return None, f"远程指标采集失败 ({asset_snapshot.get('ip')}:{asset_snapshot.get('port')}): {exc}"
+        return None, redact_sensitive_text(
+            f"远程指标采集失败 ({asset_snapshot.get('ip')}:{asset_snapshot.get('port')}): {exc}"
+        )
     return metrics, None

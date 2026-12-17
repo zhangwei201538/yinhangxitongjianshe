@@ -29,7 +29,7 @@ let resizeTimer: number | null = null
 
 function render(): void {
   if (!chart) return
-  chart.setOption(props.option, { notMerge: false, lazyUpdate: true })
+  chart.setOption(props.option, { notMerge: true, lazyUpdate: true })
 }
 
 function scheduleResize(): void {
@@ -67,11 +67,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="relative w-full" :class="heightClass">
     <div ref="host" class="h-full w-full"></div>
-    <div v-if="loading" class="absolute inset-0 flex items-center justify-center bg-slate-950/40 text-xs text-slate-400">
+    <div v-if="loading" class="absolute inset-0 flex items-center justify-center bg-surface/75 text-xs text-ink-muted">
       <span class="animate-pulse">正在加载遥测图表...</span>
     </div>
     <!-- 空态用不透明底色盖住残留的旧图帧，避免“空态+旧图”叠影。 -->
-    <div v-else-if="empty" class="absolute inset-0 flex items-center justify-center bg-slate-950 text-xs text-slate-400">
+    <div v-else-if="empty" class="absolute inset-0 flex items-center justify-center bg-surface text-xs text-ink-muted">
       {{ emptyText }}
     </div>
   </div>

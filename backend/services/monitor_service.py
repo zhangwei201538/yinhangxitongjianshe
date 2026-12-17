@@ -510,8 +510,8 @@ _SAMPLE_STREAM_LOGS = [
 
 
 def should_emit_demo_log_stream() -> bool:
-    """The synthetic live-log stream is demo data and follows OPS_DEMO_MODE."""
-    return bool(settings.DEMO_MODE)
+    """The synthetic live-log stream is demo data and follows OPS_SEED_DEMO."""
+    return bool(settings.SEED_DEMO)
 
 
 def _run_monitor_iteration(tick: int) -> Optional[dict]:

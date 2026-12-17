@@ -124,7 +124,7 @@ def test_user_management_and_lockout_protection():
         ok = client.post("/api/v1/users", headers=h, json={"username": name, "password": "Str0ng-pass1", "role": "viewer"})
         assert ok.status_code == 200, ok.text
         uid = ok.json()["id"]
-        assert client.post("/api/v1/users", headers=h, json={"username": name, "password": "Str0ng-pass1"}).status_code == 400
+        assert client.post("/api/v1/users", headers=h, json={"username": name, "password": "Str0ng-pass1"}).status_code == 409
         assert client.put(f"/api/v1/users/{uid}", headers=h, json={"role": "root"}).status_code == 400
 
         # new user: read-only, cannot manage users, can change own password

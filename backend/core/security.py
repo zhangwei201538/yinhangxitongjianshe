@@ -94,6 +94,7 @@ def issue_user_token(user, sid: str) -> str:
             "role": user.role,
             "typ": "access",
             "pv": password_fingerprint(user.password_hash),
+            "tv": int(getattr(user, "token_version", 0) or 0),
             "jti": secrets.token_urlsafe(16),
             "sid": sid,
         },
@@ -134,19 +135,35 @@ def is_session_revoked(sid: Optional[str]) -> bool:
     return bool(sid) and get_state_store().get(f"auth:revoked_sid:{sid}") is not None
 
 
-def issue_ws_ticket(user, sid: str) -> str:
-    """Short-lived, single-use ticket bound to the login session (sid)."""
-    jti = secrets.token_urlsafe(16)
-    return create_access_token(
-        {
-            "sub": user.username,
-            "typ": "ws",
-            "jti": jti,
-            "pv": password_fingerprint(user.password_hash),
-            "sid": sid,
-        },
-        expires_seconds=settings.WS_TICKET_SECONDS,
-    )
+def _ws_ticket_key(raw_ticket: str) -> str:
+    return f"ws:ticket:{hashlib.sha256(raw_ticket.encode('utf-8')).hexdigest()}"
+
+
+def issue_ws_ticket(
+    user,
+    sid: str,
+    *,
+    purpose: str,
+    asset_id: Optional[int] = None,
+) -> str:
+    """Issue a short-lived opaque ticket bound to user/session/purpose/asset.
+
+    The raw ticket is random and never stored server-side; only its SHA-256 key maps to
+    the claims. ``consume_ws_ticket`` pops it atomically, so replay fails immediately.
+    """
+    raw = secrets.token_urlsafe(32)
+    ttl = max(1, int(settings.WS_TICKET_SECONDS))
+    record = {
+        "sub": user.username,
+        "purpose": purpose,
+        "asset_id": asset_id,
+        "sid": sid,
+        "pv": password_fingerprint(user.password_hash),
+        "tv": int(getattr(user, "token_version", 0) or 0),
+        "exp": int(time.time()) + ttl,
+    }
+    get_state_store().set(_ws_ticket_key(raw), json.dumps(record, separators=(",", ":")), ttl)
+    return raw
 
 
 def _user_epoch_key(username: str) -> str:
@@ -172,35 +189,95 @@ class WsIdentity:
     sid: str
     epoch: int
     pv: str
+    token_version: int
+    purpose: str
+    asset_id: Optional[int]
 
 
-def consume_ws_ticket(ticket: Optional[str], db: Session) -> Optional[WsIdentity]:
-    """Validate and burn a WS ticket. Returns the bound identity or None."""
+def consume_ws_ticket(
+    ticket: Optional[str],
+    db: Session,
+    *,
+    purpose: str,
+    asset_id: Optional[int] = None,
+) -> Optional[WsIdentity]:
+    """Atomically burn and validate a WS ticket bound to purpose/asset and a real user."""
     from backend.models.models import User
 
-    payload = decode_access_token(ticket) if ticket else None
-    if not payload or payload.get("typ") != "ws" or "sub" not in payload:
+    if not ticket:
         return None
-    jti = payload.get("jti")
+    raw_record = get_state_store().pop(_ws_ticket_key(str(ticket)))
+    if not raw_record:
+        return None
+    try:
+        payload = json.loads(raw_record)
+    except (TypeError, ValueError):
+        return None
+    if payload.get("purpose") != purpose or payload.get("asset_id") != asset_id:
+        return None
+    try:
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+    except (TypeError, ValueError):
+        return None
     sid = payload.get("sid")
-    if not jti or not sid:
+    username = payload.get("sub")
+    if not sid or not username or is_session_revoked(str(sid)):
         return None
-    if is_session_revoked(str(sid)):
+    user = db.query(User).filter(User.username == username, User.is_active == True).first()  # noqa: E712
+    if not user:
         return None
-    # Atomic set-if-absent: safe across workers when Redis is configured.
-    ttl = max(1, int(payload.get("exp", time.time()) - time.time()))
-    if not get_state_store().set_if_absent(f"ws:ticket:{jti}", "1", ttl):
+    if payload.get("pv") != password_fingerprint(user.password_hash):
         return None
-    user = db.query(User).filter(User.username == payload["sub"], User.is_active == True).first()  # noqa: E712
-    if not user or payload.get("pv") != password_fingerprint(user.password_hash):
+    try:
+        if int(payload.get("tv", -1)) != int(user.token_version or 0):
+            return None
+    except (TypeError, ValueError):
+        return None
+    if (user.role or "") not in ROLE_LEVEL:
         return None
     return WsIdentity(
         username=user.username,
-        role=user.role or "viewer",
+        role=user.role,
         sid=str(sid),
         epoch=current_user_security_epoch(user.username),
         pv=password_fingerprint(user.password_hash),
+        token_version=int(user.token_version or 0),
+        purpose=purpose,
+        asset_id=asset_id,
     )
+
+
+def _viewer_mutation_allowed(path: str) -> bool:
+    return path in {
+        "/api/v1/users/me/change-password",
+        "/api/v1/auth/ws-ticket",
+    }
+
+
+def _record_denied(
+    db: Session,
+    user,
+    request: Request,
+    detail: str,
+    action: str = "PERMISSION_DENIED",
+) -> None:
+    try:
+        from backend.services.audit_service import record_audit
+
+        record_audit(
+            db,
+            username=user.username,
+            module="AUTH",
+            action=action,
+            target=f"{request.method} {request.url.path}",
+            detail=detail,
+            client_ip=request.client.host if request.client else "127.0.0.1",
+            status="failed",
+        )
+    except Exception:
+        # Authorization must still fail closed if the audit sink is unavailable.
+        db.rollback()
 
 
 def get_current_user(
@@ -246,6 +323,30 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="密码已变更，请重新登录",
         )
+    if int(payload.get("tv", -1)) != int(getattr(user, "token_version", 0) or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="会话凭据已失效，请重新登录",
+        )
+    if (user.role or "") not in ROLE_LEVEL:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="账号角色无效，请联系管理员",
+        )
+    # Global read-only guarantee: viewer can never mutate business data through any router.
+    if user.role == "viewer" and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if not _viewer_mutation_allowed(request.url.path):
+            _record_denied(
+                db,
+                user,
+                request,
+                "viewer 为只读角色，禁止执行写操作",
+                action="ROLE_DENIED",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="权限不足：viewer 为只读角色，不能写入数据",
+            )
     # Used by /auth/ws-ticket to bind the WS session to this login session.
     user.auth_sid = str(sid)
     return user
@@ -261,8 +362,18 @@ def role_at_least(role: Optional[str], minimum: str) -> bool:
 def require_role(minimum: str):
     """RBAC dependency factory: viewer < operator < admin (role read from DB, not the token)."""
 
-    def _dep(user=Depends(get_current_user)):
+    def _dep(
+        request: Request,
+        db: Session = Depends(get_db),
+        user=Depends(get_current_user),
+    ):
         if not role_at_least(user.role, minimum):
+            _record_denied(
+                db,
+                user,
+                request,
+                f"角色 {user.role} 无权访问需要 {minimum} 及以上的操作",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"权限不足：该操作需要 {minimum} 及以上角色，当前角色为 {user.role}",

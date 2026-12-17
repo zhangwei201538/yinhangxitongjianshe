@@ -26,14 +26,15 @@ except ImportError:
 import paramiko
 from fastapi import WebSocket, WebSocketDisconnect
 
-from backend.core.config import settings
 from backend.core.database import SessionLocal
+from backend.core.redaction import looks_like_secret_input, redact_sensitive_text
 from backend.models.models import ServerAsset
 from backend.services.audit_service import record_audit
 from backend.services.ssh_hostkeys import (
+    SSHHostKeyError,
     create_ssh_client,
     fingerprint,
-    record_host_key_learned,
+    record_host_key_error,
     record_host_key_mismatch,
 )
 from backend.services.terminal_audit import (
@@ -68,6 +69,10 @@ def _audit_ssh_cmd(
     markers: Sequence[str] = (),
 ):
     clean = cmd.strip()
+    if looks_like_secret_input(clean):
+        # Never record password-like input, private keys, bearer tokens or URL credentials.
+        clean = "[疑似密码/密钥输入，已省略]"
+        markers = tuple(markers)
     if source == "bash_history":
         if not clean:
             return
@@ -227,8 +232,11 @@ async def handle_local_pty_session(
     guard: Optional[SessionGuard] = None,
 ):
     """Real interactive PTY shell on the local host with low-latency bidirectional WebSocket relay."""
-    if pty is None:
-        await handle_simulated_ssh_session(websocket, asset, username, client_ip, guard)
+    if pty is None or fcntl is None or termios is None:
+        await websocket.send_text(
+            "\x1b[1;31m[PTY ERROR] 当前平台不支持本地 PTY，无法打开本机交互终端\x1b[0m\r\n"
+        )
+        await websocket.close(code=4400, reason="当前平台不支持本地 PTY")
         return
 
     master_fd, slave_fd = pty.openpty()
@@ -411,10 +419,17 @@ async def handle_local_pty_session(
 
 def load_ssh_private_key(key_text: str):
     """Load an SSH private key supporting Ed25519, ECDSA, and RSA formats."""
+    if not (key_text or "").strip():
+        raise ValueError("SSH 私钥为空，拒绝连接")
     last_exc = None
     for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
         try:
             return cls.from_private_key(io.StringIO(key_text))
+        except paramiko.PasswordRequiredException as exc:
+            # Never retry with an empty password: encrypted keys are an explicit error.
+            raise ValueError(
+                "SSH 私钥已加密，当前版本不支持带口令的加密私钥；请改用未加密专用密钥或密钥代理方案"
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
     raise ValueError(f"无法解析 SSH 私钥 (支持 Ed25519/ECDSA/RSA): {last_exc}")
@@ -505,7 +520,7 @@ def _open_paramiko_shell(asset: ServerAsset, username: str):
     client = create_ssh_client(
         asset.ip,
         asset.port,
-        on_learned=lambda key: record_host_key_learned(username, asset.ip, asset.port, key),
+        expected_fingerprint=getattr(asset, "ssh_host_key_fingerprint", ""),
     )
     try:
         kwargs = {
@@ -516,10 +531,16 @@ def _open_paramiko_shell(asset: ServerAsset, username: str):
             "allow_agent": False,
             "look_for_keys": False,
         }
-        if asset.auth_type == "key" and asset.ssh_key:
+        if asset.auth_type == "key":
+            if not asset.ssh_key:
+                raise ValueError("SSH key 资产未配置私钥，拒绝连接")
             kwargs["pkey"] = load_ssh_private_key(asset.ssh_key)
+        elif asset.auth_type == "password":
+            if not asset.ssh_password:
+                raise ValueError("SSH password 资产未配置密码，拒绝连接")
+            kwargs["password"] = asset.ssh_password
         else:
-            kwargs["password"] = asset.ssh_password or ""
+            raise ValueError(f"不支持的远程认证类型: {asset.auth_type}")
         client.connect(**kwargs)
         chan = client.invoke_shell(term="xterm-256color", width=120, height=32)
         chan.setblocking(False)
@@ -546,6 +567,22 @@ async def handle_paramiko_ssh_session(
     client = None
     try:
         client, chan = await asyncio.to_thread(_open_paramiko_shell, asset, username)
+    except SSHHostKeyError as exc:
+        await asyncio.to_thread(record_host_key_error, username, asset.ip, asset.port, exc)
+        if exc.reason == "unknown":
+            message = (
+                f"[SSH HOST KEY ERROR] 未知/未确认的主机密钥，已拒绝连接 "
+                f"({asset.ip}:{asset.port}; 实际指纹={exc.actual_fingerprint})"
+            )
+        else:
+            message = (
+                "[SSH HOST KEY ERROR] 主机密钥不匹配，可能存在中间人攻击 "
+                f"({asset.ip}:{asset.port}; 期望指纹={exc.expected_fingerprint}; "
+                f"实际指纹={exc.actual_fingerprint})"
+            )
+        await websocket.send_text(f"\x1b[1;31m{message}\x1b[0m\r\n")
+        await websocket.close()
+        return
     except paramiko.BadHostKeyException as exc:
         await asyncio.to_thread(
             record_host_key_mismatch, username, asset.ip, asset.port, exc.expected_key, exc.key
@@ -558,19 +595,15 @@ async def handle_paramiko_ssh_session(
         await websocket.close()
         return
     except paramiko.SSHException as exc:
-        if settings.SSH_HOST_KEY_POLICY == "strict" and "not found in known_hosts" in str(exc):
-            message = (
-                f"[SSH CONNECTION ERROR] 未知主机（strict 模式），已拒绝连接 {asset.ip}:{asset.port}；"
-                "请先维护 known_hosts 或切换 OPS_SSH_HOST_KEY_POLICY=tofu"
-            )
-        else:
-            message = f"[SSH CONNECTION ERROR] 无法连接到 {asset.ip}:{asset.port} -> {exc}"
+        message = redact_sensitive_text(f"[SSH CONNECTION ERROR] 无法连接到 {asset.ip}:{asset.port} -> {exc}")
         await websocket.send_text(f"\x1b[1;31m{message}\x1b[0m\r\n")
         await websocket.close()
         return
     except Exception as exc:
         await websocket.send_text(
-            f"\x1b[1;31m[SSH CONNECTION ERROR] 无法连接到 {asset.ip}:{asset.port} -> {exc}\x1b[0m\r\n"
+            "\x1b[1;31m"
+            + redact_sensitive_text(f"[SSH CONNECTION ERROR] 无法连接到 {asset.ip}:{asset.port} -> {exc}")
+            + "\x1b[0m\r\n"
         )
         await websocket.close()
         return

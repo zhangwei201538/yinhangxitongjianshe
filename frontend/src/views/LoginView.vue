@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Radar } from '@lucide/vue'
+import { Moon, Radar, Sun } from '@lucide/vue'
+import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { safeNextPath } from '@/utils/auth'
@@ -10,6 +11,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const ui = useUiStore()
+const appContext = useAppContextStore()
 
 const form = reactive({ username: '', password: '' })
 const errors = reactive({ username: '', password: '' })
@@ -70,17 +72,29 @@ function fillDemoAccount(username: string, password: string): void {
 
 <template>
   <div class="auth-shell">
+    <div class="fixed right-4 top-4 z-10">
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm inline-flex items-center gap-1.5"
+        @click="appContext.toggleTheme()"
+      >
+        <Moon v-if="appContext.theme === 'light'" class="h-3.5 w-3.5" />
+        <Sun v-else class="h-3.5 w-3.5" />
+        <span>{{ appContext.theme === 'light' ? '切换深色值班' : '切换金融浅色' }}</span>
+      </button>
+    </div>
+
     <div class="flex flex-col items-center gap-1.5">
       <div class="brand-mark flex h-10 w-10 items-center justify-center rounded-lg">
-        <Radar class="h-5 w-5 text-brand-300" aria-hidden="true" />
+        <Radar class="h-5 w-5 text-ink-brand" aria-hidden="true" />
       </div>
-      <div class="text-lg font-bold tracking-wide text-slate-50">AETHER-OPS</div>
-      <div class="text-xs text-slate-500">可观测性 · 运维管控 · 发布审核</div>
+      <div class="text-lg font-bold tracking-wide text-ink-strong">银智研运 · BankOps</div>
+      <div class="text-xs text-ink-muted">统一银行研发运维一体化平台 · 可观测性 · CMDB · 发布审核</div>
     </div>
 
     <section class="auth-card" aria-label="登录">
-      <h1 class="text-xl font-semibold tracking-tight text-slate-50">登录控制台</h1>
-      <p class="mt-1 text-xs leading-5 text-slate-400">使用已授权账号访问 AETHER-OPS。</p>
+      <h1 class="text-xl font-semibold tracking-tight text-ink-strong">登录控制台</h1>
+      <p class="mt-1 text-xs leading-5 text-ink-muted">使用已授权账号访问银智研运控制台。</p>
 
       <form v-if="auth.localLoginEnabled" class="mt-6 space-y-4" @submit.prevent="submit">
         <label for="login-username" class="field-label">
@@ -98,7 +112,7 @@ function fillDemoAccount(username: string, password: string): void {
             :aria-describedby="errors.username ? 'login-username-error' : undefined"
           />
         </label>
-        <p v-if="errors.username" id="login-username-error" class="-mt-2 text-xs text-rose-300" role="alert">{{ errors.username }}</p>
+        <p v-if="errors.username" id="login-username-error" class="-mt-2 text-xs text-status-danger" role="alert">{{ errors.username }}</p>
         <label for="login-password" class="field-label">
           安全密码
           <input
@@ -113,8 +127,8 @@ function fillDemoAccount(username: string, password: string): void {
             :aria-describedby="errors.password ? 'login-password-error' : undefined"
           />
         </label>
-        <p v-if="errors.password" id="login-password-error" class="-mt-2 text-xs text-rose-300" role="alert">{{ errors.password }}</p>
-        <p v-if="loginError" id="login-form-error" role="alert" class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-5 text-rose-300">
+        <p v-if="errors.password" id="login-password-error" class="-mt-2 text-xs text-status-danger" role="alert">{{ errors.password }}</p>
+        <p v-if="loginError" id="login-form-error" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs leading-5 text-status-danger">
           {{ loginError }}
         </p>
         <button type="submit" :disabled="loading" class="btn btn-primary w-full py-2.5 text-sm">
@@ -122,35 +136,35 @@ function fillDemoAccount(username: string, password: string): void {
         </button>
       </form>
 
-      <div v-else class="mt-5 space-y-3 rounded-lg border border-brand-500/25 bg-brand-500/5 p-4 text-xs text-slate-300">
-        <p class="font-medium text-brand-200">当前已启用 {{ auth.aamProviderName }} 强制登录</p>
-        <p class="leading-5 text-slate-400">本地口令登录已停用，请通过 AAM 统一身份验证进入系统。</p>
-        <p v-if="loginError" role="alert" class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 leading-5 text-rose-300">{{ loginError }}</p>
+      <div v-else class="info-callout mt-5 space-y-3">
+        <p class="font-medium text-ink-strong">当前已启用 {{ auth.aamProviderName }} 强制登录</p>
+        <p class="leading-5 text-ink-muted">本地口令登录已停用，请通过 AAM 统一身份验证进入系统。</p>
+        <p v-if="loginError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 leading-5 text-status-danger">{{ loginError }}</p>
       </div>
 
-      <div v-if="auth.aamEnabled" class="mt-6 space-y-3 border-t border-slate-800 pt-5">
-        <div class="flex items-center gap-3 text-xs text-slate-500">
-          <span class="h-px flex-1 bg-slate-800"></span>
+      <div v-if="auth.aamEnabled" class="mt-6 space-y-3 border-t border-line pt-5">
+        <div class="flex items-center gap-3 text-xs text-ink-subtle">
+          <span class="h-px flex-1 bg-line"></span>
           统一身份验证
-          <span class="h-px flex-1 bg-slate-800"></span>
+          <span class="h-px flex-1 bg-line"></span>
         </div>
         <a :href="aamLoginHref" class="btn btn-secondary w-full py-2.5 text-sm" data-testid="aam-login">
           使用 {{ auth.aamProviderName }} 登录
         </a>
-        <p class="text-center text-xs leading-5 text-slate-500">
+        <p class="text-center text-xs leading-5 text-ink-subtle">
           登录将在 {{ auth.aamProviderName }} 完成授权，并在本系统创建受 RBAC 约束的本地会话。
         </p>
       </div>
 
-      <div v-if="auth.demoMode && auth.localLoginEnabled" class="mt-6 border-t border-slate-800 pt-4">
-        <div class="mb-2 text-xs text-slate-500">演示账号快速填充</div>
+      <div v-if="auth.demoMode && auth.localLoginEnabled" class="mt-6 border-t border-line pt-4">
+        <div class="mb-2 text-xs text-ink-subtle">演示账号快速填充</div>
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn btn-ghost btn-sm" @click="fillDemoAccount('admin', 'admin123')">admin</button>
-          <button type="button" class="btn btn-ghost btn-sm" @click="fillDemoAccount('sre_ops', 'ops123456')">sre_ops</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="fillDemoAccount('admin', 'admin123')">admin</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="fillDemoAccount('sre_ops', 'ops123456')">sre_ops</button>
         </div>
       </div>
     </section>
 
-    <p class="text-xs text-slate-600">登录与操作将写入统一安全审计</p>
+    <p class="text-xs text-ink-subtle">登录与操作将写入统一安全审计</p>
   </div>
 </template>

@@ -1,5 +1,7 @@
+import time
 import uuid
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend.core.database import SessionLocal
@@ -7,6 +9,7 @@ from backend.core.security import hash_password
 from backend.main import app
 from backend.models.bank_platform import AppPermission
 from backend.models.models import ServerAsset, User
+from backend.services.registry_service import promote_image
 
 
 def _login(client: TestClient, username: str, password: str) -> dict:
@@ -15,7 +18,19 @@ def _login(client: TestClient, username: str, password: str) -> dict:
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
 
 
-def _create_user(username: str, password: str = "Pass1234!", role: str = "viewer") -> int:
+def _settled(client: TestClient, headers: dict, run_id: int) -> dict:
+    """Poll the run until the background executor leaves it alone (status is no longer `running`)."""
+    deadline = time.monotonic() + 15
+    detail: dict = {}
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/pipelines/runs/{run_id}", headers=headers).json()
+        if detail.get("status") != "running":
+            return detail
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} did not settle: {detail.get('status')}")
+
+
+def _create_user(username: str, password: str = "Pass1234!", role: str = "operator") -> int:
     db = SessionLocal()
     try:
         user = db.query(User).filter(User.username == username).first()
@@ -311,8 +326,8 @@ def test_promote_preserves_digest_and_rejects_mismatch():
         assert r_pre2.status_code == 201, r_pre2.text
         pre_img2_id = r_pre2.json()["target_image_id"]
 
-        # Attempting to promote v2 using v1's frozen bundle must be rejected (digest mismatch -> 400)
-        r_mismatch = client.post(
+        # The standalone endpoint must never reach prod: there is no ops-approval record behind it.
+        r_direct_prod = client.post(
             "/api/v1/registries/promote",
             headers=ops_headers,
             json={
@@ -322,25 +337,78 @@ def test_promote_preserves_digest_and_rejects_mismatch():
                 "bundle_id": bundle_id,
             },
         )
-        assert r_mismatch.status_code == 400, r_mismatch.text
+        assert r_direct_prod.status_code == 403, r_direct_prod.text
 
-        # Promoting v1 with its matching frozen bundle succeeds and preserves digest
-        r_prod = client.post(
-            "/api/v1/registries/promote",
-            headers=ops_headers,
+        # Prod promotion only happens inside an approved pipeline run. Build one and stop it
+        # right after ops approval so the prod promotion step is the next thing to run.
+        r_pipe = client.post(
+            "/api/v1/pipelines",
+            headers=admin_headers,
             json={
                 "app_id": app_id,
-                "source_image_id": pre_img1_id,
-                "target_env": "prod",
-                "bundle_id": bundle_id,
-                "expected_digest": digest_v1,
+                "name": f"digest-mismatch-{suffix}",
+                "template_key": "bank_paas_standard",
             },
         )
-        assert r_prod.status_code == 201, r_prod.text
-        prod_prom = r_prod.json()
-        assert prod_prom["image_digest"] == digest_v1
-        assert prod_prom["bundle_id"] == bundle_id
-        assert prod_prom["target_env"] == "prod"
+        assert r_pipe.status_code == 201, r_pipe.text
+        pipeline_id = r_pipe.json()["id"]
+
+        r_run = client.post(
+            f"/api/v1/pipelines/{pipeline_id}/runs",
+            headers=dev_headers,
+            json={"version_ref": "v2.1.1", "change_summary": "v2 晋级", "change_doc": "无额外参数变更"},
+        )
+        assert r_run.status_code == 201, r_run.text
+        run_id = r_run.json()["id"]
+        # The run promoted v2 to preprod itself; point the run's preprod image at v1's bundle target
+        # is not possible, so a mismatch arises naturally: the bundle was frozen for v1's digest.
+        assert _settled(client, dev_headers, run_id)["status"] == "waiting_qa"
+        r_qa = client.post(
+            f"/api/v1/pipelines/runs/{run_id}/qa-signoff",
+            headers=qa_headers,
+            json={"comment": "签核 v2"},
+        )
+        assert r_qa.status_code == 200, r_qa.text
+        v2_bundle_id = r_qa.json()["bundle_id"]
+
+        # The service-level digest check still guards promotions that do not go through the
+        # standalone endpoint: v1's image paired with v2's bundle must be rejected.
+        db = SessionLocal()
+        try:
+            ops_user = db.query(User).filter(User.username == f"prom_ops_{suffix}").first()
+            try:
+                promote_image(
+                    db,
+                    app_id=app_id,
+                    source_image_id=pre_img1_id,
+                    target_env="prod",
+                    actor=ops_user,
+                    bundle_id=v2_bundle_id,
+                )
+                raise AssertionError("digest mismatch must be rejected")
+            except HTTPException as exc:
+                assert exc.status_code == 400
+        finally:
+            db.close()
+
+        # Matching digest + its own frozen bundle promotes and preserves the digest
+        db = SessionLocal()
+        try:
+            ops_user = db.query(User).filter(User.username == f"prom_ops_{suffix}").first()
+            prom_ok = promote_image(
+                db,
+                app_id=app_id,
+                source_image_id=pre_img1_id,
+                target_env="prod",
+                actor=ops_user,
+                bundle_id=bundle_id,
+                expected_digest=digest_v1,
+            )
+            assert prom_ok.image_digest == digest_v1
+            assert prom_ok.bundle_id == bundle_id
+            assert prom_ok.target_env == "prod"
+        finally:
+            db.close()
 
         # Verify prod image list contains the promoted image with identical digest
         r_list = client.get(
@@ -353,13 +421,13 @@ def test_promote_preserves_digest_and_rejects_mismatch():
         assert prod_images[0]["image_digest"] == digest_v1
         assert prod_images[0]["source_image_id"] == pre_img1_id
 
-        # Verify promotion audit trail
+        # Verify promotion audit trail: dev->preprod (v1), dev->preprod (v2), run's dev->preprod, preprod->prod
         r_proms = client.get(
             f"/api/v1/registries/promotions?app_id={app_id}",
             headers=ops_headers,
         )
         assert r_proms.status_code == 200, r_proms.text
-        assert len(r_proms.json()) == 3
+        assert len(r_proms.json()) == 4
 
 
 def test_qa_secondary_diff_and_frozen_bundle_contains_three_mandatory_sections():

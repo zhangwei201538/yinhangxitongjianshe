@@ -2,37 +2,31 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Activity,
   Bell,
-  BookOpen,
-  Boxes,
   CheckCheck,
   ChevronDown,
   ClipboardList,
-  GitBranch,
   Globe,
   KeyRound,
-  Layers,
-  LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   Moon,
-  Package,
-  Search,
-  Server,
-  ShieldCheck,
   Sun,
   X,
 } from '@lucide/vue'
 import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
 import PermissionRequestModal from '@/components/PermissionRequestModal.vue'
+import AppPicker from '@/components/shared/AppPicker.vue'
+import EnvSwitch from '@/components/shared/EnvSwitch.vue'
+import { useCapabilities } from '@/composables/useCapabilities'
 import { usePolling } from '@/composables/usePolling'
+import { GOVERNANCE_NAV, INFRA_SUBTABS, TOP_DOMAINS, type TopDomainItem } from '@/navigation'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useSystemStore } from '@/stores/system'
 import { useUiStore } from '@/stores/ui'
-import type { BankEnv, NotificationItem } from '@/api/bankPlatform'
+import type { NotificationItem } from '@/api/bankPlatform'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +34,7 @@ const auth = useAuthStore()
 const system = useSystemStore()
 const ui = useUiStore()
 const appContext = useAppContextStore()
+useCapabilities()
 
 const mobileRailOpen = ref(false)
 const notificationDrawerOpen = ref(false)
@@ -47,74 +42,19 @@ const avatarMenuOpen = ref(false)
 const changePwOpen = ref(false)
 const permModalOpen = ref(false)
 const permModalTab = ref<'apply' | 'mine'>('apply')
-const appSearchKeyword = ref('')
 const avatarMenuRef = ref<HTMLElement | null>(null)
 
-interface TopDomainItem {
-  id: string
-  label: string
-  to: string
-  icon: unknown
-  matchPrefixes: string[]
-}
-
-const TOP_DOMAINS: TopDomainItem[] = [
-  { id: 'dashboard', label: '总览', to: '/dashboard', icon: LayoutDashboard, matchPrefixes: ['/dashboard'] },
-  { id: 'apps', label: '应用中心', to: '/apps', icon: Boxes, matchPrefixes: ['/apps'] },
-  {
-    id: 'dev-release',
-    label: '研发发布',
-    to: '/dev-release',
-    icon: GitBranch,
-    matchPrefixes: ['/dev-release', '/release-audit'],
-  },
-  { id: 'registries', label: '镜像仓库', to: '/registries', icon: Layers, matchPrefixes: ['/registries'] },
-  {
-    id: 'monitor-collab',
-    label: '监控协同',
-    to: '/monitor-collab',
-    icon: Activity,
-    matchPrefixes: ['/monitor-collab', '/observability', '/alerts', '/collaborations'],
-  },
-  {
-    id: 'infra',
-    label: '基础设施',
-    to: '/cmdb',
-    icon: Server,
-    matchPrefixes: ['/cmdb', '/ssh', '/batch'],
-  },
-  { id: 'wiki', label: '业务 Wiki', to: '/wiki', icon: BookOpen, matchPrefixes: ['/wiki'] },
-  { id: 'packages', label: '软件制品库', to: '/packages', icon: Package, matchPrefixes: ['/packages'] },
-]
-
-const INFRA_SUBTABS = [
-  { label: 'CMDB 资产', to: '/cmdb' },
-  { label: 'Web SSH 终端', to: '/ssh' },
-  { label: '批量自动化运维', to: '/batch' },
-]
-
-const ENV_SWITCH_ITEMS: Array<{ value: BankEnv; label: string; activeClass: string }> = [
-  { value: 'dev', label: 'DEV', activeClass: 'env-pill-dev' },
-  { value: 'preprod', label: 'PREPROD', activeClass: 'env-pill-preprod' },
-  { value: 'prod', label: 'PROD', activeClass: 'env-pill-prod' },
-]
-
-const canSeeGovernance = computed(() => auth.isAdmin || auth.isOperator)
-
-const isInfraSection = computed(() =>
-  ['/cmdb', '/ssh', '/batch'].some((prefix) => route.path.startsWith(prefix)),
+const canSeeGovernance = computed(() =>
+  GOVERNANCE_NAV.minRole ? auth.can(GOVERNANCE_NAV.minRole) : auth.isAdmin || auth.isOperator,
 )
 
-const filteredApps = computed(() => {
-  const kw = appSearchKeyword.value.trim().toLowerCase()
-  if (!kw) return appContext.authorizedApps
-  return appContext.authorizedApps.filter(
-    (app) =>
-      app.name.toLowerCase().includes(kw) ||
-      app.code.toLowerCase().includes(kw) ||
-      (app.department || '').toLowerCase().includes(kw),
-  )
-})
+const visibleInfraSubtabs = computed(() =>
+  INFRA_SUBTABS.filter((tab) => auth.can(tab.minRole)),
+)
+
+const isInfraSection = computed(() =>
+  INFRA_SUBTABS.some((tab) => route.path === tab.to || route.path.startsWith(`${tab.to}/`)),
+)
 
 const userDisplayName = computed(() => auth.user?.full_name || auth.user?.username || '值班用户')
 const userInitial = computed(() => userDisplayName.value.slice(0, 1).toUpperCase())
@@ -156,10 +96,32 @@ async function handleNotificationClick(item: NotificationItem): Promise<void> {
     await appContext.markRead(item.id)
   }
   notificationDrawerOpen.value = false
-  if (item.link_path) {
-    const target = item.link_path.startsWith('/collaborations') ? '/monitor-collab' : item.link_path
-    void router.push(target)
+  const raw = (item.link_path || '').trim()
+  if (!raw) return
+  if (raw.includes('panel=permission-requests')) {
+    openPermissionModal('mine')
+    void router.push(raw)
+    return
   }
+  const collabMatch = /^\/collaborations\/(\d+)/.exec(raw)
+  if (collabMatch) {
+    void router.push({ path: '/monitor-collab', query: { tab: 'collab', collab: collabMatch[1] } })
+    return
+  }
+  if (raw.startsWith('/collaborations')) {
+    void router.push({ path: '/monitor-collab', query: { tab: 'collab' } })
+    return
+  }
+  const runMatch = /^\/pipelines\/(?:runs\/)?(\d+)/.exec(raw)
+  if (runMatch) {
+    void router.push({ path: '/dev-release', query: { tab: 'pipeline', run: runMatch[1] } })
+    return
+  }
+  if (raw.startsWith('/permissions')) {
+    void router.push({ path: '/governance', query: { tab: 'approve' } })
+    return
+  }
+  void router.push(raw)
 }
 
 async function handleLogout(): Promise<void> {
@@ -185,9 +147,13 @@ function handleDocumentClick(event: MouseEvent): void {
   }
 }
 
-// Keep global KPIs and notifications fresh while visible.
-usePolling(() => system.loadOverview(), 5000)
-usePolling(() => appContext.refreshNotifications(), 15000)
+// Keep global KPIs and notifications fresh while visible and authenticated.
+usePolling(() => {
+  if (auth.isAuthenticated) void system.loadOverview()
+}, 5000)
+usePolling(() => {
+  if (auth.isAuthenticated) void appContext.refreshNotifications()
+}, 15000)
 
 onMounted(() => {
   void appContext.refreshApps()
@@ -199,11 +165,16 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => route.fullPath,
-  () => {
+  () => [route.fullPath, route.query?.panel],
+  ([, panel]) => {
     mobileRailOpen.value = false
     avatarMenuOpen.value = false
+    if (panel === 'permission-requests') {
+      permModalTab.value = 'mine'
+      permModalOpen.value = true
+    }
   },
+  { immediate: true },
 )
 </script>
 
@@ -219,12 +190,12 @@ watch(
     <!-- Top Primary Navigation (52px) -->
     <header
       data-testid="top-primary-nav"
-      class="sticky top-0 z-30 flex h-[52px] items-center justify-between gap-2 border-b border-line bg-surface px-3 shadow-card"
+      class="sticky top-0 z-30 flex h-[var(--shell-header-height)] items-center justify-between gap-2 border-b border-line bg-surface px-3 shadow-card"
     >
-      <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5">
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-control border border-line text-ink-muted hover:bg-surface-hover lg:hidden"
+          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-control border border-line text-ink-muted hover:bg-surface-hover lg:hidden"
           aria-label="展开应用列表"
           @click="mobileRailOpen = !mobileRailOpen"
         >
@@ -234,26 +205,26 @@ watch(
         <!-- Brand Mark -->
         <RouterLink
           to="/dashboard"
-          class="mr-2 flex shrink-0 items-center gap-2 rounded-control px-1.5 py-1 text-ink-strong"
+          class="mr-1 flex shrink-0 items-center gap-2 rounded-control px-1 py-1 text-ink-strong"
         >
           <span
             class="flex h-7 w-7 items-center justify-center rounded-control bg-brand-600 font-mono text-xs font-bold text-white"
           >
             BL
           </span>
-          <div class="hidden leading-tight xl:block">
+          <div class="hidden leading-tight 2xl:block">
             <div class="text-xs font-semibold tracking-tight text-ink-strong">银行研发运维平台</div>
             <div class="font-mono text-[10px] text-ink-subtle">BANK LEDGER PRO</div>
           </div>
         </RouterLink>
 
         <!-- 8 Core Functional Domains -->
-        <nav aria-label="主功能导航" class="flex items-center gap-0.5 overflow-x-auto">
+        <nav aria-label="主功能导航" class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           <RouterLink
             v-for="item in TOP_DOMAINS"
             :key="item.id"
             :to="item.to"
-            class="flex shrink-0 items-center gap-1.5 rounded-control px-2.5 py-1.5 text-xs font-medium transition-colors"
+            class="flex shrink-0 items-center gap-1 rounded-control px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors"
             :class="
               isDomainActive(item)
                 ? 'bg-brand-600 text-white'
@@ -271,17 +242,18 @@ watch(
         <!-- Governance Entry (Admin / Approver) -->
         <RouterLink
           v-if="canSeeGovernance"
-          to="/governance"
+          :to="GOVERNANCE_NAV.to"
           data-testid="governance-link"
-          class="hidden items-center gap-1 rounded-control border px-2.5 py-1.5 text-xs font-medium transition-colors md:inline-flex"
+          class="hidden items-center gap-1 rounded-control border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors md:inline-flex"
           :class="
-            route.path.startsWith('/governance') || route.path.startsWith('/users') || route.path.startsWith('/audit')
+            isDomainActive(GOVERNANCE_NAV)
               ? 'border-brand-600 bg-brand-50 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300'
               : 'border-line bg-surface-raised text-ink-muted hover:bg-surface-hover hover:text-ink-strong'
           "
         >
-          <ShieldCheck class="h-3.5 w-3.5" />
-          <span>安全与治理</span>
+          <component :is="GOVERNANCE_NAV.icon" class="h-3.5 w-3.5" />
+          <span class="hidden xl:inline">{{ GOVERNANCE_NAV.label }}</span>
+          <span class="xl:hidden">治理</span>
         </RouterLink>
 
         <!-- @ Notifications Badge -->
@@ -331,7 +303,7 @@ watch(
             >
               {{ userInitial }}
             </span>
-            <span class="hidden max-w-[96px] truncate font-medium text-ink-strong sm:inline">
+            <span class="hidden max-w-[160px] truncate font-medium text-ink-strong sm:inline">
               {{ userDisplayName }}
             </span>
             <ChevronDown class="h-3.5 w-3.5 text-ink-subtle" />
@@ -421,95 +393,10 @@ watch(
       <aside
         data-testid="left-app-rail"
         aria-label="左侧应用菜单"
-        class="fixed bottom-0 left-0 top-[52px] z-20 flex w-[240px] shrink-0 flex-col border-r border-line bg-surface-raised transition-transform lg:static lg:translate-x-0"
+        class="fixed bottom-0 left-0 top-[var(--shell-header-height)] z-20 flex w-[var(--shell-sidebar-width)] shrink-0 flex-col border-r border-line bg-surface-raised transition-transform lg:static lg:translate-x-0"
         :class="mobileRailOpen ? 'translate-x-0' : '-translate-x-full'"
       >
-        <!-- App Filter Input -->
-        <div class="border-b border-line p-2.5">
-          <div class="relative">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
-            <input
-              v-model="appSearchKeyword"
-              type="search"
-              data-testid="app-rail-search"
-              placeholder="筛选应用名称 / 编码..."
-              class="cyber-input w-full rounded-control py-1.5 pl-8 pr-2.5 text-xs"
-            />
-          </div>
-        </div>
-
-        <div class="flex-1 overflow-y-auto p-2">
-          <!-- Fixed Top Item: Global View -->
-          <button
-            type="button"
-            data-testid="app-rail-global"
-            class="mb-2 flex w-full items-center gap-2 rounded-control border px-2.5 py-2 text-left text-xs font-medium transition-colors"
-            :class="
-              appContext.selectedAppId === null
-                ? 'border-brand-600/30 bg-brand-600/10 text-ink-brand'
-                : 'border-transparent text-ink hover:bg-surface-hover'
-            "
-            @click="appContext.selectApp(null)"
-          >
-            <Globe class="h-4 w-4 shrink-0" />
-            <span class="truncate">全局视角</span>
-            <span class="tabular-mono ml-auto text-[10px] text-ink-subtle">
-              {{ appContext.authorizedApps.length }}
-            </span>
-          </button>
-
-          <!-- Authorized Apps Section -->
-          <div class="mb-1.5 flex items-center justify-between px-2 pt-1 text-[11px] font-medium text-ink-subtle">
-            <span>我的授权应用</span>
-            <span class="tabular-mono">{{ filteredApps.length }}</span>
-          </div>
-
-          <div v-if="appContext.loadingApps && appContext.authorizedApps.length === 0" class="px-2 py-4 text-center text-xs text-ink-subtle">
-            正在加载应用列表...
-          </div>
-
-          <div
-            v-else-if="filteredApps.length === 0"
-            class="rounded-control border border-dashed border-line px-3 py-5 text-center text-[11px] text-ink-subtle"
-          >
-            暂无匹配的已授权应用
-          </div>
-
-          <ul v-else class="space-y-1">
-            <li v-for="app in filteredApps" :key="app.id">
-              <button
-                type="button"
-                :data-testid="`app-rail-item-${app.id}`"
-                class="flex w-full flex-col gap-1 rounded-control border px-2.5 py-2 text-left transition-colors"
-                :class="
-                  appContext.selectedAppId === app.id
-                    ? 'border-brand-600/30 bg-brand-600/10 text-ink-strong'
-                    : 'border-transparent text-ink hover:bg-surface-hover'
-                "
-                @click="appContext.selectApp(app.id)"
-              >
-                <div class="flex items-center justify-between gap-1.5">
-                  <span class="truncate text-xs font-medium">{{ app.name }}</span>
-                  <span class="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-[10px] text-ink-muted">
-                    {{ tierLabel(app.tier) }}
-                  </span>
-                </div>
-                <div class="flex items-center justify-between gap-1">
-                  <span class="tabular-mono truncate text-[11px] text-ink-subtle">{{ app.code }}</span>
-                  <div v-if="app.my_roles && app.my_roles.length > 0" class="flex shrink-0 gap-1">
-                    <span
-                      v-for="role in app.my_roles"
-                      :key="role"
-                      class="rounded bg-brand-600/10 px-1 py-0.5 font-mono text-[10px] uppercase text-ink-brand"
-                    >
-                      {{ role }}
-                    </span>
-                  </div>
-                </div>
-              </button>
-            </li>
-          </ul>
-        </div>
+        <AppPicker mode="rail" />
       </aside>
 
       <!-- Main Workspace -->
@@ -517,7 +404,7 @@ watch(
         <!-- Context Bar (44px) -->
         <div
           data-testid="context-bar"
-          class="flex min-h-[44px] flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs"
+          class="flex min-h-[var(--shell-context-height)] flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-1.5 text-xs"
         >
           <div class="flex min-w-0 items-center gap-2">
             <template v-if="appContext.selectedApp">
@@ -525,8 +412,16 @@ watch(
               <span class="tabular-mono rounded bg-surface-raised px-1.5 py-0.5 text-[11px] text-ink-muted">
                 {{ appContext.selectedApp.code }}
               </span>
-              <span class="hidden text-ink-subtle sm:inline">
-                负责人: {{ appContext.selectedApp.owner_username || '未指定' }}
+              <span
+                class="status-badge"
+                :class="appContext.selectedApp.tier === 'tier1' ? 'status-badge-danger' : appContext.selectedApp.tier === 'tier3' ? 'status-badge-neutral' : 'status-badge-info'"
+              >
+                {{ tierLabel(appContext.selectedApp.tier) }}
+              </span>
+              <span class="hidden items-center gap-2 text-ink-subtle lg:inline-flex">
+                <span>Dev:{{ appContext.selectedApp.dev_owner || '未指派' }}</span>
+                <span>QA:{{ appContext.selectedApp.qa_owner || '未指派' }}</span>
+                <span>Ops:{{ appContext.selectedApp.ops_owner || appContext.selectedApp.owner_username || '未指派' }}</span>
               </span>
             </template>
             <template v-else>
@@ -537,10 +432,10 @@ watch(
               </span>
             </template>
 
-            <!-- Sub-navigation for Infrastructure (CMDB / Web SSH / Batch Ops) -->
+            <!-- Sub-navigation for Infrastructure (CMDB / Batch Ops / Web SSH) -->
             <div v-if="isInfraSection" class="ml-2 flex items-center gap-1 border-l border-line pl-3">
               <RouterLink
-                v-for="tab in INFRA_SUBTABS"
+                v-for="tab in visibleInfraSubtabs"
                 :key="tab.to"
                 :to="tab.to"
                 class="rounded-control px-2 py-1 text-[11px] font-medium transition-colors"
@@ -556,24 +451,7 @@ watch(
           </div>
 
           <!-- Environment Quick Switcher -->
-          <div class="flex items-center gap-1" role="group" aria-label="环境隔离切换">
-            <span class="mr-1 hidden text-[11px] text-ink-subtle sm:inline">当前环境:</span>
-            <button
-              v-for="envItem in ENV_SWITCH_ITEMS"
-              :key="envItem.value"
-              type="button"
-              :data-testid="`env-switch-${envItem.value}`"
-              class="env-pill cursor-pointer transition-opacity"
-              :class="
-                appContext.selectedEnv === envItem.value
-                  ? `${envItem.activeClass} font-semibold ring-1 ring-current`
-                  : 'border-line bg-surface-raised text-ink-subtle opacity-75 hover:opacity-100'
-              "
-              @click="appContext.setEnv(envItem.value)"
-            >
-              {{ envItem.label }}
-            </button>
-          </div>
+          <EnvSwitch :show-label="true" />
         </div>
 
         <!-- Page Content -->

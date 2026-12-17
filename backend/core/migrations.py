@@ -298,6 +298,141 @@ def _m014_bank_platform_collab_wiki_packages_indexes(conn: Connection) -> None:
         )
 
 
+def _m016_cleanup_orphan_asset_refs(conn: Connection) -> None:
+    """Clean historical orphan telemetry/event/log/batch rows referencing deleted assets."""
+    inspector = inspect(conn)
+    if not inspector.has_table("server_assets"):
+        return
+    if inspector.has_table("metric_snapshots"):
+        conn.execute(
+            text(
+                "DELETE FROM metric_snapshots "
+                "WHERE asset_id IS NULL OR asset_id NOT IN (SELECT id FROM server_assets)"
+            )
+        )
+    for table in ("system_logs", "alert_events", "batch_job_results"):
+        if inspector.has_table(table):
+            conn.execute(
+                text(
+                    f"UPDATE {table} SET asset_id = NULL "
+                    "WHERE asset_id IS NOT NULL AND asset_id NOT IN (SELECT id FROM server_assets)"
+                )
+            )
+
+def _m017_bank_platform_role_owners(conn: Connection) -> None:
+    """Add dev/qa/ops role owners to applications; backfill from the legacy single owner."""
+    if not inspect(conn).has_table("applications"):
+        return
+    for role in ("dev", "qa", "ops"):
+        add_column_if_missing(conn, "applications", f"{role}_owner_user_id", "INTEGER")
+        add_column_if_missing(conn, "applications", f"{role}_owner_username", "VARCHAR(64) DEFAULT ''")
+    # Existing installs only knew one owner: treat that person as all three role owners
+    # until an admin narrows it. A NULL legacy owner stays NULL.
+    conn.execute(
+        text(
+            "UPDATE applications SET "
+            "dev_owner_user_id = owner_user_id, dev_owner_username = owner_username, "
+            "qa_owner_user_id = owner_user_id, qa_owner_username = owner_username, "
+            "ops_owner_user_id = owner_user_id, ops_owner_username = owner_username "
+            "WHERE dev_owner_user_id IS NULL AND owner_user_id IS NOT NULL"
+        )
+    )
+
+
+def _m018_audit_logs_app_id(conn: Connection) -> None:
+    """Audit rows may name the application they concern so logs can be filtered per app."""
+    if not inspect(conn).has_table("audit_logs"):
+        return
+    add_column_if_missing(conn, "audit_logs", "app_id", "INTEGER")
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_audit_logs_app_id ON audit_logs (app_id)"))
+
+
+def _m019_p0_security_columns(conn: Connection) -> None:
+    """Token invalidation version and admin-confirmed SSH host key fingerprint."""
+    inspector = inspect(conn)
+    if inspector.has_table("users"):
+        add_column_if_missing(conn, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
+    if inspector.has_table("server_assets"):
+        add_column_if_missing(
+            conn, "server_assets", "ssh_host_key_fingerprint", "VARCHAR(128) NOT NULL DEFAULT ''"
+        )
+
+
+def _m020_encrypt_and_redact_legacy_security_data(conn: Connection) -> None:
+    """Encrypt old plaintext credentials and scrub legacy command/audit rows in place."""
+    from backend.core.crypto import PREFIX, encrypt_text
+    from backend.core.redaction import redact_sensitive_text
+
+    inspector = inspect(conn)
+    if inspector.has_table("server_assets"):
+        asset_cols = {c["name"] for c in inspector.get_columns("server_assets")}
+        rows = (
+            conn.execute(text("SELECT id, ssh_password, ssh_key FROM server_assets")).fetchall()
+            if {"id", "ssh_password", "ssh_key"} <= asset_cols
+            else []
+        )
+        for rid, password, private_key in rows:
+            new_password = encrypt_text(password) if password else password
+            new_key = encrypt_text(private_key) if private_key else private_key
+            if new_password != password or new_key != private_key:
+                conn.execute(
+                    text("UPDATE server_assets SET ssh_password=:p, ssh_key=:k WHERE id=:i"),
+                    {"p": new_password, "k": new_key, "i": rid},
+                )
+    if inspector.has_table("notification_channels"):
+        channel_cols = {c["name"] for c in inspector.get_columns("notification_channels")}
+        rows = (
+            conn.execute(text("SELECT id, config_json FROM notification_channels")).fetchall()
+            if {"id", "config_json"} <= channel_cols
+            else []
+        )
+        for rid, config_json in rows:
+            if config_json and not str(config_json).startswith(PREFIX):
+                conn.execute(
+                    text("UPDATE notification_channels SET config_json=:c WHERE id=:i"),
+                    {"c": encrypt_text(config_json), "i": rid},
+                )
+    if inspector.has_table("audit_logs"):
+        audit_cols = {c["name"] for c in inspector.get_columns("audit_logs")}
+        rows = []
+        if {"id", "target", "detail"} <= audit_cols:
+            rows = conn.execute(text("SELECT id, target, detail FROM audit_logs")).fetchall()
+        for rid, target, detail in rows:
+            clean_target = redact_sensitive_text(target) if target else target
+            clean_detail = redact_sensitive_text(detail) if detail else detail
+            if clean_target != target or clean_detail != detail:
+                conn.execute(
+                    text("UPDATE audit_logs SET target=:t, detail=:d WHERE id=:i"),
+                    {"t": clean_target, "d": clean_detail, "i": rid},
+                )
+    if inspector.has_table("batch_jobs"):
+        job_cols = {c["name"] for c in inspector.get_columns("batch_jobs")}
+        rows = (
+            conn.execute(text("SELECT id, command FROM batch_jobs")).fetchall()
+            if {"id", "command"} <= job_cols
+            else []
+        )
+        for rid, command in rows:
+            clean = redact_sensitive_text(command) if command else command
+            if clean != command:
+                conn.execute(
+                    text("UPDATE batch_jobs SET command=:c WHERE id=:i"), {"c": clean, "i": rid}
+                )
+    if inspector.has_table("batch_job_results"):
+        result_cols = {c["name"] for c in inspector.get_columns("batch_job_results")}
+        rows = (
+            conn.execute(text("SELECT id, stdout, stderr FROM batch_job_results")).fetchall()
+            if {"id", "stdout", "stderr"} <= result_cols
+            else []
+        )
+        for rid, stdout, stderr in rows:
+            clean_out = redact_sensitive_text(stdout) if stdout else stdout
+            clean_err = redact_sensitive_text(stderr) if stderr else stderr
+            if clean_out != stdout or clean_err != stderr:
+                conn.execute(
+                    text("UPDATE batch_job_results SET stdout=:o, stderr=:e WHERE id=:i"),
+                    {"o": clean_out, "e": clean_err, "i": rid},
+                )
 def _m015_paas_integration_bindings(conn: Connection) -> None:
     inspector = inspect(conn)
     if inspector.has_table("applications"):
@@ -328,6 +463,11 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (13, "bank_platform_visual_pipeline_indexes", _m013_bank_platform_visual_pipeline_indexes),
     (14, "bank_platform_collab_wiki_packages_indexes", _m014_bank_platform_collab_wiki_packages_indexes),
     (15, "paas_integration_bindings", _m015_paas_integration_bindings),
+    (16, "cleanup_orphan_asset_refs", _m016_cleanup_orphan_asset_refs),
+    (17, "bank_platform_role_owners", _m017_bank_platform_role_owners),
+    (18, "audit_logs_app_id", _m018_audit_logs_app_id),
+    (19, "p0_security_columns", _m019_p0_security_columns),
+    (20, "encrypt_and_redact_legacy_security_data", _m020_encrypt_and_redact_legacy_security_data),
 ]
 
 

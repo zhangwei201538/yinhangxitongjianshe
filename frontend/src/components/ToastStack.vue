@@ -4,17 +4,17 @@ import { useUiStore } from '@/stores/ui'
 const ui = useUiStore()
 
 function accent(type: string): string {
-  if (type === 'error') return 'border-rose-500/80 text-rose-200'
-  if (type === 'success') return 'border-emerald-400/60 text-emerald-100'
-  if (type === 'warning') return 'border-amber-400/70 text-amber-100'
-  return 'border-slate-500/60 text-slate-200'
+  if (type === 'error') return 'border-l-4 border-status-danger text-ink-strong'
+  if (type === 'success') return 'border-l-4 border-status-success text-ink-strong'
+  if (type === 'warning') return 'border-l-4 border-status-warning text-ink-strong'
+  return 'border-l-4 border-line-strong text-ink-strong'
 }
 
 function dot(type: string): string {
-  if (type === 'error') return 'bg-rose-400'
-  if (type === 'success') return 'bg-emerald-400'
-  if (type === 'warning') return 'bg-amber-400'
-  return 'bg-slate-300'
+  if (type === 'error') return 'bg-rose-600'
+  if (type === 'success') return 'bg-emerald-600'
+  if (type === 'warning') return 'bg-amber-600'
+  return 'bg-ink-subtle'
 }
 </script>
 
@@ -29,13 +29,18 @@ function dot(type: string): string {
       <div
         v-for="toast in ui.toasts"
         :key="toast.id"
-        class="glass-card pointer-events-auto flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm"
+        class="surface-card pointer-events-auto flex items-center gap-2.5 rounded-card border border-line px-4 py-2.5 text-sm shadow-overlay"
         :class="accent(toast.type)"
         :role="toast.type === 'error' ? 'alert' : 'status'"
       >
         <span class="h-2 w-2 shrink-0 rounded-full" :class="dot(toast.type)"></span>
-        <span class="min-w-0 flex-1 break-words">{{ toast.text }}</span>
-        <button type="button" class="shrink-0 text-xs text-slate-400 hover:text-white" aria-label="关闭提示" @click="ui.dismissToast(toast.id)">
+        <span class="min-w-0 flex-1 break-words text-ink-strong">{{ toast.text }}</span>
+        <button
+          type="button"
+          class="shrink-0 rounded-control px-1 text-xs text-ink-subtle hover:bg-surface-hover hover:text-ink-strong"
+          aria-label="关闭提示"
+          @click="ui.dismissToast(toast.id)"
+        >
           ✕
         </button>
       </div>

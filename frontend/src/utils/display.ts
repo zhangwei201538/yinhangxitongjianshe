@@ -35,31 +35,25 @@ export function statusLabel(status: string): string {
 export function statusBadgeClass(status: string): string {
   const normalized = (status || '').trim().toLowerCase()
   if (['online', 'completed', 'success', 'resolved', 'info'].includes(normalized)) {
-    return 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/40'
+    return 'status-badge status-badge-success'
   }
-  if (['warning', 'partial_failed', 'acknowledged', 'warn'].includes(normalized)) {
-    return 'bg-amber-500/15 text-amber-300 border border-amber-400/40'
+  if (['warning', 'partial_failed', 'acknowledged', 'warn', 'pending'].includes(normalized)) {
+    return 'status-badge status-badge-warning'
   }
   if (normalized === 'running') {
-    return 'bg-brand-500/15 text-brand-300 border border-brand-400/40'
-  }
-  if (normalized === 'pending') {
-    return 'bg-amber-400/10 text-amber-200 border border-amber-400/30'
+    return 'status-badge status-badge-info'
   }
   if (['critical', 'firing', 'failed', 'error'].includes(normalized)) {
-    return 'bg-rose-500/20 text-rose-300 border border-rose-400/50'
+    return 'status-badge status-badge-danger'
   }
-  if (normalized === 'unknown') {
-    return 'bg-slate-500/15 text-slate-300 border border-slate-400/40'
-  }
-  return 'bg-slate-600/20 text-slate-400 border border-slate-500/40'
+  return 'status-badge status-badge-neutral'
 }
 
 /** Tailwind bar color for a usage percentage (0-100). */
 export function barColor(value: number): string {
-  if (value >= 90) return 'bg-rose-500'
-  if (value >= 80) return 'bg-amber-400'
-  return 'bg-brand-400'
+  if (value >= 90) return 'bg-rose-600'
+  if (value >= 80) return 'bg-amber-500'
+  return 'bg-brand-600'
 }
 
 /** Whether the current session may execute commands / SSH on this asset. */
@@ -67,4 +61,17 @@ export function canExecOn(asset: { auth_type: string }, isOperator: boolean, isA
   if (!isOperator) return false
   if (asset.auth_type === 'local' && !isAdmin) return false
   return true
+}
+
+/** Human-readable telemetry source label so simulated metrics are never confused with real hosts. */
+export function telemetrySourceLabel(authType: string): string {
+  if (authType === 'local') return '本机真实采集'
+  if (authType === 'password' || authType === 'key') return 'SSH采集/TCP探活'
+  return '仿真数据'
+}
+
+export function telemetrySourceBadgeClass(authType: string): string {
+  if (authType === 'local') return 'status-badge status-badge-success'
+  if (authType === 'password' || authType === 'key') return 'status-badge status-badge-info'
+  return 'status-badge status-badge-warning'
 }

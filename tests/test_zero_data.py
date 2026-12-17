@@ -26,7 +26,7 @@ def zero_client(monkeypatch):
     SessionFactory = sessionmaker(bind=engine)
     db = SessionFactory()
 
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Zero-Data-Admin1")
     seed_initial_data(db)
     assert db.query(ServerAsset).count() == 0
@@ -93,8 +93,8 @@ def test_all_read_endpoints_are_usable_with_zero_business_data(zero_client):
 
     audit = client.get("/api/v1/audit/logs", headers=headers)
     assert audit.status_code == 200
-    # The only audit row is the login we performed to obtain a token; no seeded history.
-    assert all(row["action"] == "USER_LOGIN" for row in audit.json())
+    # No seeded audit history: only explicit login/evaluate actions from this test.
+    assert all(row["action"] in {"USER_LOGIN", "EVALUATE_ALERTS"} for row in audit.json())
     stats = client.get("/api/v1/audit/stats", headers=headers).json()
     assert stats["total"] >= 1 and stats["failed"] == 0
     export = client.get("/api/v1/audit/export", headers=headers)

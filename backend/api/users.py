@@ -1,10 +1,14 @@
+import re
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.core.config import KNOWN_WEAK_PASSWORDS, password_is_strong, settings
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user, hash_password, require_admin, verify_password
 from backend.models.models import User
 from backend.schemas.schemas import UserOut
@@ -48,6 +52,17 @@ def _ip(request: Request) -> str:
 def _check_password_policy(pw: str, username: str = "") -> None:
     if len(pw) < MIN_PASSWORD_LEN:
         raise HTTPException(status_code=400, detail=f"密码长度至少 {MIN_PASSWORD_LEN} 位")
+    if (
+        pw.strip().lower() in KNOWN_WEAK_PASSWORDS
+        or re.fullmatch(r"ops\d{6}", pw.strip().lower())
+        or pw.lower().startswith("replace-with")
+    ):
+        raise HTTPException(status_code=400, detail="密码过于常见或仍为占位值，请使用强随机密码")
+    if settings.is_production() and not password_is_strong(pw):
+        raise HTTPException(
+            status_code=400,
+            detail="生产模式密码至少 12 位，并包含大小写字母、数字、符号中的至少三类",
+        )
     if username and username.lower() in pw.lower():
         raise HTTPException(status_code=400, detail="密码不能包含用户名")
     if pw.isdigit() or pw.isalpha():
@@ -65,9 +80,21 @@ def _get_user(db: Session, user_id: int) -> User:
     return u
 
 
-@router.get("", response_model=List[UserOut])
-def list_users(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return [UserOut.model_validate(u) for u in db.query(User).order_by(User.id).all()]
+@router.get("")
+def list_users(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
+    limit: int = Query(500, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    q = db.query(User).order_by(User.id)
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([UserOut.model_validate(u) for u in rows], current_page, size, total)
+    return [UserOut.model_validate(u) for u in q.limit(limit).all()]
 
 
 @router.post("", response_model=UserOut)
@@ -80,7 +107,7 @@ def create_user(
     if req.role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail=f"角色必须是 {VALID_ROLES} 之一")
     if db.query(User).filter(User.username == req.username).first():
-        raise HTTPException(status_code=400, detail="用户名已存在")
+        raise HTTPException(status_code=409, detail="用户名已存在")
     _check_password_policy(req.password, req.username)
     user = User(
         username=req.username,
@@ -90,7 +117,11 @@ def create_user(
         role=req.role,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="用户名已存在")
     db.refresh(user)
     record_audit(
         db,
@@ -130,6 +161,8 @@ def update_user(
         ("role" in data and data["role"] != user.role)
         or ("is_active" in data and data["is_active"] != user.is_active)
     )
+    if security_changed:
+        user.token_version = int(user.token_version or 0) + 1
     for k, v in data.items():
         setattr(user, k, v)
     db.commit()
@@ -159,6 +192,7 @@ def reset_password(
     user = _get_user(db, user_id)
     _check_password_policy(req.new_password, user.username)
     user.password_hash = hash_password(req.new_password)
+    user.token_version = int(user.token_version or 0) + 1
     db.commit()
     record_audit(
         db,
@@ -194,6 +228,7 @@ def change_own_password(
         raise HTTPException(status_code=400, detail="原密码错误")
     _check_password_policy(req.new_password, current.username)
     current.password_hash = hash_password(req.new_password)
+    current.token_version = int(current.token_version or 0) + 1
     db.commit()
     record_audit(
         db,
@@ -206,3 +241,31 @@ def change_own_password(
     )
     invalidate_user_sessions(current.username, "用户修改了密码")
     return {"status": "ok"}
+
+
+@router.delete("/{user_id}")
+def delete_user(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    user = _get_user(db, user_id)
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="不能删除自己的账号")
+    if user.role == "admin" and user.is_active and _active_admin_count(db) <= 1:
+        raise HTTPException(status_code=400, detail="不能删除最后一个可用的管理员")
+    target = user.username
+    db.delete(user)
+    db.commit()
+    record_audit(
+        db,
+        username=admin.username,
+        module="AUTH",
+        action="DELETE_USER",
+        target=target,
+        detail="管理员删除用户；已签发令牌将因用户不存在而失效",
+        client_ip=_ip(request),
+    )
+    invalidate_user_sessions(target, "管理员删除了账号")
+    return {"status": "deleted", "username": target}

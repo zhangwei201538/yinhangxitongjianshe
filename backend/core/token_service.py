@@ -40,6 +40,7 @@ def create_refresh_token(user, sid: str) -> Tuple[str, int]:
         {
             "sub": user.username,
             "pv": password_fingerprint(user.password_hash),
+            "tv": int(getattr(user, "token_version", 0) or 0),
             "exp": int(time.time()) + ttl,
             "sid": sid,
         },
@@ -81,6 +82,11 @@ def consume_refresh_token(raw_token: Optional[str], db: Session):
     if not user:
         return None
     if payload.get("pv") != password_fingerprint(user.password_hash):
+        return None
+    try:
+        if int(payload.get("tv", -1)) != int(getattr(user, "token_version", 0) or 0):
+            return None
+    except (TypeError, ValueError):
         return None
     return user, str(sid)
 

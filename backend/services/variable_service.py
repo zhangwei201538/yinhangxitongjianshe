@@ -402,12 +402,15 @@ def preview_variables_excel(
     operator_user_id: int,
 ) -> dict:
     try:
-        wb = load_workbook(BytesIO(file_bytes), data_only=True)
+        # Read-only: stream rows from the workbook instead of building the whole cell model.
+        wb = load_workbook(BytesIO(file_bytes), data_only=True, read_only=True)
     except Exception as exc:
         raise ValueError(f"无法解析 Excel 文件: {exc}") from exc
-
-    ws = wb["variables"] if "variables" in wb.sheetnames else wb.active
-    all_rows = list(ws.iter_rows(values_only=True))
+    try:
+        ws = wb["variables"] if "variables" in wb.sheetnames else wb.active
+        all_rows = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
     if not all_rows:
         raise ValueError("Excel 文件为空，缺少表头行")
 

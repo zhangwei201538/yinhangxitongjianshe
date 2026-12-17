@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.time_utils import utc_now
-from backend.models.models import AuditLog, MetricSnapshot, SystemLog
+from backend.models.models import AlertEvent, AuditLog, BatchJob, BatchJobResult, MetricSnapshot, SystemLog
 
 
 def _keep_newest_ids(db: Session, model, keep: int, group_col=None) -> int:
@@ -37,14 +37,40 @@ def _keep_newest_ids(db: Session, model, keep: int, group_col=None) -> int:
 
 
 def purge_old_data(db: Session) -> Dict[str, int]:
-    """Apply retention policy; safe to call repeatedly."""
+    """Apply retention policy; safe to call repeatedly.
+
+    Audit log deletion only happens when OPS_AUDIT_RETENTION_DAYS > 0 (0 disables).
+    Alert deletion only removes already-resolved events; batch deletion only removes
+    terminal jobs (pending/running jobs are never deleted).
+    """
+    now = utc_now()
     result = {
         "metric_snapshots": _keep_newest_ids(db, MetricSnapshot, settings.MAX_METRIC_POINTS_PER_HOST, MetricSnapshot.asset_id),
         "system_logs": _keep_newest_ids(db, SystemLog, settings.MAX_LOG_ENTRIES),
         "audit_logs": 0,
+        "alert_events": 0,
+        "batch_jobs": 0,
     }
     if settings.AUDIT_RETENTION_DAYS > 0:
-        cutoff = utc_now() - timedelta(days=settings.AUDIT_RETENTION_DAYS)
+        cutoff = now - timedelta(days=settings.AUDIT_RETENTION_DAYS)
         result["audit_logs"] = db.query(AuditLog).filter(AuditLog.created_at < cutoff).delete(synchronize_session=False)
+    if settings.ALERT_EVENT_RETENTION_DAYS > 0:
+        cutoff = now - timedelta(days=settings.ALERT_EVENT_RETENTION_DAYS)
+        result["alert_events"] = (
+            db.query(AlertEvent)
+            .filter(AlertEvent.status == "resolved", AlertEvent.fired_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+    if settings.BATCH_RESULT_RETENTION_DAYS > 0:
+        cutoff = now - timedelta(days=settings.BATCH_RESULT_RETENTION_DAYS)
+        result["batch_jobs"] = (
+            db.query(BatchJob)
+            .filter(
+                BatchJob.status.in_(("completed", "partial_failed", "failed")),
+                BatchJob.created_at < cutoff,
+            )
+            .delete(synchronize_session=False)
+        )
+        db.query(BatchJobResult).filter(BatchJobResult.executed_at < cutoff).delete(synchronize_session=False)
     db.commit()
     return result

@@ -1,3 +1,57 @@
+# ---------------------------------------------------------------------------
+# 5 套独立子系统共享的基础运行环境（数据库、密钥、演示种子开关等）。
+# 每个子系统是独立 FastAPI 进程，各自托管自己的前端 dist 与 API。
+# ---------------------------------------------------------------------------
+x-subsystem-env: &subsystem-env
+  OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
+  OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
+  OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
+  OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
+  OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
+  OPS_RUN_COLLECTOR: "false"
+  OPS_SEED_DEMO: ${OPS_SEED_DEMO:-false}
+  OPS_ENV: ${OPS_ENV:-production}
+  OPS_ALLOW_LOCAL_EXEC: "false"
+  OPS_METRICS_TOKEN: ${OPS_METRICS_TOKEN:?set OPS_METRICS_TOKEN in .env}
+  OPS_CORS_ORIGINS: ${OPS_CORS_ORIGINS:-http://127.0.0.1:8000}
+  # 仅信任固定编排子网 172.30.0.0/16 内 Traefik 转发的 X-Forwarded-* 头。
+  OPS_FORWARDED_ALLOW_IPS: ${OPS_GATEWAY_FORWARDED_ALLOW_IPS:-172.30.0.0/16}
+
+# 4 个依赖方子系统（dev / audit / infra / obs）共用的 AAM OIDC/PKCE 配置；
+# AAM 身份提供方自身不继承本块，避免自举 SSO。
+x-relying-party-env: &relying-party-env
+  <<: *subsystem-env
+  OPS_AAM_ENABLED: "true"
+  OPS_AAM_REQUIRED: "true"
+  OPS_AAM_PROVIDER_NAME: ${OPS_AAM_PROVIDER_NAME:-AAM}
+  # 浏览器走 AAM 域名；后端容器间通过 compose 内部 DNS 调 token/userinfo。
+  OPS_AAM_AUTHORIZATION_URL: http://aam.localhost/oauth/authorize
+  OPS_AAM_TOKEN_URL: http://aam-portal:8000/oauth/token
+  OPS_AAM_USERINFO_URL: http://aam-portal:8000/oauth/userinfo
+  OPS_AAM_ISSUER: ""
+  OPS_AAM_SCOPES: "openid profile email roles"
+  OPS_AAM_USERNAME_CLAIM: preferred_username
+  OPS_AAM_DISPLAY_NAME_CLAIM: name
+  OPS_AAM_EMAIL_CLAIM: email
+  # AAM userinfo 返回 role=admin/operator/viewer（或经角色映射降级为 viewer）。
+  OPS_AAM_ROLE_CLAIM: role
+  OPS_AAM_ROLE_MAP: '{"admin":"admin","operator":"operator","viewer":"viewer"}'
+  OPS_AAM_DEFAULT_ROLE: viewer
+  OPS_AAM_ALLOWED_EMAIL_DOMAINS: ${OPS_AAM_ALLOWED_EMAIL_DOMAINS:-aether-ops.io,bank.internal,bank.local}
+  OPS_AAM_AUTO_CREATE_USERS: "true"
+  OPS_AAM_TOKEN_AUTH_METHOD: client_secret_basic
+  OPS_AAM_PKCE: "true"
+  OPS_AAM_VERIFY_TLS: "true"
+  OPS_AAM_HTTP_TIMEOUT: "10"
+
+# 5 个子系统前端构建参数：每个应用的跨系统切换链接（compose 入口端口 80）。
+x-subsystem-build-args: &subsystem-build-args
+  VITE_AAM_URL: http://aam.localhost
+  VITE_DEV_RELEASE_URL: http://dev.localhost
+  VITE_AUDIT_URL: http://audit.localhost
+  VITE_INFRA_URL: http://infra.localhost
+  VITE_OBS_URL: http://obs.localhost
+
 services:
   db:
     image: postgres:16-alpine
@@ -38,6 +92,7 @@ services:
       - "8000:8000"
     environment:
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
+      OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
       OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
@@ -52,10 +107,16 @@ services:
       OPS_FORWARDED_ALLOW_IPS: ${OPS_FORWARDED_ALLOW_IPS:-127.0.0.1}
       OPS_RUN_COLLECTOR: "false"
       OPS_ALLOW_LOCAL_EXEC: ${OPS_ALLOW_LOCAL_EXEC:-false}
-      # Web SSH host-key policy; must match celery-worker (batch SSH).
-      OPS_SSH_HOST_KEY_POLICY: ${OPS_SSH_HOST_KEY_POLICY:-tofu}
-      OPS_DEMO_MODE: ${OPS_DEMO_MODE:-false}
+      OPS_SEED_DEMO: ${OPS_SEED_DEMO:-false}
       OPS_CORS_ORIGINS: ${OPS_CORS_ORIGINS:-http://127.0.0.1:8000}
+      OPS_DOCS_ENABLED: ${OPS_DOCS_ENABLED:-true}
+      OPS_METRICS_ALLOWED_IPS: ${OPS_METRICS_ALLOWED_IPS:-}
+      OPS_ALLOW_INSECURE_WEBHOOK_DEV: ${OPS_ALLOW_INSECURE_WEBHOOK_DEV:-false}
+      OPS_WEBHOOK_ALLOWED_HOSTS: ${OPS_WEBHOOK_ALLOWED_HOSTS:-}
+      OPS_SMTP_ALLOWED_HOSTS: ${OPS_SMTP_ALLOWED_HOSTS:-}
+      OPS_SMTP_ALLOWED_PORTS: ${OPS_SMTP_ALLOWED_PORTS:-465,587}
+      OPS_WEBHOOK_TIMEOUT_SECONDS: ${OPS_WEBHOOK_TIMEOUT_SECONDS:-5}
+      OPS_WEBHOOK_MAX_RESPONSE_BYTES: ${OPS_WEBHOOK_MAX_RESPONSE_BYTES:-65536}
       OPS_GITEA_URL: ${OPS_GITEA_URL:-}
       OPS_GITEA_TOKEN: ${OPS_GITEA_TOKEN:-}
       OPS_COOLIFY_URL: ${OPS_COOLIFY_URL:-}
@@ -87,12 +148,24 @@ services:
       OPS_AAM_HTTP_TIMEOUT: ${OPS_AAM_HTTP_TIMEOUT:-10}
       # WebSocket full-DB revalidation interval (seconds); keep in sync with scheduler env.
       OPS_WS_REVALIDATE_SECONDS: ${OPS_WS_REVALIDATE_SECONDS:-2}
-    # Optional known_hosts persistence. Do not enable unless the host file exists:
-    # a missing bind-mount source is created as a directory and breaks SSH.
-    # volumes:
-    #   - ./data/known_hosts:/app/data/known_hosts          # tofu: read-write
-    # For strict mode pre-import fingerprints and mount read-only instead:
-    #   - ./data/known_hosts:/app/data/known_hosts:ro
+      # Shared upload root, pipeline live gate and Harbor/OCI registry settings.
+      OPS_UPLOAD_DIR: ${OPS_UPLOAD_DIR:-/app/data/uploads}
+      OPS_PIPELINE_LIVE_ENABLED: ${OPS_PIPELINE_LIVE_ENABLED:-false}
+      OPS_REGISTRY_MODE: ${OPS_REGISTRY_MODE:-simulation}
+      OPS_REGISTRY_DEV_USER: ${OPS_REGISTRY_DEV_USER:-}
+      OPS_REGISTRY_DEV_PASSWORD: ${OPS_REGISTRY_DEV_PASSWORD:-}
+      OPS_REGISTRY_PREPROD_USER: ${OPS_REGISTRY_PREPROD_USER:-}
+      OPS_REGISTRY_PREPROD_PASSWORD: ${OPS_REGISTRY_PREPROD_PASSWORD:-}
+      OPS_REGISTRY_PROD_USER: ${OPS_REGISTRY_PROD_USER:-}
+      OPS_REGISTRY_PROD_PASSWORD: ${OPS_REGISTRY_PROD_PASSWORD:-}
+      OPS_REGISTRY_ALLOWED_HOSTS: ${OPS_REGISTRY_ALLOWED_HOSTS:-}
+      OPS_REGISTRY_CA_FILE: ${OPS_REGISTRY_CA_FILE:-}
+    # SSH host-key fingerprints are stored per asset in the database after explicit admin
+    # confirmation; no mutable known_hosts volume is used.
+    volumes:
+      # Persistent package/architecture uploads. Back up this volume together with
+      # `pg_dump` from the same maintenance window as a single recovery set.
+      - uploads:/app/data/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -108,6 +181,7 @@ services:
     command: celery -A backend.tasks.celery_app.celery_app worker --loglevel=info --concurrency=4
     environment:
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
+      OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
       # The worker decrypts asset credentials before opening SSH sessions.
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
@@ -117,25 +191,41 @@ services:
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
       OPS_RUN_COLLECTOR: "false"
       OPS_ALLOW_LOCAL_EXEC: ${OPS_ALLOW_LOCAL_EXEC:-false}
-      # Must match aether-api/scheduler: false in non-demo mode triggers
-      # fatal_security_error() and would crash-loop the worker.
-      OPS_DEMO_MODE: ${OPS_DEMO_MODE:-false}
-      # Batch SSH host-key policy; must match aether-api (Web SSH).
-      OPS_SSH_HOST_KEY_POLICY: ${OPS_SSH_HOST_KEY_POLICY:-tofu}
-    # Optional known_hosts persistence. Do not enable unless the host file exists:
-    # a missing bind-mount source is created as a directory and breaks SSH.
-    # volumes:
-    #   - ./data/known_hosts:/app/data/known_hosts          # tofu: read-write
-    # For strict mode pre-import fingerprints and mount read-only instead:
-    #   - ./data/known_hosts:/app/data/known_hosts:ro
+      OPS_SEED_DEMO: ${OPS_SEED_DEMO:-false}
+      OPS_ALLOW_INSECURE_WEBHOOK_DEV: ${OPS_ALLOW_INSECURE_WEBHOOK_DEV:-false}
+      OPS_WEBHOOK_ALLOWED_HOSTS: ${OPS_WEBHOOK_ALLOWED_HOSTS:-}
+      OPS_SMTP_ALLOWED_HOSTS: ${OPS_SMTP_ALLOWED_HOSTS:-}
+      OPS_SMTP_ALLOWED_PORTS: ${OPS_SMTP_ALLOWED_PORTS:-465,587}
+      OPS_WEBHOOK_TIMEOUT_SECONDS: ${OPS_WEBHOOK_TIMEOUT_SECONDS:-5}
+      OPS_WEBHOOK_MAX_RESPONSE_BYTES: ${OPS_WEBHOOK_MAX_RESPONSE_BYTES:-65536}
+      OPS_UPLOAD_DIR: ${OPS_UPLOAD_DIR:-/app/data/uploads}
+      OPS_PIPELINE_LIVE_ENABLED: ${OPS_PIPELINE_LIVE_ENABLED:-false}
+      OPS_REGISTRY_MODE: ${OPS_REGISTRY_MODE:-simulation}
+      OPS_REGISTRY_DEV_USER: ${OPS_REGISTRY_DEV_USER:-}
+      OPS_REGISTRY_DEV_PASSWORD: ${OPS_REGISTRY_DEV_PASSWORD:-}
+      OPS_REGISTRY_PREPROD_USER: ${OPS_REGISTRY_PREPROD_USER:-}
+      OPS_REGISTRY_PREPROD_PASSWORD: ${OPS_REGISTRY_PREPROD_PASSWORD:-}
+      OPS_REGISTRY_PROD_USER: ${OPS_REGISTRY_PROD_USER:-}
+      OPS_REGISTRY_PROD_PASSWORD: ${OPS_REGISTRY_PROD_PASSWORD:-}
+      OPS_REGISTRY_ALLOWED_HOSTS: ${OPS_REGISTRY_ALLOWED_HOSTS:-}
+      OPS_REGISTRY_CA_FILE: ${OPS_REGISTRY_CA_FILE:-}
+      OPS_BATCH_MAX_CONCURRENT_JOBS: ${OPS_BATCH_MAX_CONCURRENT_JOBS:-4}
+      OPS_BATCH_MAX_CONCURRENT_HOSTS: ${OPS_BATCH_MAX_CONCURRENT_HOSTS:-16}
+      OPS_BATCH_MAX_QUEUED_JOBS: ${OPS_BATCH_MAX_QUEUED_JOBS:-100}
+    # Host-key fingerprints live in the database per asset (admin-confirmed).
+    volumes:
+      - uploads:/app/data/uploads
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
-    # The image healthcheck probes the HTTP API, which this Celery process does not serve.
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "celery -A backend.tasks.celery_app.celery_app inspect --timeout 5 --destination celery@$$HOSTNAME ping || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     restart: unless-stopped
 
   scheduler:
@@ -146,6 +236,7 @@ services:
     command: python -m backend.scheduler
     environment:
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
+      OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
@@ -156,15 +247,36 @@ services:
       OPS_MAX_METRIC_POINTS: ${OPS_MAX_METRIC_POINTS:-300}
       OPS_MAX_LOG_ENTRIES: ${OPS_MAX_LOG_ENTRIES:-2000}
       OPS_AUDIT_RETENTION_DAYS: ${OPS_AUDIT_RETENTION_DAYS:-180}
+      OPS_ALERT_RETENTION_DAYS: ${OPS_ALERT_RETENTION_DAYS:-90}
+      OPS_BATCH_RETENTION_DAYS: ${OPS_BATCH_RETENTION_DAYS:-90}
       OPS_RETENTION_EVERY_TICKS: ${OPS_RETENTION_EVERY_TICKS:-60}
       OPS_BATCH_JOB_TIMEOUT_SECONDS: ${OPS_BATCH_JOB_TIMEOUT_SECONDS:-600}
-      OPS_DEMO_MODE: ${OPS_DEMO_MODE:-false}
+      OPS_BATCH_MAX_CONCURRENT_JOBS: ${OPS_BATCH_MAX_CONCURRENT_JOBS:-4}
+      OPS_BATCH_MAX_CONCURRENT_HOSTS: ${OPS_BATCH_MAX_CONCURRENT_HOSTS:-16}
+      OPS_BATCH_MAX_QUEUED_JOBS: ${OPS_BATCH_MAX_QUEUED_JOBS:-100}
+      OPS_ALLOW_LOCAL_EXEC: ${OPS_ALLOW_LOCAL_EXEC:-false}
+      OPS_UPLOAD_DIR: ${OPS_UPLOAD_DIR:-/app/data/uploads}
+      OPS_PIPELINE_LIVE_ENABLED: ${OPS_PIPELINE_LIVE_ENABLED:-false}
+      OPS_REGISTRY_MODE: ${OPS_REGISTRY_MODE:-simulation}
+      OPS_REGISTRY_DEV_USER: ${OPS_REGISTRY_DEV_USER:-}
+      OPS_REGISTRY_DEV_PASSWORD: ${OPS_REGISTRY_DEV_PASSWORD:-}
+      OPS_REGISTRY_PREPROD_USER: ${OPS_REGISTRY_PREPROD_USER:-}
+      OPS_REGISTRY_PREPROD_PASSWORD: ${OPS_REGISTRY_PREPROD_PASSWORD:-}
+      OPS_REGISTRY_PROD_USER: ${OPS_REGISTRY_PROD_USER:-}
+      OPS_REGISTRY_PROD_PASSWORD: ${OPS_REGISTRY_PROD_PASSWORD:-}
+      OPS_REGISTRY_ALLOWED_HOSTS: ${OPS_REGISTRY_ALLOWED_HOSTS:-}
+      OPS_REGISTRY_CA_FILE: ${OPS_REGISTRY_CA_FILE:-}
+      OPS_SEED_DEMO: ${OPS_SEED_DEMO:-false}
       # 远程指标采集（scheduler 是 password/key 资产的唯一采集者）。
       OPS_REMOTE_METRICS_ENABLED: ${OPS_REMOTE_METRICS_ENABLED:-true}
       OPS_REMOTE_METRICS_TIMEOUT: ${OPS_REMOTE_METRICS_TIMEOUT:-8}
       OPS_REMOTE_METRICS_CONCURRENCY: ${OPS_REMOTE_METRICS_CONCURRENCY:-16}
-      # Remote metrics opens SSH; host-key policy must match aether-api/celery-worker.
-      OPS_SSH_HOST_KEY_POLICY: ${OPS_SSH_HOST_KEY_POLICY:-tofu}
+      OPS_ALLOW_INSECURE_WEBHOOK_DEV: ${OPS_ALLOW_INSECURE_WEBHOOK_DEV:-false}
+      OPS_WEBHOOK_ALLOWED_HOSTS: ${OPS_WEBHOOK_ALLOWED_HOSTS:-}
+      OPS_SMTP_ALLOWED_HOSTS: ${OPS_SMTP_ALLOWED_HOSTS:-}
+      OPS_SMTP_ALLOWED_PORTS: ${OPS_SMTP_ALLOWED_PORTS:-465,587}
+      OPS_WEBHOOK_TIMEOUT_SECONDS: ${OPS_WEBHOOK_TIMEOUT_SECONDS:-5}
+      OPS_WEBHOOK_MAX_RESPONSE_BYTES: ${OPS_WEBHOOK_MAX_RESPONSE_BYTES:-65536}
       # Syslog 接收器（默认关闭）。端口非 514：容器以非 root 运行，不能绑定特权端口。
       OPS_SYSLOG_ENABLED: ${OPS_SYSLOG_ENABLED:-false}
       OPS_SYSLOG_BIND: ${OPS_SYSLOG_BIND:-0.0.0.0}
@@ -181,14 +293,17 @@ services:
     depends_on:
       aether-api:
         condition: service_healthy
-    # known_hosts 持久化（远程指标采集需要 SSH 主机密钥校验）。tofu 模式默认写入
-    # /app/data/known_hosts；若希望容器重建后保留学习结果，请先创建该文件，再挂载
-    # 与 aether-api/celery-worker 相同的宿主机文件（可读写的 tofu 或只读的 strict）：
-    # volumes:
-    #   - ./data/known_hosts:/app/data/known_hosts
-    # The image healthcheck probes the HTTP API, which this scheduler process does not serve.
+    # SSH 主机指纹由管理员按资产确认后保存在数据库中（无需 known_hosts 卷）。
+    volumes:
+      - uploads:/app/data/uploads
     healthcheck:
-      disable: true
+      test:
+        - CMD-SHELL
+        - python -c "import runpy; runpy.run_path('/app/deploy/schedule_healthcheck.py', run_name='__main__')"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     restart: unless-stopped
 
   prometheus:
@@ -203,10 +318,223 @@ services:
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/prometheus-entrypoint.sh:/etc/prometheus/entrypoint.sh:ro
+      - prometheus_data:/prometheus
     depends_on:
       aether-api:
         condition: service_healthy
     restart: unless-stopped
 
+  # -------------------------------------------------------------------------
+  # 统一网关：Traefik v3，路由定义见 deploy/traefik/dynamic.yml
+  # -------------------------------------------------------------------------
+  traefik:
+    image: traefik:v3.2
+    container_name: aether-traefik
+    ports:
+      - "${GATEWAY_HTTP_PORT:-80}:80"
+      # 管理面板仅绑定宿主机回环地址，便于本地排障。
+      - "127.0.0.1:${GATEWAY_DASHBOARD_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./deploy/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    depends_on:
+      aether-api:
+        condition: service_healthy
+      aam-portal:
+        condition: service_healthy
+      dev-release-hub:
+        condition: service_healthy
+      release-audit:
+        condition: service_healthy
+      infra-ops:
+        condition: service_healthy
+      obs-collab:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 子系统 1：AAM 统一身份与认证中心（OIDC Provider + 管理门户 API）
+  # -------------------------------------------------------------------------
+  aam-portal:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args: *subsystem-build-args
+    container_name: aether-aam-portal
+    command: ["uvicorn", "backend.aam_portal.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    environment:
+      <<: *subsystem-env
+      OPS_FRONTEND_DIST: /app/frontend/aam
+      # AAM 自身作为身份提供方，不通过自身做 OIDC 登录（不继承 relying-party env）。
+      OPS_AAM_ENABLED: "false"
+      OPS_AAM_REQUIRED: "false"
+      OPS_AAM_DEV_AUTO_APPROVE: ${OPS_AAM_DEV_AUTO_APPROVE:-false}
+      OPS_AAM_POST_LOGOUT_REDIRECTS: ${OPS_AAM_POST_LOGOUT_REDIRECTS:-http://aam.localhost,http://dev.localhost,http://audit.localhost,http://infra.localhost,http://obs.localhost,http://aam.localhost:8181,http://dev.localhost:8182,http://audit.localhost:8183,http://infra.localhost:8184,http://obs.localhost:8185}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 子系统 2：应用与研发交付中心
+  # -------------------------------------------------------------------------
+  dev-release-hub:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args: *subsystem-build-args
+    container_name: aether-dev-release-hub
+    command: ["uvicorn", "backend.dev_release_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    environment:
+      <<: *relying-party-env
+      OPS_FRONTEND_DIST: /app/frontend/dev-release
+      OPS_AAM_CLIENT_ID: bank-dev-release-hub
+      OPS_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:-dev-hub-secret-2026}
+      OPS_AAM_REDIRECT_URI: http://dev.localhost/api/v1/auth/aam/callback
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+      aether-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 子系统 3：发布审核与合规中心
+  # -------------------------------------------------------------------------
+  release-audit:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args: *subsystem-build-args
+    container_name: aether-release-audit
+    command: ["uvicorn", "backend.release_audit_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    environment:
+      <<: *relying-party-env
+      OPS_FRONTEND_DIST: /app/frontend/release-audit
+      OPS_AAM_CLIENT_ID: bank-release-audit
+      OPS_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:-release-audit-secret-2026}
+      OPS_AAM_REDIRECT_URI: http://audit.localhost/api/v1/auth/aam/callback
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+      aether-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 子系统 4：基础设施与运维中心（本分支实现）
+  # -------------------------------------------------------------------------
+  infra-ops:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args: *subsystem-build-args
+    container_name: aether-infra-ops
+    command: ["uvicorn", "backend.infra_ops.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    environment:
+      <<: *relying-party-env
+      OPS_FRONTEND_DIST: /app/frontend/infra
+      OPS_AAM_CLIENT_ID: bank-infra-ops
+      OPS_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:-infra-ops-secret-2026}
+      OPS_AAM_REDIRECT_URI: http://infra.localhost/api/v1/auth/aam/callback
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+      aether-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 子系统 5：可观测性与协同中心（本分支实现）
+  # -------------------------------------------------------------------------
+  obs-collab:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args: *subsystem-build-args
+    container_name: aether-obs-collab
+    command: ["uvicorn", "backend.obs_collab.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    environment:
+      <<: *relying-party-env
+      OPS_FRONTEND_DIST: /app/frontend/obs
+      OPS_AAM_CLIENT_ID: bank-observability-collab
+      OPS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:-obs-collab-secret-2026}
+      OPS_AAM_REDIRECT_URI: http://obs.localhost/api/v1/auth/aam/callback
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+      aether-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 一次性任务：将 4 个依赖方客户端按 .env 中的密钥/回调地址同步到 AAM。
+  # 容器正常退出（exit 0）即完成；生产环境请改为在 AAM 门户人工登记。
+  # -------------------------------------------------------------------------
+  aam-clients-sync:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: aether-aam-clients-sync
+    command: ["python", "-m", "backend.scripts.sync_aam_clients"]
+    environment:
+      AAM_INTERNAL_URL: http://aam-portal:8000
+      OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
+      OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
+      DEV_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:-dev-hub-secret-2026}
+      DEV_AAM_REDIRECT_URI: http://dev.localhost/api/v1/auth/aam/callback
+      AUDIT_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:-release-audit-secret-2026}
+      AUDIT_AAM_REDIRECT_URI: http://audit.localhost/api/v1/auth/aam/callback
+      INFRA_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:-infra-ops-secret-2026}
+      INFRA_AAM_REDIRECT_URI: http://infra.localhost/api/v1/auth/aam/callback
+      OBS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:-obs-collab-secret-2026}
+      OBS_AAM_REDIRECT_URI: http://obs.localhost/api/v1/auth/aam/callback
+    depends_on:
+      aam-portal:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
 volumes:
   pgdata:
+  uploads:
+  prometheus_data:
+
+networks:
+  # 固定子网，使各子系统容器仅信任来自该网段（Traefik）的 X-Forwarded-* 头。
+  default:
+    name: ${OPS_COMPOSE_NETWORK:-aether-ops-net}
+    ipam:
+      config:
+        - subnet: ${OPS_COMPOSE_SUBNET:-172.30.0.0/16}

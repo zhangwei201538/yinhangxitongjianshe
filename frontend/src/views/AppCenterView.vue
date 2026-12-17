@@ -1,58 +1,37 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import {
-  Boxes,
-  CalendarClock,
-  GitBranch,
-  Globe,
-  Image as ImageIcon,
-  Layers,
-  Megaphone,
-  Network,
-  Pin,
-  Plus,
-  RefreshCw,
-  Server,
-  Terminal,
-  Upload,
-} from '@lucide/vue'
-import BaseModal from '@/components/BaseModal.vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { navigateToSubsystem } from '@/config/subsystems'
+import { Edit3, GitBranch, Globe, Layers, RefreshCw, Users } from '@lucide/vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import AppAnnouncementModal from '@/components/apps/AppAnnouncementModal.vue'
+import AppAnnouncementsPanel from '@/components/apps/AppAnnouncementsPanel.vue'
+import AppArchitecturePanel from '@/components/apps/AppArchitecturePanel.vue'
+import AppBindServersModal from '@/components/apps/AppBindServersModal.vue'
+import AppBoundServersPanel from '@/components/apps/AppBoundServersPanel.vue'
+import AppEditModal from '@/components/apps/AppEditModal.vue'
+import AppPicker from '@/components/shared/AppPicker.vue'
 import { useLatestRequest } from '@/composables/usePolling'
 import {
-  createAppAnnouncement,
+  deleteAppAnnouncement,
   getAppDetail,
   listAppAnnouncements,
+  listAppMembers,
   listAppServers,
   updateAppArchitecture,
   uploadAppArchitecture,
   type AppAnnouncementItem,
   type BankApplication,
-  type BankEnv,
   type BoundServerItem,
+  type MentionCandidateItem,
 } from '@/api/bankPlatform'
 import { getAccessToken } from '@/api/client'
-import { useAppContextStore } from '@/stores/appContext'
+import { useAppContextStore, type BankEnvScope } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
-import { statusLabel } from '@/utils/display'
-import { fmtTime } from '@/utils/time'
 
-interface ParsedMermaidNode {
-  id: string
-  label: string
-  x: number
-  y: number
-}
-
-interface ParsedMermaidEdge {
-  from: string
-  to: string
-  label?: string
-}
-
+const route = useRoute()
 const router = useRouter()
 const appContext = useAppContextStore()
 const auth = useAuthStore()
@@ -61,12 +40,16 @@ const ui = useUiStore()
 const detail = ref<BankApplication | null>(null)
 const servers = ref<BoundServerItem[]>([])
 const announcements = ref<AppAnnouncementItem[]>([])
+const appMembers = ref<MentionCandidateItem[]>([])
 const loading = ref(false)
 const loadError = ref('')
 const workspaceLatest = useLatestRequest()
 const archImgLatest = useLatestRequest()
 
-const serverEnvFilter = ref<'all' | BankEnv>('all')
+const serverEnvFilter = computed<BankEnvScope>({
+  get: () => appContext.selectedEnv,
+  set: (val) => appContext.setEnv(val),
+})
 
 // Architecture state
 const archTab = ref<'mermaid' | 'image'>('mermaid')
@@ -74,20 +57,12 @@ const editingMermaid = ref(false)
 const mermaidDraft = ref('')
 const savingArch = ref(false)
 const uploadingArch = ref(false)
-const archFileInputRef = ref<HTMLInputElement | null>(null)
 const archBlobUrl = ref('')
 
-// Announcement modal
 const annModalOpen = ref(false)
-const savingAnn = ref(false)
-const annForm = reactive({
-  title: '',
-  content: '',
-  planned_update_time: '',
-  env: 'prod' as BankEnv | 'all',
-  severity: 'info' as 'info' | 'warning' | 'critical',
-  is_pinned: false,
-})
+const editingAnnouncement = ref<AppAnnouncementItem | null>(null)
+const editAppModalOpen = ref(false)
+const bindServersModalOpen = ref(false)
 
 const canEditAppContent = computed(() => {
   if (auth.isAdmin) return true
@@ -95,6 +70,14 @@ const canEditAppContent = computed(() => {
   if (roles.length === 0) return auth.isOperator
   return roles.includes('dev') || roles.includes('ops')
 })
+
+const canManageAppProfile = computed(() => {
+  if (auth.isAdmin) return true
+  const roles = detail.value?.my_roles ?? appContext.selectedApp?.my_roles ?? []
+  return roles.includes('ops')
+})
+
+// Modal flags already declared above
 
 const filteredServers = computed(() => {
   if (serverEnvFilter.value === 'all') return servers.value
@@ -110,76 +93,6 @@ function tierText(tier: string): string {
   if (norm === 'tier3' || norm === 't3') return 'Tier-3 一般系统'
   return tier || 'Tier-2'
 }
-
-function serverStatusTone(status: string): 'success' | 'warning' | 'danger' | 'neutral' {
-  if (status === 'online') return 'success'
-  if (status === 'warning') return 'warning'
-  if (status === 'critical' || status === 'offline') return 'danger'
-  return 'neutral'
-}
-
-function severityMeta(severity: string): { label: string; tone: 'info' | 'warning' | 'danger' } {
-  if (severity === 'critical') return { label: '重要/高危', tone: 'danger' }
-  if (severity === 'warning') return { label: '变更预警', tone: 'warning' }
-  return { label: '维护通知', tone: 'info' }
-}
-
-/** Parse basic offline Mermaid flowchart syntax into SVG nodes/edges (zero CDN dependency). */
-const parsedMermaid = computed<{ nodes: ParsedMermaidNode[]; edges: ParsedMermaidEdge[] }>(() => {
-  const src = (editingMermaid.value ? mermaidDraft.value : detail.value?.architecture_mermaid) || ''
-  const lines = src
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('flowchart') && !l.startsWith('graph') && !l.startsWith('%%'))
-
-  const nodeLabels = new Map<string, string>()
-  const edges: ParsedMermaidEdge[] = []
-
-  const extractToken = (raw: string): { id: string; label: string } => {
-    const cleaned = raw.trim()
-    const match = cleaned.match(/^([A-Za-z0-9_-]+)\s*(?:\[\[([^\]]+)\]\]|\[\(([^)]+)\)\]|\(([^)]+)\)|\[([^\]]+)\]|\{([^}]+)\})?/)
-    if (!match) return { id: cleaned, label: cleaned }
-    const id = match[1]
-    const label = (match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? id).replace(/^["']|["']$/g, '')
-    return { id, label }
-  }
-
-  for (const line of lines) {
-    const edgeMatch = line.match(/^(.+?)\s*--(?:>|[^>]*-->)\s*(.+)$/)
-    if (edgeMatch) {
-      const left = extractToken(edgeMatch[1])
-      const right = extractToken(edgeMatch[2])
-      if (left.id && right.id) {
-        if (!nodeLabels.has(left.id) || left.label !== left.id) nodeLabels.set(left.id, left.label)
-        if (!nodeLabels.has(right.id) || right.label !== right.id) nodeLabels.set(right.id, right.label)
-        edges.push({ from: left.id, to: right.id })
-      }
-    }
-  }
-
-  const ids = Array.from(nodeLabels.keys())
-  const cols = Math.min(4, Math.max(1, ids.length))
-  const nodes: ParsedMermaidNode[] = ids.map((id, idx) => {
-    const col = idx % cols
-    const row = Math.floor(idx / cols)
-    return {
-      id,
-      label: nodeLabels.get(id) ?? id,
-      x: 40 + col * 195,
-      y: 35 + row * 95,
-    }
-  })
-
-  return { nodes, edges }
-})
-
-const mermaidNodeMap = computed<Record<string, ParsedMermaidNode>>(() => {
-  const map: Record<string, ParsedMermaidNode> = {}
-  for (const node of parsedMermaid.value.nodes) {
-    map[node.id] = node
-  }
-  return map
-})
 
 function revokeArchBlob(): void {
   if (archBlobUrl.value) {
@@ -223,6 +136,7 @@ async function loadAppWorkspace(): Promise<void> {
     detail.value = null
     servers.value = []
     announcements.value = []
+    appMembers.value = []
     revokeArchBlob()
     return
   }
@@ -242,6 +156,17 @@ async function loadAppWorkspace(): Promise<void> {
     archTab.value = appRes.architecture_type === 'image' ? 'image' : 'mermaid'
     mermaidDraft.value = appRes.architecture_mermaid || ''
     editingMermaid.value = false
+    void listAppMembers(appId)
+      .then((membersRes) => {
+        if (workspaceLatest.isCurrent(token)) {
+          appMembers.value = membersRes
+        }
+      })
+      .catch(() => {
+        if (workspaceLatest.isCurrent(token)) {
+          appMembers.value = []
+        }
+      })
     if (appRes.architecture_image_url) {
       await loadArchitectureImage(appRes.architecture_image_url, token)
     } else {
@@ -283,13 +208,7 @@ async function saveMermaidArchitecture(): Promise<void> {
   }
 }
 
-function triggerImageUpload(): void {
-  archFileInputRef.value?.click()
-}
-
-async function handleArchImageUpload(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+async function handleArchImageUpload(file: File): Promise<void> {
   if (!file || !detail.value) return
 
   uploadingArch.value = true
@@ -304,58 +223,110 @@ async function handleArchImageUpload(event: Event): Promise<void> {
     ui.notify((err as Error).message || '上传架构图片失败', 'error')
   } finally {
     uploadingArch.value = false
-    input.value = ''
   }
 }
 
 function openCreateAnnouncement(): void {
-  annForm.title = ''
-  annForm.content = ''
-  annForm.planned_update_time = ''
-  annForm.env = appContext.selectedEnv || 'prod'
-  annForm.severity = 'info'
-  annForm.is_pinned = false
+  editingAnnouncement.value = null
   annModalOpen.value = true
 }
 
-async function submitAnnouncement(): Promise<void> {
-  if (!detail.value || savingAnn.value) return
-  if (!annForm.title.trim()) {
-    ui.notify('请输入公告标题', 'warning')
-    return
-  }
-  savingAnn.value = true
+function openEditAnnouncement(ann: AppAnnouncementItem): void {
+  editingAnnouncement.value = ann
+  annModalOpen.value = true
+}
+
+function handleAnnouncementCreated(created: AppAnnouncementItem): void {
+  announcements.value = [created, ...announcements.value]
+  annModalOpen.value = false
+  editingAnnouncement.value = null
+}
+
+function handleAnnouncementSaved(updated: AppAnnouncementItem): void {
+  announcements.value = announcements.value.map((item) => (item.id === updated.id ? updated : item))
+  annModalOpen.value = false
+  editingAnnouncement.value = null
+}
+
+async function removeAnnouncement(ann: AppAnnouncementItem): Promise<void> {
+  if (!detail.value) return
+  const confirmed = await ui.confirmDialog({
+    title: '删除维护公告',
+    message: `确认删除公告「${ann.title}」？删除后不可恢复。`,
+    confirmText: '确认删除',
+    danger: true,
+  })
+  if (!confirmed) return
   try {
-    const created = await createAppAnnouncement(detail.value.id, {
-      title: annForm.title.trim(),
-      content: annForm.content.trim(),
-      planned_update_time: annForm.planned_update_time ? new Date(annForm.planned_update_time).toISOString() : null,
-      env: annForm.env,
-      severity: annForm.severity,
-      is_pinned: annForm.is_pinned,
-    })
-    announcements.value = [created, ...announcements.value]
-    annModalOpen.value = false
-    ui.notify('应用维护公告已发布', 'success')
+    await deleteAppAnnouncement(detail.value.id, ann.id)
+    announcements.value = announcements.value.filter((item) => item.id !== ann.id)
+    ui.notify('维护公告已删除', 'success')
   } catch (err) {
-    ui.notify((err as Error).message || '发布公告失败', 'error')
-  } finally {
-    savingAnn.value = false
+    ui.notify((err as Error).message || '删除维护公告失败', 'error')
   }
 }
 
 function jumpToServerObservability(srv: BoundServerItem): void {
-  void router.push({ path: '/observability', query: { asset_id: String(srv.server_id) } })
+  navigateToSubsystem('obs', `/monitor-collab?tab=observability&asset_id=${encodeURIComponent(String(srv.server_id))}`)
 }
 
 function jumpToServerSsh(srv: BoundServerItem): void {
-  void router.push({ path: '/ssh', query: { asset_id: String(srv.server_id) } })
+  navigateToSubsystem('infra', `/ssh?asset_id=${encodeURIComponent(String(srv.server_id))}`)
+}
+
+function openEditAppModal(): void {
+  if (!detail.value) return
+  editAppModalOpen.value = true
+}
+
+function handleAppUpdated(updated: BankApplication): void {
+  detail.value = updated
+  editAppModalOpen.value = false
+}
+
+function openBindServersModal(): void {
+  if (!detail.value) return
+  bindServersModalOpen.value = true
+}
+
+function handleServersSaved(updated: BoundServerItem[]): void {
+  servers.value = updated
+  bindServersModalOpen.value = false
 }
 
 watch(
   () => appContext.selectedAppId,
   () => {
+    detail.value = null
+    servers.value = []
+    announcements.value = []
+    appMembers.value = []
+    editingMermaid.value = false
+    editAppModalOpen.value = false
+    bindServersModalOpen.value = false
+    annModalOpen.value = false
+    editingAnnouncement.value = null
+    revokeArchBlob()
     void loadAppWorkspace()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => appContext.selectedEnv,
+  () => {
+    if (appContext.selectedAppId) {
+      void loadAppWorkspace()
+    }
+  },
+)
+
+watch(
+  [() => route.query?.edit, () => detail.value?.id, () => canManageAppProfile.value],
+  ([editFlag, appId, canManage]) => {
+    if (editFlag === '1' && appId && canManage) {
+      editAppModalOpen.value = true
+    }
   },
   { immediate: true },
 )
@@ -403,36 +374,25 @@ onBeforeUnmount(() => {
             当前处于<strong>全局视角</strong>。请从左侧应用菜单选择业务系统，或直接点击下方已授权应用卡片进入详情工作台。
           </span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" @click="router.push('/cmdb')">
+        <button
+          v-if="auth.isOperator"
+          type="button"
+          class="btn btn-secondary btn-sm"
+          @click="navigateToSubsystem('infra', '/cmdb')"
+        >
           前往 CMDB 新增应用
         </button>
       </div>
 
-      <div
-        v-if="appContext.authorizedApps.length === 0"
-        class="surface-card p-10 text-center text-xs text-ink-muted"
+      <AppPicker
+        mode="grid"
+        empty-text="暂无已授权业务系统，可通过右上角头像菜单「申请应用权限」或由管理员在 CMDB 纳管新应用。"
       >
-        暂无已授权业务系统，可通过右上角头像菜单「申请应用权限」或由管理员在 CMDB 纳管新应用。
-      </div>
-
-      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <button
-          v-for="app in appContext.authorizedApps"
-          :key="app.id"
-          type="button"
-          class="surface-card flex flex-col gap-2.5 p-4 text-left transition-colors hover:border-brand-600/50 hover:bg-surface-hover"
-          @click="appContext.selectApp(app.id)"
-        >
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="flex items-center gap-2">
-                <Boxes class="h-4 w-4 text-ink-brand" />
-                <span class="text-sm font-semibold text-ink-strong">{{ app.name }}</span>
-              </div>
-              <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">
-                {{ app.code }} · {{ app.department || '未设置部门' }}
-              </div>
-            </div>
+        <template #card-meta="{ app }">
+          <div class="flex items-center justify-between gap-2">
+            <span class="tabular-mono text-[11px] text-ink-subtle">
+              {{ app.department || '未设置部门' }}
+            </span>
             <StatusBadge tone="info" :label="tierText(app.tier)" />
           </div>
           <p class="line-clamp-2 text-xs text-ink-muted">{{ app.description || '暂无应用描述' }}</p>
@@ -448,8 +408,8 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </div>
-        </button>
-      </div>
+        </template>
+      </AppPicker>
     </template>
 
     <!-- Selected Application Detail Workspace -->
@@ -514,10 +474,22 @@ onBeforeUnmount(() => {
             <h3 class="text-sm font-semibold text-ink-strong">{{ detail.name }} · 系统档案</h3>
             <p class="mt-1 text-xs text-ink-muted">{{ detail.description || '暂无系统描述' }}</p>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" @click="router.push('/registries')">
-            <Layers class="h-3.5 w-3.5" />
-            <span>三环境镜像仓库</span>
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="canManageAppProfile"
+              type="button"
+              data-testid="edit-app-profile-btn"
+              class="btn btn-secondary btn-sm"
+              @click="openEditAppModal"
+            >
+              <Edit3 class="h-3.5 w-3.5" />
+              <span>编辑档案</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" @click="router.push('/registries')">
+              <Layers class="h-3.5 w-3.5" />
+              <span>三环境镜像仓库</span>
+            </button>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
@@ -526,7 +498,7 @@ onBeforeUnmount(() => {
               <span class="env-pill env-pill-dev">DEV 开发镜像库</span>
             </div>
             <div class="tabular-mono mt-1.5 break-all text-xs text-ink">
-              {{ detail.dev_registry || `sim://dev-registry.bank.local/${detail.code}` }}
+              {{ detail.dev_registry || '未配置' }}
             </div>
           </div>
           <div class="rounded-control border border-line bg-surface-raised p-2.5">
@@ -534,7 +506,7 @@ onBeforeUnmount(() => {
               <span class="env-pill env-pill-preprod">PREPROD 模拟生产库</span>
             </div>
             <div class="tabular-mono mt-1.5 break-all text-xs text-ink">
-              {{ detail.preprod_registry || `sim://preprod-registry.bank.local/${detail.code}` }}
+              {{ detail.preprod_registry || '未配置' }}
             </div>
           </div>
           <div class="rounded-control border border-line bg-surface-raised p-2.5">
@@ -542,7 +514,46 @@ onBeforeUnmount(() => {
               <span class="env-pill env-pill-prod">PROD 生产镜像库</span>
             </div>
             <div class="tabular-mono mt-1.5 break-all text-xs text-ink">
-              {{ detail.prod_registry || `sim://prod-registry.bank.local/${detail.code}` }}
+              {{ detail.prod_registry || '未配置' }}
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2.5 border-t border-line pt-3 lg:grid-cols-12">
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:col-span-7">
+            <div class="rounded-control border border-line bg-surface-raised px-2.5 py-2 text-xs">
+              <div class="text-[11px] text-ink-subtle">开发负责人 (Dev)</div>
+              <div class="mt-0.5 font-semibold text-ink-strong">{{ detail.dev_owner || '未指定' }}</div>
+            </div>
+            <div class="rounded-control border border-line bg-surface-raised px-2.5 py-2 text-xs">
+              <div class="text-[11px] text-ink-subtle">测试负责人 (QA)</div>
+              <div class="mt-0.5 font-semibold text-ink-strong">{{ detail.qa_owner || '未指定' }}</div>
+            </div>
+            <div class="rounded-control border border-line bg-surface-raised px-2.5 py-2 text-xs">
+              <div class="text-[11px] text-ink-subtle">运维负责人 (Ops)</div>
+              <div class="mt-0.5 font-semibold text-ink-strong">
+                {{ detail.ops_owner || detail.owner_username || '未指定' }}
+              </div>
+            </div>
+          </div>
+          <div class="rounded-control border border-line bg-surface-raised px-2.5 py-2 lg:col-span-5">
+            <div class="flex items-center gap-1.5 text-[11px] text-ink-subtle">
+              <Users class="h-3.5 w-3.5 text-ink-brand" />
+              <span>授权应用成员 ({{ appMembers.length }})</span>
+            </div>
+            <div v-if="appMembers.length === 0" class="mt-1 text-[11px] text-ink-subtle">
+              暂无已登记应用成员
+            </div>
+            <div v-else class="mt-1 flex flex-wrap gap-1.5">
+              <span
+                v-for="m in appMembers"
+                :key="m.username"
+                class="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink"
+              >
+                {{ m.username }}
+                <span v-if="m.app_roles?.length" class="text-[10px] text-ink-subtle">({{ m.app_roles.join('/') }})</span>
+                <span v-else-if="m.role" class="text-[10px] text-ink-subtle">({{ m.role }})</span>
+              </span>
             </div>
           </div>
         </div>
@@ -550,373 +561,66 @@ onBeforeUnmount(() => {
 
       <!-- Architecture Diagram + Announcements Grid -->
       <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <!-- Architecture Diagram Panel (100% Offline) -->
-        <div class="surface-card flex flex-col gap-3 p-4 xl:col-span-7">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
-            <div class="flex items-center gap-2">
-              <Network class="h-4 w-4 text-ink-brand" />
-              <h3 class="text-sm font-semibold text-ink-strong">系统架构图谱（离线内网预览）</h3>
-            </div>
-            <div class="flex items-center gap-2">
-              <div class="result-tabs">
-                <button
-                  type="button"
-                  class="result-tab"
-                  :class="{ 'result-tab-active': archTab === 'mermaid' }"
-                  @click="archTab = 'mermaid'"
-                >
-                  Mermaid 拓扑
-                </button>
-                <button
-                  type="button"
-                  class="result-tab"
-                  :class="{ 'result-tab-active': archTab === 'image' }"
-                  @click="archTab = 'image'"
-                >
-                  图片/SVG 架构图
-                </button>
-              </div>
-            </div>
-          </div>
+        <AppArchitecturePanel
+          v-model:arch-tab="archTab"
+          v-model:editing-mermaid="editingMermaid"
+          v-model:mermaid-draft="mermaidDraft"
+          :saved-mermaid="detail?.architecture_mermaid || ''"
+          :arch-blob-url="archBlobUrl"
+          :architecture-image-url="detail?.architecture_image_url || ''"
+          :can-edit-app-content="canEditAppContent"
+          :saving-arch="savingArch"
+          :uploading-arch="uploadingArch"
+          @cancel-edit-mermaid="cancelEditMermaid"
+          @save-mermaid-architecture="saveMermaidArchitecture"
+          @upload-arch-image="handleArchImageUpload"
+        />
 
-          <template v-if="archTab === 'mermaid'">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] text-ink-subtle">本地离线矢量拓扑解析，零外部 CDN 脚本依赖</span>
-              <div v-if="canEditAppContent" class="flex items-center gap-1.5">
-                <button
-                  v-if="!editingMermaid"
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  @click="editingMermaid = true"
-                >
-                  编辑 Mermaid 代码
-                </button>
-                <template v-else>
-                  <button type="button" class="btn btn-ghost btn-sm" @click="cancelEditMermaid">取消</button>
-                  <button
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    :disabled="savingArch"
-                    @click="saveMermaidArchitecture"
-                  >
-                    {{ savingArch ? '保存中...' : '保存架构图' }}
-                  </button>
-                </template>
-              </div>
-            </div>
-
-            <textarea
-              v-if="editingMermaid"
-              v-model="mermaidDraft"
-              rows="5"
-              class="cyber-input w-full px-3 py-2 font-mono text-xs"
-              placeholder="flowchart LR&#10;  GW[网关] --> APP[应用集群]&#10;  APP --> DB[(达梦数据库)]"
-            ></textarea>
-
-            <!-- Offline SVG Render of Parsed Nodes/Edges -->
-            <div
-              v-if="parsedMermaid.nodes.length > 0"
-              class="overflow-x-auto rounded-card border border-line bg-surface-raised p-3"
-            >
-              <svg
-                :viewBox="`0 0 ${Math.max(460, Math.min(4, parsedMermaid.nodes.length) * 200 + 20)} ${Math.ceil(parsedMermaid.nodes.length / 4) * 95 + 25}`"
-                class="h-44 w-full min-w-[420px]"
-                role="img"
-                aria-label="系统架构图离线拓扑"
-              >
-                <defs>
-                  <marker id="bank-arch-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                    <polygon points="0 0, 8 3, 0 6" fill="var(--color-brand)" />
-                  </marker>
-                </defs>
-                <line
-                  v-for="(edge, eIdx) in parsedMermaid.edges"
-                  :key="`edge-${eIdx}`"
-                  :x1="(mermaidNodeMap[edge.from]?.x ?? 0) + 75"
-                  :y1="(mermaidNodeMap[edge.from]?.y ?? 0) + 22"
-                  :x2="(mermaidNodeMap[edge.to]?.x ?? 0) + 75"
-                  :y2="(mermaidNodeMap[edge.to]?.y ?? 0) + 22"
-                  stroke="var(--color-brand)"
-                  stroke-width="1.6"
-                  marker-end="url(#bank-arch-arrow)"
-                />
-                <g v-for="node in parsedMermaid.nodes" :key="node.id">
-                  <rect
-                    :x="node.x"
-                    :y="node.y"
-                    width="150"
-                    height="44"
-                    rx="6"
-                    fill="var(--color-surface)"
-                    stroke="var(--color-brand)"
-                    stroke-width="1.4"
-                  />
-                  <text
-                    :x="node.x + 75"
-                    :y="node.y + 26"
-                    text-anchor="middle"
-                    font-size="11"
-                    font-weight="600"
-                    fill="var(--color-text-strong)"
-                  >
-                    {{ node.label.length > 16 ? `${node.label.slice(0, 15)}…` : node.label }}
-                  </text>
-                </g>
-              </svg>
-            </div>
-
-            <pre
-              v-if="detail?.architecture_mermaid"
-              class="code-block max-h-40 text-[11px]"
-            >{{ editingMermaid ? mermaidDraft : detail.architecture_mermaid }}</pre>
-            <div v-else-if="!editingMermaid" class="rounded-control border border-dashed border-line py-8 text-center text-xs text-ink-subtle">
-              暂未配置 Mermaid 架构图，可点击「编辑 Mermaid 代码」补充或切换上传图片。
-            </div>
-          </template>
-
-          <template v-else>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] text-ink-subtle">支持上传 PNG / SVG / JPG 格式（最大 10MB）</span>
-              <div v-if="canEditAppContent">
-                <input
-                  ref="archFileInputRef"
-                  type="file"
-                  accept=".png,.svg,.jpg,.jpeg"
-                  class="hidden"
-                  @change="handleArchImageUpload"
-                />
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  :disabled="uploadingArch"
-                  @click="triggerImageUpload"
-                >
-                  <Upload class="h-3.5 w-3.5" />
-                  <span>{{ uploadingArch ? '上传中...' : '上传架构图片/SVG' }}</span>
-                </button>
-              </div>
-            </div>
-
-            <div
-              v-if="archBlobUrl || detail?.architecture_image_url"
-              class="flex items-center justify-center rounded-card border border-line bg-surface-raised p-4"
-            >
-              <img
-                :src="archBlobUrl || detail?.architecture_image_url"
-                alt="应用系统架构图"
-                class="max-h-72 rounded object-contain"
-              />
-            </div>
-            <div v-else class="flex flex-col items-center gap-2 rounded-control border border-dashed border-line py-10 text-xs text-ink-subtle">
-              <ImageIcon class="h-6 w-6" />
-              <span>尚未上传架构图片</span>
-            </div>
-          </template>
-        </div>
-
-        <!-- Announcements & Maintenance Schedule -->
-        <div class="surface-card flex flex-col gap-3 p-4 xl:col-span-5">
-          <div class="flex items-center justify-between gap-2 border-b border-line pb-2.5">
-            <div class="flex items-center gap-2">
-              <Megaphone class="h-4 w-4 text-ink-brand" />
-              <h3 class="text-sm font-semibold text-ink-strong">应用公告与维护排期</h3>
-            </div>
-            <button
-              v-if="canEditAppContent"
-              type="button"
-              class="btn btn-primary btn-sm"
-              @click="openCreateAnnouncement"
-            >
-              <Plus class="h-3.5 w-3.5" />
-              <span>发布维护公告</span>
-            </button>
-          </div>
-
-          <div class="max-h-80 space-y-2.5 overflow-y-auto">
-            <div
-              v-if="announcements.length === 0"
-              class="rounded-control border border-dashed border-line py-8 text-center text-xs text-ink-subtle"
-            >
-              暂无维护窗口或变更公告
-            </div>
-            <div
-              v-for="ann in announcements"
-              :key="ann.id"
-              class="rounded-card border border-line bg-surface-raised p-3"
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5">
-                  <Pin v-if="ann.is_pinned" class="h-3.5 w-3.5 text-ink-brand" />
-                  <StatusBadge :tone="severityMeta(ann.severity).tone" :label="severityMeta(ann.severity).label" />
-                  <span class="env-pill" :class="ann.env === 'all' ? 'border-line bg-surface text-ink-muted' : `env-pill-${ann.env}`">
-                    {{ ann.env.toUpperCase() }}
-                  </span>
-                </div>
-                <span class="tabular-mono text-[10px] text-ink-subtle">{{ fmtTime(ann.created_at) }}</span>
-              </div>
-              <div class="mt-1.5 text-xs font-semibold text-ink-strong">{{ ann.title }}</div>
-              <p v-if="ann.content" class="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-ink-muted">
-                {{ ann.content }}
-              </p>
-              <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-subtle">
-                <span v-if="ann.planned_update_time" class="flex items-center gap-1 text-ink-brand">
-                  <CalendarClock class="h-3.5 w-3.5" />
-                  <span>预计更新窗口：{{ fmtTime(ann.planned_update_time) }}</span>
-                </span>
-                <span>发布人: {{ ann.created_by || 'system' }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AppAnnouncementsPanel
+          :announcements="announcements"
+          :can-edit-app-content="canEditAppContent"
+          @create="openCreateAnnouncement"
+          @edit="openEditAnnouncement"
+          @remove="removeAnnouncement"
+        />
       </div>
 
-      <!-- Bound CMDB Servers Table -->
-      <div class="table-shell">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-raised px-4 py-2.5">
-          <div class="flex items-center gap-2">
-            <Server class="h-4 w-4 text-ink-brand" />
-            <h3 class="text-sm font-semibold text-ink-strong">关联 CMDB 服务器清单</h3>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <button
-              type="button"
-              class="rounded-control border px-2.5 py-1 text-[11px] font-medium"
-              :class="serverEnvFilter === 'all' ? 'border-brand-600 bg-brand-600 text-white' : 'border-line bg-surface text-ink-muted'"
-              @click="serverEnvFilter = 'all'"
-            >
-              全部 ({{ servers.length }})
-            </button>
-            <button
-              v-for="envKey in (['dev', 'preprod', 'prod'] as BankEnv[])"
-              :key="envKey"
-              type="button"
-              class="env-pill cursor-pointer"
-              :class="serverEnvFilter === envKey ? `env-pill-${envKey} ring-1 ring-current` : 'border-line bg-surface text-ink-subtle'"
-              @click="serverEnvFilter = envKey"
-            >
-              {{ envKey.toUpperCase() }}
-            </button>
-          </div>
-        </div>
-
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="border-b border-line bg-surface-raised text-[11px] text-ink-muted">
-              <tr>
-                <th class="px-4 py-2.5 font-semibold">主机名 / IP:端口</th>
-                <th class="px-4 py-2.5 font-semibold">环境 / PaaS 分组</th>
-                <th class="px-4 py-2.5 font-semibold">状态</th>
-                <th class="px-4 py-2.5 font-semibold">CPU / 内存 / 磁盘</th>
-                <th class="px-4 py-2.5 text-right font-semibold">操作</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-line">
-              <tr v-if="filteredServers.length === 0">
-                <td colspan="5" class="px-4 py-8 text-center text-ink-subtle">
-                  当前应用暂无绑定的 CMDB 服务器节点
-                </td>
-              </tr>
-              <tr v-for="srv in filteredServers" :key="srv.binding_id" class="hover:bg-surface-hover/60">
-                <td class="px-4 py-2.5">
-                  <div class="font-semibold text-ink-strong">{{ srv.hostname }}</div>
-                  <div class="tabular-mono text-[11px] text-ink-subtle">{{ srv.ip }}:{{ srv.port }}</div>
-                </td>
-                <td class="px-4 py-2.5">
-                  <div class="flex items-center gap-1.5">
-                    <span class="env-pill" :class="`env-pill-${srv.env}`">{{ srv.env.toUpperCase() }}</span>
-                    <span class="rounded border border-line bg-surface-raised px-1.5 py-0.5 text-[11px] text-ink-muted">
-                      {{ srv.role_label || srv.group_name || '通用节点' }}
-                    </span>
-                  </div>
-                </td>
-                <td class="px-4 py-2.5">
-                  <StatusBadge :tone="serverStatusTone(srv.status)" :label="statusLabel(srv.status)" />
-                </td>
-                <td class="tabular-mono px-4 py-2.5 text-[11px] text-ink-muted">
-                  CPU {{ srv.cpu_usage }}% · MEM {{ srv.mem_usage }}% · DSK {{ srv.disk_usage }}%
-                </td>
-                <td class="space-x-1.5 whitespace-nowrap px-4 py-2.5 text-right">
-                  <button type="button" class="btn btn-secondary btn-sm" @click="jumpToServerObservability(srv)">
-                    监控
-                  </button>
-                  <button
-                    v-if="auth.isOperator"
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    @click="jumpToServerSsh(srv)"
-                  >
-                    <Terminal class="h-3 w-3" />
-                    <span>Web SSH</span>
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <AppBoundServersPanel
+        v-model:server-env-filter="serverEnvFilter"
+        :servers="servers"
+        :filtered-servers="filteredServers"
+        :can-manage-app-profile="canManageAppProfile"
+        :is-operator="auth.isOperator"
+        @bind-servers="openBindServersModal"
+        @jump-observability="jumpToServerObservability"
+        @jump-ssh="jumpToServerSsh"
+      />
     </template>
 
-    <!-- Create Announcement Modal -->
-    <BaseModal
-      v-if="annModalOpen"
-      title="发布应用维护排期与变更公告"
-      width-class="max-w-lg"
-      :close-on-overlay="false"
-      @close="annModalOpen = false"
-    >
-      <form id="app-ann-form" class="space-y-3 text-ink" @submit.prevent="submitAnnouncement">
-        <div>
-          <label class="mb-1 block text-xs font-medium text-ink-muted">公告标题 *</label>
-          <input
-            v-model="annForm.title"
-            type="text"
-            class="cyber-input w-full px-3 py-1.5 text-xs"
-            placeholder="例如：【投产窗口】v2.4.0 例行版本升级"
-          />
-        </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-ink-muted">适用环境</label>
-            <select v-model="annForm.env" class="cyber-input w-full px-3 py-1.5 text-xs">
-              <option value="prod">prod</option>
-              <option value="preprod">preprod</option>
-              <option value="dev">dev</option>
-              <option value="all">全部环境</option>
-            </select>
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-ink-muted">级别</label>
-            <select v-model="annForm.severity" class="cyber-input w-full px-3 py-1.5 text-xs">
-              <option value="info">维护通知</option>
-              <option value="warning">变更预警</option>
-              <option value="critical">紧急通告</option>
-            </select>
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-ink-muted">预计更新窗口</label>
-            <input v-model="annForm.planned_update_time" type="datetime-local" class="cyber-input w-full px-2.5 py-1.5 text-xs" />
-          </div>
-        </div>
-        <div>
-          <label class="mb-1 block text-xs font-medium text-ink-muted">公告详情与影响范围</label>
-          <textarea
-            v-model="annForm.content"
-            rows="3"
-            class="cyber-input w-full px-3 py-1.5 text-xs"
-            placeholder="说明变更影响、预计耗时与值守联系方式..."
-          ></textarea>
-        </div>
-        <label class="flex items-center gap-2 text-xs text-ink">
-          <input v-model="annForm.is_pinned" type="checkbox" class="accent-brand-600" />
-          <span>置顶展示在应用工作台</span>
-        </label>
-      </form>
-      <template #footer>
-        <button type="button" class="btn btn-secondary btn-sm" @click="annModalOpen = false">取消</button>
-        <button type="submit" form="app-ann-form" class="btn btn-primary btn-sm" :disabled="savingAnn">
-          {{ savingAnn ? '发布中...' : '确认发布' }}
-        </button>
-      </template>
-    </BaseModal>
+    <AppAnnouncementModal
+      v-if="annModalOpen && detail"
+      :app-id="detail.id"
+      :default-env="appContext.selectedEnv === 'all' ? 'prod' : appContext.selectedEnv"
+      :editing="editingAnnouncement"
+      @close="annModalOpen = false; editingAnnouncement = null"
+      @created="handleAnnouncementCreated"
+      @saved="handleAnnouncementSaved"
+    />
+
+    <AppEditModal
+      v-if="editAppModalOpen && detail"
+      :app="detail"
+      @close="editAppModalOpen = false"
+      @updated="handleAppUpdated"
+    />
+
+    <AppBindServersModal
+      v-if="bindServersModalOpen && detail"
+      :app-id="detail.id"
+      :app-name="detail.name"
+      :current-servers="servers"
+      @close="bindServersModalOpen = false"
+      @saved="handleServersSaved"
+    />
   </section>
 </template>

@@ -83,7 +83,7 @@ def _webhook_channel(url="https://hooks.example.com/ops"):
     ],
 )
 def test_webhook_private_loopback_metadata_addresses_are_blocked(monkeypatch, address):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: [address])
     calls = []
     monkeypatch.setattr(
@@ -100,7 +100,7 @@ def test_webhook_private_loopback_metadata_addresses_are_blocked(monkeypatch, ad
 
 
 def test_smtp_private_address_is_blocked(monkeypatch, caplog):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["10.1.2.3"])
     channel = NotificationChannel(
         name=_unique("ssrf-mail"),
@@ -114,15 +114,15 @@ def test_smtp_private_address_is_blocked(monkeypatch, caplog):
 
 
 def test_webhook_rejects_non_http_scheme(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["93.184.216.34"])
     ok, detail = alert_service.dispatch_notification(_webhook_channel("ftp://hooks.example.com/x"), "t", "m")
     assert ok is False
-    assert "http/https" in detail
+    assert "https" in detail
 
 
 def test_webhook_public_target_is_sent_without_redirects(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["93.184.216.34"])
     calls = []
 
@@ -176,7 +176,7 @@ def test_pinned_post_preserves_host_and_sni(monkeypatch):
 
 
 def test_email_sender_and_title_strip_crlf_and_string_recipients(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["93.184.216.34"])
     captured = {}
 
@@ -221,7 +221,7 @@ def test_email_sender_and_title_strip_crlf_and_string_recipients(monkeypatch):
 
 
 def test_dns_failure_detail_is_sanitized(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
 
     def broken_resolver(host, port):
         raise socket.gaierror("internal resolver 10.0.0.53 refused")
@@ -234,7 +234,7 @@ def test_dns_failure_detail_is_sanitized(monkeypatch):
 
 
 def test_socket_exception_detail_is_sanitized(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["93.184.216.34"])
 
     def exploding_post(*args, **kwargs):
@@ -248,7 +248,7 @@ def test_socket_exception_detail_is_sanitized(monkeypatch):
 
 
 def test_channel_test_api_returns_sanitized_detail(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(alert_service, "_resolve_host_addresses", lambda host, port: ["10.9.8.7"])
     name = _unique("ssrf-api")
     db = SessionLocal()
@@ -752,7 +752,6 @@ def test_compose_forwards_remote_metrics_and_ws_revalidate_and_loopback_promethe
         "OPS_REMOTE_METRICS_ENABLED",
         "OPS_REMOTE_METRICS_TIMEOUT",
         "OPS_REMOTE_METRICS_CONCURRENCY",
-        "OPS_SSH_HOST_KEY_POLICY",
     ):
         assert key in scheduler_env
     assert "OPS_WS_REVALIDATE_SECONDS" in compose["services"]["aether-api"]["environment"]

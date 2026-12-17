@@ -158,7 +158,7 @@ def test_pinned_url_preserves_basic_auth_userinfo():
 
 
 def test_dispatch_passes_all_validated_addresses_to_fallback(monkeypatch):
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
     monkeypatch.setattr(
         alert_service,
         "_resolve_host_addresses",

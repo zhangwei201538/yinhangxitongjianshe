@@ -42,43 +42,43 @@ async function save(): Promise<void> {
 <template>
   <BaseModal title="创建新用户" :close-on-overlay="false" focus-selector="input" @close="emit('close')">
     <form id="user-form" class="space-y-3" @submit.prevent="save">
-      <div v-if="serverError" role="alert" class="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-200">
+      <div v-if="serverError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
         {{ serverError }}
       </div>
       <div>
-        <label class="text-slate-400" for="user-username">用户名 * (字母/数字/._-，至少3位)</label>
+        <label class="text-ink-muted" for="user-username">用户名 * (字母/数字/._-，至少3位)</label>
         <input
           id="user-username"
           v-model.trim="form.username"
-          class="cyber-input mt-1 w-full rounded-lg px-3 py-2"
+          class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="ops_zhang"
           :aria-invalid="Boolean(errors.username)"
             :aria-describedby="errors.username ? 'user-username-error' : undefined"
         />
-        <p v-if="errors.username" id="user-username-error" role="alert" class="mt-1 text-rose-300">{{ errors.username }}</p>
+        <p v-if="errors.username" id="user-username-error" role="alert" class="mt-1 text-status-danger">{{ errors.username }}</p>
       </div>
       <div>
-        <label class="text-slate-400" for="user-password">初始密码 * (至少8位，含字母与数字/符号)</label>
+        <label class="text-ink-muted" for="user-password">初始密码 * (至少8位，含字母与数字/符号)</label>
         <input
           id="user-password"
           v-model="form.password"
           type="password"
           autocomplete="new-password"
-          class="cyber-input mt-1 w-full rounded-lg px-3 py-2"
+          class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="••••••••"
           :aria-invalid="Boolean(errors.password)"
             :aria-describedby="errors.password ? 'user-password-error' : undefined"
         />
-        <p v-if="errors.password" id="user-password-error" role="alert" class="mt-1 text-rose-300">{{ errors.password }}</p>
+        <p v-if="errors.password" id="user-password-error" role="alert" class="mt-1 text-status-danger">{{ errors.password }}</p>
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div>
-          <label class="text-slate-400" for="user-fullname">姓名</label>
-          <input id="user-fullname" v-model.trim="form.full_name" class="cyber-input mt-1 w-full rounded-lg px-3 py-2" placeholder="张工" />
+          <label class="text-ink-muted" for="user-fullname">姓名</label>
+          <input id="user-fullname" v-model.trim="form.full_name" class="cyber-input mt-1 w-full rounded-control px-3 py-2" placeholder="张工" />
         </div>
         <div>
-          <label class="text-slate-400" for="user-role">RBAC 角色</label>
-          <select id="user-role" v-model="form.role" class="cyber-input mt-1 w-full rounded-lg px-2 py-2">
+          <label class="text-ink-muted" for="user-role">RBAC 角色</label>
+          <select id="user-role" v-model="form.role" class="cyber-input mt-1 w-full rounded-control px-2 py-2">
             <option value="viewer">viewer (只读)</option>
             <option value="operator">operator (运维)</option>
             <option value="admin">admin (管理员)</option>
@@ -86,22 +86,22 @@ async function save(): Promise<void> {
         </div>
       </div>
       <div>
-        <label class="text-slate-400" for="user-email">邮箱</label>
+        <label class="text-ink-muted" for="user-email">邮箱</label>
         <input
           id="user-email"
           v-model.trim="form.email"
           type="email"
-          class="cyber-input mt-1 w-full rounded-lg px-3 py-2"
-          placeholder="ops@aether-ops.local"
+          class="cyber-input mt-1 w-full rounded-control px-3 py-2"
+          placeholder="user@bank.local"
           :aria-invalid="Boolean(errors.email)"
             :aria-describedby="errors.email ? 'user-email-error' : undefined"
         />
-        <p v-if="errors.email" id="user-email-error" role="alert" class="mt-1 text-rose-300">{{ errors.email }}</p>
+        <p v-if="errors.email" id="user-email-error" role="alert" class="mt-1 text-status-danger">{{ errors.email }}</p>
       </div>
     </form>
     <template #footer>
-      <button type="button" class="rounded-lg bg-slate-800 px-4 py-2 text-slate-300" @click="emit('close')">取消</button>
-      <button type="submit" form="user-form" class="cyber-btn rounded-lg px-4 py-2 font-medium" :disabled="saving">
+      <button type="button" class="btn btn-secondary" @click="emit('close')">取消</button>
+      <button type="submit" form="user-form" class="btn btn-primary" :disabled="saving">
         {{ saving ? '创建中...' : '创建用户' }}
       </button>
     </template>

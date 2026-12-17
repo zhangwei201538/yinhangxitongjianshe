@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   ArrowRight,
-  Boxes,
-  CheckCircle2,
+  GitBranch,
   Globe,
   Layers,
   Lock,
@@ -14,21 +14,21 @@ import {
 import BaseModal from '@/components/BaseModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import AppPicker from '@/components/shared/AppPicker.vue'
+import EnvSwitch from '@/components/shared/EnvSwitch.vue'
+import { useCapabilities } from '@/composables/useCapabilities'
 import { useLatestRequest } from '@/composables/usePolling'
 import {
   getAppDetail,
   listImagePromotions,
   listRegistryImages,
-  listReleaseBundles,
   promoteRegistryImage,
   registerDevImage,
   type BankApplication,
-  type BankEnv,
   type ImagePromotionItem,
   type ImageRecordItem,
-  type ReleaseBundleItem,
 } from '@/api/bankPlatform'
-import { useAppContextStore } from '@/stores/appContext'
+import { useAppContextStore, type BankEnvScope } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { fmtTime } from '@/utils/time'
@@ -38,16 +38,20 @@ type ImageRecordLike = ImageRecordItem & {
   image_ref?: string
 }
 
+const router = useRouter()
 const appContext = useAppContextStore()
 const auth = useAuthStore()
 const ui = useUiStore()
+const { isSimulationRegistry } = useCapabilities()
 
 const detail = ref<BankApplication | null>(null)
 const images = ref<ImageRecordLike[]>([])
 const promotions = ref<ImagePromotionItem[]>([])
-const bundles = ref<ReleaseBundleItem[]>([])
 const loading = ref(false)
-const activeEnvView = ref<'all' | BankEnv>('all')
+const activeEnvView = computed<BankEnvScope>({
+  get: () => appContext.selectedEnv,
+  set: (val) => appContext.setEnv(val),
+})
 const registryLatest = useLatestRequest()
 
 // Register dev image modal
@@ -56,17 +60,10 @@ const registeringDev = ref(false)
 const devError = ref('')
 const devForm = reactive({
   image_name: '',
-  image_tag: 'v1.0.0',
+  image_tag: '',
   image_digest: '',
   git_commit: '',
 })
-
-// Promote to prod modal (requires frozen bundle)
-const prodPromoteModalOpen = ref(false)
-const promoting = ref(false)
-const prodPromoteError = ref('')
-const promoteSourceImage = ref<ImageRecordLike | null>(null)
-const selectedBundleId = ref<number | ''>('')
 
 const selectedAppId = computed(() => appContext.selectedAppId)
 
@@ -80,12 +77,6 @@ const imageMap = computed<Record<number, ImageRecordLike>>(() => {
   return m
 })
 
-const matchingBundlesForSource = computed(() => {
-  if (!promoteSourceImage.value) return []
-  const digest = promoteSourceImage.value.image_digest.toLowerCase()
-  return bundles.value.filter((b) => b.image_digest.toLowerCase() === digest)
-})
-
 const canRegisterDev = computed(() => {
   if (auth.isAdmin) return true
   const roles = detail.value?.my_roles ?? appContext.selectedApp?.my_roles ?? []
@@ -93,26 +84,35 @@ const canRegisterDev = computed(() => {
   return roles.includes('dev') || roles.includes('ops')
 })
 
-const canPromoteToProd = computed(() => {
-  if (auth.isAdmin) return true
-  const roles = detail.value?.my_roles ?? appContext.selectedApp?.my_roles ?? []
-  if (roles.length === 0) return auth.isOperator
-  return roles.includes('ops')
-})
-
-function isDigestConsistent(prom: ImagePromotionItem): boolean {
+function digestConsistencyMeta(prom: ImagePromotionItem): {
+  tone: 'success' | 'danger' | 'neutral'
+  label: string
+} {
   const src = imageMap.value[prom.source_image_id]
   const dst = imageMap.value[prom.target_image_id]
-  if (!src || !dst) return true
-  return (
-    src.image_digest.toLowerCase() === prom.image_digest.toLowerCase() &&
-    dst.image_digest.toLowerCase() === prom.image_digest.toLowerCase()
-  )
+  if (!src?.image_digest || !dst?.image_digest || !prom.image_digest) {
+    return { tone: 'neutral', label: '无法校验' }
+  }
+  const target = prom.image_digest.toLowerCase()
+  const ok = src.image_digest.toLowerCase() === target && dst.image_digest.toLowerCase() === target
+  return ok ? { tone: 'success', label: '一致' } : { tone: 'danger', label: '异常' }
 }
 
-function fillRandomDigest(): void {
-  const hex = Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
+function generateSimulationDigest(): void {
+  const chars = '0123456789abcdef'
+  let hex = ''
+  for (let i = 0; i < 64; i += 1) {
+    hex += chars[Math.floor(Math.random() * chars.length)]
+  }
   devForm.image_digest = `sha256:${hex}`
+}
+
+function goConfigureRegistry(): void {
+  void router.push({ path: '/apps', query: { edit: '1' } })
+}
+
+function goPipelineRelease(): void {
+  void router.push({ path: '/dev-release', query: { tab: 'pipelines' } })
 }
 
 async function loadAll(): Promise<void> {
@@ -122,23 +122,20 @@ async function loadAll(): Promise<void> {
     detail.value = null
     images.value = []
     promotions.value = []
-    bundles.value = []
     return
   }
 
   loading.value = true
   try {
-    const [appRes, imgRes, promRes, bundleRes] = await Promise.all([
+    const [appRes, imgRes, promRes] = await Promise.all([
       getAppDetail(appId),
       listRegistryImages(appId),
       listImagePromotions(appId),
-      listReleaseBundles(appId),
     ])
     if (!registryLatest.isCurrent(token)) return
     detail.value = appRes
     images.value = imgRes as ImageRecordLike[]
     promotions.value = promRes
-    bundles.value = bundleRes
   } catch (err) {
     if (registryLatest.isCurrent(token)) {
       ui.notify((err as Error).message || '加载镜像仓库数据失败', 'error')
@@ -153,9 +150,9 @@ async function loadAll(): Promise<void> {
 function openRegisterDevModal(): void {
   devError.value = ''
   devForm.image_name = detail.value?.code || appContext.selectedApp?.code || ''
-  devForm.image_tag = 'v2026.05.01'
+  devForm.image_tag = ''
   devForm.image_digest = ''
-  devForm.git_commit = 'main-head'
+  devForm.git_commit = ''
   devModalOpen.value = true
 }
 
@@ -205,48 +202,25 @@ async function handlePromoteDevToPreprod(img: ImageRecordLike): Promise<void> {
   }
 }
 
-function openPromoteToProdModal(img: ImageRecordLike): void {
-  prodPromoteError.value = ''
-  promoteSourceImage.value = img
-  const matched = bundles.value.filter((b) => b.image_digest.toLowerCase() === img.image_digest.toLowerCase())
-  selectedBundleId.value = matched[0]?.id ?? ''
-  prodPromoteModalOpen.value = true
-}
-
-async function submitPromoteToProd(): Promise<void> {
-  const appId = selectedAppId.value
-  if (!appId || !promoteSourceImage.value || promoting.value) return
-  prodPromoteError.value = ''
-  if (!selectedBundleId.value) {
-    prodPromoteError.value = '晋级生产镜像库必须选择经测试签核且 Digest 一致的冻结发布包'
-    return
-  }
-
-  promoting.value = true
-  try {
-    await promoteRegistryImage({
-      app_id: appId,
-      source_image_id: promoteSourceImage.value.id,
-      target_env: 'prod',
-      bundle_id: Number(selectedBundleId.value),
-      expected_digest: promoteSourceImage.value.image_digest,
-    })
-    prodPromoteModalOpen.value = false
-    ui.notify('生产镜像晋级成功，SHA256 Digest 校验一致', 'success')
-    await loadAll()
-  } catch (err) {
-    prodPromoteError.value = (err as Error).message || '晋级生产失败'
-  } finally {
-    promoting.value = false
-  }
-}
-
 watch(
   selectedAppId,
   () => {
+    detail.value = null
+    images.value = []
+    promotions.value = []
+    devModalOpen.value = false
     void loadAll()
   },
   { immediate: true },
+)
+
+watch(
+  () => appContext.selectedEnv,
+  () => {
+    if (selectedAppId.value) {
+      void loadAll()
+    }
+  },
 )
 </script>
 
@@ -287,75 +261,24 @@ watch(
         <span>镜像仓库按业务系统隔离管理。请从左侧应用菜单选择应用，或点击下方卡片查看三环境镜像库。</span>
       </div>
 
-      <div
-        v-if="appContext.authorizedApps.length === 0"
-        class="surface-card p-10 text-center text-xs text-ink-muted"
-      >
-        暂无已授权业务系统。
-      </div>
-
-      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <button
-          v-for="app in appContext.authorizedApps"
-          :key="app.id"
-          type="button"
-          class="surface-card flex flex-col gap-2 p-4 text-left hover:border-brand-600/50 hover:bg-surface-hover"
-          @click="appContext.selectApp(app.id)"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span class="flex items-center gap-1.5 text-sm font-semibold text-ink-strong">
-              <Boxes class="h-4 w-4 text-ink-brand" />
-              {{ app.name }}
-            </span>
-            <span class="tabular-mono text-[11px] text-ink-subtle">{{ app.code }}</span>
-          </div>
+      <AppPicker mode="grid" empty-text="暂无已授权业务系统。">
+        <template #card-meta="{ app }">
           <div class="tabular-mono text-[11px] text-ink-muted">{{ app.prod_registry || '未配置 prod 仓库地址' }}</div>
-        </button>
-      </div>
+        </template>
+      </AppPicker>
     </template>
 
     <!-- Three-Tier Registries Workspace -->
     <template v-else>
       <!-- Env View Switcher -->
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="result-tabs" role="tablist" aria-label="镜像库分栏切换">
-          <button
-            type="button"
-            role="tab"
-            class="result-tab"
-            :class="{ 'result-tab-active': activeEnvView === 'all' }"
-            @click="activeEnvView = 'all'"
-          >
-            三环境全景 ({{ images.length }})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="result-tab"
-            :class="{ 'result-tab-active': activeEnvView === 'dev' }"
-            @click="activeEnvView = 'dev'"
-          >
-            DEV 开发镜像库 ({{ devImages.length }})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="result-tab"
-            :class="{ 'result-tab-active': activeEnvView === 'preprod' }"
-            @click="activeEnvView = 'preprod'"
-          >
-            PREPROD 模拟生产库 ({{ preprodImages.length }})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="result-tab"
-            :class="{ 'result-tab-active': activeEnvView === 'prod' }"
-            @click="activeEnvView = 'prod'"
-          >
-            PROD 生产镜像库 ({{ prodImages.length }})
-          </button>
-        </div>
+        <EnvSwitch
+          v-model="activeEnvView"
+          test-id-prefix="registry-env"
+          aria-label="镜像库分栏切换"
+          :counts="{ all: images.length, dev: devImages.length, preprod: preprodImages.length, prod: prodImages.length }"
+          @change="(val) => appContext.setEnv(val)"
+        />
       </div>
 
       <!-- Three Environment Columns -->
@@ -370,8 +293,20 @@ watch(
               <span class="env-pill env-pill-dev">DEV · 开发镜像库</span>
               <span class="tabular-mono text-xs text-ink-subtle">{{ devImages.length }} 个制品</span>
             </div>
-            <div class="tabular-mono mt-1.5 break-all text-[11px] text-ink-muted">
-              {{ detail?.dev_registry || 'sim://dev-registry.bank.local' }}
+            <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+              <span v-if="detail?.dev_registry" class="tabular-mono break-all">{{ detail.dev_registry }}</span>
+              <template v-else>
+                <StatusBadge tone="neutral" label="未配置" />
+                <button
+                  v-if="auth.isAdmin"
+                  type="button"
+                  data-testid="config-dev-registry-btn"
+                  class="text-ink-brand underline"
+                  @click="goConfigureRegistry"
+                >
+                  去应用档案配置
+                </button>
+              </template>
             </div>
           </div>
 
@@ -385,14 +320,19 @@ watch(
               class="rounded-card border border-line bg-surface-raised p-3 text-xs"
             >
               <div class="flex items-center justify-between gap-2">
-                <span class="font-semibold text-ink-strong">{{ img.image_name }}:{{ img.image_tag }}</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-semibold text-ink-strong">{{ img.image_name }}:{{ img.image_tag }}</span>
+                  <StatusBadge v-if="img.mode === 'simulation' || img.simulated" tone="warning" label="演练" />
+                </div>
                 <span class="tabular-mono text-[10px] text-ink-subtle">#{{ img.id }}</span>
               </div>
               <div class="tabular-mono mt-1 break-all text-[11px] text-ink-muted">{{ img.image_digest }}</div>
               <div class="mt-2 flex items-center justify-between gap-2 text-[11px] text-ink-subtle">
-                <span>{{ img.pushed_by || img.created_by || 'ci' }} · {{ fmtTime(img.created_at) }}</span>
+                <span>{{ img.pushed_by || img.created_by || '未记录' }} · {{ fmtTime(img.created_at) }}</span>
                 <button
+                  v-if="canRegisterDev"
                   type="button"
+                  data-testid="promote-to-preprod-btn"
                   class="btn btn-secondary btn-sm"
                   @click="handlePromoteDevToPreprod(img)"
                 >
@@ -411,8 +351,20 @@ watch(
               <span class="env-pill env-pill-preprod">PREPROD · 模拟生产镜像库</span>
               <span class="tabular-mono text-xs text-ink-subtle">{{ preprodImages.length }} 个制品</span>
             </div>
-            <div class="tabular-mono mt-1.5 break-all text-[11px] text-ink-muted">
-              {{ detail?.preprod_registry || 'sim://preprod-registry.bank.local' }}
+            <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+              <span v-if="detail?.preprod_registry" class="tabular-mono break-all">{{ detail.preprod_registry }}</span>
+              <template v-else>
+                <StatusBadge tone="neutral" label="未配置" />
+                <button
+                  v-if="auth.isAdmin"
+                  type="button"
+                  data-testid="config-preprod-registry-btn"
+                  class="text-ink-brand underline"
+                  @click="goConfigureRegistry"
+                >
+                  去应用档案配置
+                </button>
+              </template>
             </div>
           </div>
 
@@ -426,22 +378,25 @@ watch(
               class="rounded-card border border-line bg-surface-raised p-3 text-xs"
             >
               <div class="flex items-center justify-between gap-2">
-                <span class="font-semibold text-ink-strong">{{ img.image_name }}:{{ img.image_tag }}</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-semibold text-ink-strong">{{ img.image_name }}:{{ img.image_tag }}</span>
+                  <StatusBadge v-if="img.mode === 'simulation' || img.simulated" tone="warning" label="演练" />
+                </div>
                 <span class="tabular-mono text-[10px] text-ink-subtle">
                   #{{ img.id }} (源自 #{{ img.source_image_id ?? '—' }})
                 </span>
               </div>
               <div class="tabular-mono mt-1 break-all text-[11px] text-ink-muted">{{ img.image_digest }}</div>
               <div class="mt-2 flex items-center justify-between gap-2 text-[11px] text-ink-subtle">
-                <span>{{ img.pushed_by || img.created_by || 'ci' }} · {{ fmtTime(img.created_at) }}</span>
+                <span>{{ img.pushed_by || img.created_by || '未记录' }} · {{ fmtTime(img.created_at) }}</span>
                 <button
-                  v-if="canPromoteToProd"
                   type="button"
-                  class="btn btn-primary btn-sm"
-                  @click="openPromoteToProdModal(img)"
+                  data-testid="guide-pipeline-prod-btn"
+                  class="btn btn-secondary btn-sm"
+                  @click="goPipelineRelease"
                 >
-                  <span>晋级 prod</span>
-                  <ArrowRight class="h-3 w-3" />
+                  <GitBranch class="h-3 w-3" />
+                  <span>走流水线投产</span>
                 </button>
               </div>
             </div>
@@ -455,17 +410,41 @@ watch(
               <span class="env-pill env-pill-prod">PROD · 生产镜像库</span>
               <span class="tabular-mono text-xs text-ink-subtle">{{ prodImages.length }} 个制品</span>
             </div>
-            <div class="tabular-mono mt-1.5 break-all text-[11px] text-ink-muted">
-              {{ detail?.prod_registry || 'sim://prod-registry.bank.local' }}
+            <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+              <span v-if="detail?.prod_registry" class="tabular-mono break-all">{{ detail.prod_registry }}</span>
+              <template v-else>
+                <StatusBadge tone="neutral" label="未配置" />
+                <button
+                  v-if="auth.isAdmin"
+                  type="button"
+                  data-testid="config-prod-registry-btn"
+                  class="text-ink-brand underline"
+                  @click="goConfigureRegistry"
+                >
+                  去应用档案配置
+                </button>
+              </template>
             </div>
           </div>
 
           <div
             data-testid="prod-push-forbidden-notice"
-            class="rounded-control border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-status-danger"
+            class="space-y-2 rounded-control border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-[11px] text-status-danger"
           >
-            <ShieldAlert class="mr-1 inline h-3.5 w-3.5" />
-            <strong>红线受控：prod 禁止手工直推。</strong>仅接受经测试二次比对签核的冻结发布包 (ReleaseBundle) 按 SHA256 Digest 不可变晋级。
+            <div>
+              <ShieldAlert class="mr-1 inline h-3.5 w-3.5" />
+              <strong>红线受控：prod 禁止手工直推或直接从仓库晋级。</strong>
+              生产镜像必须通过可视化流水线完成 QA 测试二次比对签核与 Ops 审批门禁，携带冻结 ReleaseBundle 按 SHA256 Digest 自动放行。
+            </div>
+            <button
+              type="button"
+              data-testid="prod-pipeline-guide-btn"
+              class="btn btn-secondary btn-sm"
+              @click="goPipelineRelease"
+            >
+              <GitBranch class="h-3 w-3" />
+              <span>前往可视化流水线执行投产发布</span>
+            </button>
           </div>
 
           <div v-if="prodImages.length === 0" class="py-6 text-center text-xs text-ink-subtle">
@@ -478,9 +457,10 @@ watch(
               class="rounded-card border border-line bg-surface-raised p-3 text-xs"
             >
               <div class="flex items-center justify-between gap-2">
-                <span class="flex items-center gap-1 font-semibold text-ink-strong">
+                <span class="flex flex-wrap items-center gap-1.5 font-semibold text-ink-strong">
                   <Lock class="h-3 w-3 text-status-success" />
-                  {{ img.image_name }}:{{ img.image_tag }}
+                  <span>{{ img.image_name }}:{{ img.image_tag }}</span>
+                  <StatusBadge v-if="img.mode === 'simulation' || img.simulated" tone="warning" label="演练" />
                 </span>
                 <span class="tabular-mono text-[10px] text-ink-subtle">
                   #{{ img.id }} (源自 #{{ img.source_image_id ?? '—' }})
@@ -488,7 +468,7 @@ watch(
               </div>
               <div class="tabular-mono mt-1 break-all text-[11px] text-ink-muted">{{ img.image_digest }}</div>
               <div class="mt-2 text-[11px] text-ink-subtle">
-                放行：{{ img.pushed_by || img.created_by || 'ops' }} · {{ fmtTime(img.created_at) }}
+                放行：{{ img.pushed_by || img.created_by || '未记录' }} · {{ fmtTime(img.created_at) }}
               </div>
             </div>
           </div>
@@ -537,12 +517,15 @@ watch(
                 </td>
                 <td class="px-4 py-2.5 text-[11px]">
                   <span v-if="prom.bundle_id" class="code-inline mr-1">Bundle #{{ prom.bundle_id }}</span>
-                  <span class="text-ink-subtle">{{ prom.mode }}</span>
+                  <StatusBadge v-if="prom.mode === 'simulation'" tone="warning" label="演练" />
+                  <span v-else class="text-ink-subtle">
+                    {{ prom.mode === 'harbor' ? 'Harbor' : prom.mode || '未配置' }}
+                  </span>
                 </td>
                 <td class="px-4 py-2.5">
                   <StatusBadge
-                    :tone="isDigestConsistent(prom) ? 'success' : 'danger'"
-                    :label="isDigestConsistent(prom) ? 'Digest 严格一致' : 'Digest 异常'"
+                    :tone="digestConsistencyMeta(prom).tone"
+                    :label="digestConsistencyMeta(prom).label"
                   />
                 </td>
                 <td class="px-4 py-2.5 text-[11px] text-ink-muted">
@@ -579,80 +562,42 @@ watch(
           </div>
           <div>
             <label class="mb-1 block text-xs font-medium text-ink-muted">镜像 Tag *</label>
-            <input v-model="devForm.image_tag" type="text" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
+            <input v-model="devForm.image_tag" type="text" placeholder="如 v1.0.0" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
           </div>
         </div>
         <div>
-          <div class="mb-1 flex items-center justify-between">
-            <label class="text-xs font-medium text-ink-muted">SHA256 Digest (sha256:64位十六进制) *</label>
-            <button type="button" class="text-[11px] text-ink-brand underline" @click="fillRandomDigest">
-              生成演练 Digest
+          <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <label class="text-xs font-medium text-ink-muted">SHA256 Digest (sha256:64位十六进制) *</label>
+              <StatusBadge v-if="isSimulationRegistry" tone="warning" label="演练" />
+            </div>
+            <button
+              v-if="isSimulationRegistry"
+              type="button"
+              data-testid="generate-sim-digest-btn"
+              class="btn btn-secondary btn-sm"
+              @click="generateSimulationDigest"
+            >
+              生成演练 Digest（仅演练模式）
             </button>
           </div>
           <input
             v-model="devForm.image_digest"
             type="text"
-            placeholder="sha256:..."
+            data-testid="dev-image-digest-input"
+            placeholder="sha256:64位十六进制摘要"
             class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
           />
         </div>
         <div>
-          <label class="mb-1 block text-xs font-medium text-ink-muted">Git Commit</label>
-          <input v-model="devForm.git_commit" type="text" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
+          <label class="mb-1 block text-xs font-medium text-ink-muted">Git Commit（可选）</label>
+          <input v-model="devForm.git_commit" type="text" placeholder="如 7 位或 40 位 Commit SHA" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
         </div>
       </form>
       <template #footer>
         <button type="button" class="btn btn-secondary btn-sm" @click="devModalOpen = false">取消</button>
         <button type="submit" form="register-dev-image-form" class="btn btn-primary btn-sm" :disabled="registeringDev">
           {{ registeringDev ? '登记中...' : '登记至 dev 镜像库' }}
-        </button>
-      </template>
-    </BaseModal>
-
-    <!-- Promote Preprod -> Prod Modal -->
-    <BaseModal
-      v-if="prodPromoteModalOpen"
-      title="晋级生产镜像库 (preprod → prod)"
-      width-class="max-w-lg"
-      :close-on-overlay="false"
-      @close="prodPromoteModalOpen = false"
-    >
-      <div class="space-y-3 text-ink">
-        <div class="info-callout text-[11px]">
-          <CheckCircle2 class="mr-1 inline h-3.5 w-3.5" />
-          生产晋级必须绑定已通过测试二次比对且 SHA256 Digest 完全一致的冻结发布包 (ReleaseBundle)。
-        </div>
-        <div v-if="prodPromoteError" role="alert" class="rounded-control border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-status-danger">
-          {{ prodPromoteError }}
-        </div>
-        <div v-if="promoteSourceImage" class="rounded-control border border-line bg-surface-raised p-2.5 text-xs">
-          <div class="font-semibold text-ink-strong">
-            源镜像：{{ promoteSourceImage.image_name }}:{{ promoteSourceImage.image_tag }}
-          </div>
-          <div class="tabular-mono mt-1 break-all text-[11px] text-ink-muted">{{ promoteSourceImage.image_digest }}</div>
-        </div>
-        <div>
-          <label class="mb-1 block text-xs font-medium text-ink-muted">选择匹配的冻结发布包 *</label>
-          <select v-model="selectedBundleId" class="cyber-input w-full px-3 py-1.5 text-xs">
-            <option value="">请选择冻结 ReleaseBundle</option>
-            <option v-for="b in matchingBundlesForSource" :key="b.id" :value="b.id">
-              Bundle #{{ b.id }} · {{ b.version_ref }} (QA: {{ b.qa_signed_by }})
-            </option>
-          </select>
-          <p v-if="matchingBundlesForSource.length === 0" class="mt-1 text-[11px] text-status-danger">
-            未找到匹配该镜像 Digest 的冻结发布包，请先在「研发发布 → 变更与测试比对」完成 QA 签核冻结。
-          </p>
-        </div>
-      </div>
-      <template #footer>
-        <button type="button" class="btn btn-secondary btn-sm" @click="prodPromoteModalOpen = false">取消</button>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          :disabled="promoting || !selectedBundleId"
-          @click="submitPromoteToProd"
-        >
-          {{ promoting ? '晋级中...' : '确认晋级至 prod' }}
         </button>
       </template>
     </BaseModal>

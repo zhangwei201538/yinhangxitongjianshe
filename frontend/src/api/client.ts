@@ -111,22 +111,31 @@ export async function refreshSession(): Promise<LoginResponse | null> {
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   timeoutMs?: number
   autoRefresh?: boolean
 }
 
 function rawRequest(path: string, options: RequestOptions, absolute = false): Promise<Response> {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
   const headers: Record<string, string> = { Accept: 'application/json' }
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+  if (options.body !== undefined && !isFormData) {
+    headers['Content-Type'] = 'application/json'
+  }
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  const requestBody =
+    options.body === undefined
+      ? undefined
+      : isFormData
+        ? (options.body as FormData)
+        : JSON.stringify(options.body)
   return fetchWithTimeout(
     absolute ? path : `${API_BASE}${path}`,
     {
       method: options.method ?? 'GET',
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: requestBody,
       credentials: 'same-origin',
     },
     options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -188,6 +197,12 @@ export const api = {
   },
   put<T>(path: string, body: unknown = {}, options: RequestOptions = {}): Promise<T> {
     return request<T>(path, { ...options, method: 'PUT', body })
+  },
+  patch<T>(path: string, body: unknown = {}, options: RequestOptions = {}): Promise<T> {
+    return request<T>(path, { ...options, method: 'PATCH', body })
+  },
+  postFormData<T>(path: string, formData: FormData, options: RequestOptions = {}): Promise<T> {
+    return request<T>(path, { ...options, method: 'POST', body: formData })
   },
   del<T>(path: string, options: RequestOptions = {}): Promise<T> {
     return request<T>(path, { ...options, method: 'DELETE' })

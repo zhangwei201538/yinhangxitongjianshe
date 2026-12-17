@@ -362,6 +362,7 @@ def _snapshot(asset_id: int = 1, **overrides) -> dict:
         "auth_type": "password",
         "ssh_password": "enc:v1:fake-secret-material",
         "ssh_key": "",
+        "ssh_host_key_fingerprint": "SHA256:test-confirmed-fingerprint",
         "status": "online",
         "cpu_usage": 11.0,
         "mem_usage": 22.0,
@@ -438,13 +439,14 @@ def test_collect_remote_metrics_uses_create_ssh_client_and_safe_connect_options(
     """连接必须走 create_ssh_client，且禁用 agent/look_for_keys（与批量执行一致）。"""
     calls: list = []
 
-    def fake_create(hostname, port, on_learned=None):
-        calls.append((hostname, port, on_learned is not None))
+    def fake_create(hostname, port, *, expected_fingerprint=None):
+        calls.append((hostname, port, expected_fingerprint))
         return _FakeSSHClient(script_output=_script_output(PROC_TEXT_T1, DF_ROOT_42))
 
     monkeypatch.setattr(remote_metrics, "create_ssh_client", fake_create)
     collect_remote_metrics(_snapshot(auth_type="key", ssh_key="", ssh_password=""))
-    assert calls and calls[0][0] == "203.0.113.10" and calls[0][1] == 22 and calls[0][2] is True
+    assert calls and calls[0][0] == "203.0.113.10" and calls[0][1] == 22
+    assert calls[0][2] == "SHA256:test-confirmed-fingerprint"
 
 
 def test_collect_remote_metrics_key_asset_loads_pkey(monkeypatch):
@@ -497,6 +499,7 @@ def _add_asset(factory, hostname: str, **overrides) -> int:
         ip="203.0.113.20",
         port=22,
         auth_type="password",
+        ssh_password="pw",
         status="online",
         cpu_usage=10.0,
         mem_usage=20.0,

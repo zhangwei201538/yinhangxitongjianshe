@@ -1,0 +1,295 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { getSubsystemList, getSubsystemUrl, resolveSubsystemKey, type SubsystemKey } from '@/config/subsystems'
+import { useAuthStore } from '@/stores/auth'
+
+export interface BankTabItem {
+  id: string
+  label: string
+  badge?: string | number
+}
+
+export interface BankSidebarItem {
+  id: string | number
+  name: string
+  code?: string
+  meta?: string
+  count?: string | number
+}
+
+const props = defineProps<{
+  systemCode: string
+  systemName: string
+  systemEn: string
+  systemTag: string
+  tabs: BankTabItem[]
+  activeTab: string
+  sidebarLabel: string
+  sidebarItems: BankSidebarItem[]
+  activeSidebarId?: string | number
+  sideNoteTitle?: string
+  sideNote?: string
+  sideFootLines?: string[]
+  currentSubsystem?: SubsystemKey
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:activeTab', id: string): void
+  (e: 'select-sidebar', id: string | number): void
+}>()
+
+const router = useRouter()
+const auth = useAuthStore()
+const menuOpen = ref(false)
+const switcherOpen = ref(false)
+const accountWrap = ref<HTMLElement | null>(null)
+const switcherWrap = ref<HTMLElement | null>(null)
+
+const activeSubsystem = computed(() => resolveSubsystemKey(props.systemCode, props.currentSubsystem))
+const subsystems = computed(() => getSubsystemList())
+
+const displayName = computed(() => auth.user?.full_name || auth.user?.username || '行员')
+const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
+const roleLabel = computed(() => {
+  const role = auth.user?.role
+  if (role === 'admin') return '安全管理员'
+  if (role === 'operator') return '运维操作员'
+  return '只读观察员'
+})
+const aamHref = computed(() => {
+  const next = router.currentRoute.value.fullPath || '/'
+  return `/api/v1/auth/aam/login?next=${encodeURIComponent(next)}`
+})
+
+function onDocumentClick(event: MouseEvent) {
+  const target = event.target as Node
+  if (accountWrap.value && !accountWrap.value.contains(target)) menuOpen.value = false
+  if (switcherWrap.value && !switcherWrap.value.contains(target)) switcherOpen.value = false
+}
+onMounted(() => document.addEventListener('click', onDocumentClick))
+onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
+
+async function handleLogout() {
+  menuOpen.value = false
+  await auth.logout()
+  if (auth.aamEnabled) {
+    const aamBase = getSubsystemUrl('aam')
+    const redirectUri = encodeURIComponent(`${window.location.origin}/`)
+    window.location.assign(`${aamBase}/oauth/logout?post_logout_redirect_uri=${redirectUri}`)
+    return
+  }
+  await router.push('/login')
+}
+</script>
+
+<template>
+  <div class="bank-ops" :data-system="props.systemCode">
+    <header class="bank-top">
+      <div class="bank-brand">
+        <strong>{{ props.systemName }}</strong>
+        <small>{{ props.systemEn }}</small>
+        <span>{{ props.systemTag }}</span>
+      </div>
+      <nav class="bank-tabs" aria-label="一级功能导航">
+        <button
+          v-for="tab in props.tabs"
+          :key="tab.id"
+          type="button"
+          class="bank-tab"
+          :class="{ 'is-active': props.activeTab === tab.id }"
+          :aria-current="props.activeTab === tab.id ? 'page' : undefined"
+          @click="emit('update:activeTab', tab.id)"
+        >
+          <span>{{ tab.label }}</span>
+          <span v-if="tab.badge !== undefined && tab.badge !== ''" class="bank-tab-count">{{ tab.badge }}</span>
+        </button>
+      </nav>
+      <div class="bank-top-actions-ops">
+        <div ref="switcherWrap" class="bank-switcher-wrap">
+          <button
+            type="button"
+            class="bank-switcher-btn"
+            :aria-expanded="switcherOpen"
+            data-testid="subsystem-switcher-btn"
+            @click="switcherOpen = !switcherOpen"
+          >
+            <span>子系统切换</span>
+            <span class="bank-caret" aria-hidden="true">▼</span>
+          </button>
+          <div v-if="switcherOpen" class="bank-switcher-popover" data-testid="subsystem-switcher-menu">
+            <a
+              v-for="sub in subsystems"
+              :key="sub.key"
+              :href="sub.url"
+              class="bank-switcher-link"
+              :class="{ 'is-current': activeSubsystem === sub.key }"
+              :aria-current="activeSubsystem === sub.key ? 'true' : undefined"
+              @click="switcherOpen = false"
+            >
+              <span class="bank-switcher-main">
+                <strong>{{ sub.name }}</strong>
+                <small>{{ sub.code }}</small>
+              </span>
+              <span v-if="activeSubsystem === sub.key" class="bank-switcher-badge">当前</span>
+            </a>
+          </div>
+        </div>
+
+        <div ref="accountWrap" class="bank-account">
+          <button
+            type="button"
+            class="bank-account-btn"
+            :aria-expanded="menuOpen"
+            aria-haspopup="menu"
+            data-testid="bank-account-btn"
+            @click="menuOpen = !menuOpen"
+          >
+            <span class="bank-avatar" aria-hidden="true">{{ userInitial }}</span>
+            <span class="bank-acct-text">
+              <span class="bank-acct-name">{{ displayName }}</span>
+              <span class="bank-acct-role">{{ roleLabel }} · {{ auth.user?.username || '—' }}</span>
+            </span>
+            <span class="bank-caret" aria-hidden="true">▼</span>
+          </button>
+          <div v-if="menuOpen" class="bank-account-menu" role="menu" aria-label="行员账号菜单">
+            <div class="bank-menu-head">
+              <b>{{ displayName }} · {{ auth.user?.username || '—' }}</b>
+              {{ auth.user?.email || '行内统一身份账号' }} · {{ roleLabel }}
+            </div>
+            <a
+              v-if="auth.aamEnabled"
+              class="bank-menu-item"
+              :href="aamHref"
+              role="menuitem"
+              data-testid="bank-aam-login"
+            >AAM 统一身份重新认证</a>
+            <button type="button" class="bank-menu-item" role="menuitem" @click="handleLogout">退出登录</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <aside class="bank-side" aria-label="业务切换">
+      <div class="bank-side-label">[ {{ props.sidebarLabel }} ]</div>
+      <div class="bank-side-list">
+        <button
+          v-for="item in props.sidebarItems"
+          :key="item.id"
+          type="button"
+          class="bank-side-item"
+          :class="{ 'is-active': String(props.activeSidebarId) === String(item.id) }"
+          :aria-pressed="String(props.activeSidebarId) === String(item.id)"
+          @click="emit('select-sidebar', item.id)"
+        >
+          <span>
+            <span class="bank-side-name">{{ item.name }}</span>
+            <span class="bank-side-code">{{ item.code || item.meta || '' }}</span>
+          </span>
+          <span v-if="item.count !== undefined" class="bank-side-count">{{ item.count }}</span>
+        </button>
+      </div>
+      <div v-if="props.sideNote" class="bank-side-note">
+        <b>{{ props.sideNoteTitle || '操作须知' }}</b>
+        {{ props.sideNote }}
+      </div>
+      <div v-if="props.sideFootLines?.length" class="bank-side-foot">
+        <strong>{{ props.sideFootLines[0] }}</strong>
+        <span v-for="line in props.sideFootLines.slice(1)" :key="line" class="bank-sf-line">{{ line }}</span>
+      </div>
+    </aside>
+
+    <main class="bank-work">
+      <slot />
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.bank-top-actions-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.bank-switcher-wrap {
+  position: relative;
+}
+
+.bank-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  color: #111111;
+  border: 1px solid #111111;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.bank-switcher-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 268px;
+  background: #ffffff;
+  border: 1px solid #111111;
+  border-radius: 6px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+  padding: 6px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bank-switcher-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  text-decoration: none;
+  color: #111111;
+  border: 1px solid transparent;
+}
+
+.bank-switcher-link:hover {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.bank-switcher-link.is-current {
+  background: #fef2f2;
+  border-color: #dc4446;
+}
+
+.bank-switcher-main {
+  display: flex;
+  flex-direction: column;
+}
+
+.bank-switcher-main strong {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bank-switcher-main small {
+  font-size: 10px;
+  color: #4b5563;
+}
+
+.bank-switcher-badge {
+  background: #dc4446;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+</style>

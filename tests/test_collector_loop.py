@@ -201,7 +201,7 @@ def test_demo_log_is_persisted_then_broadcast_on_the_event_loop(session_factory,
     monkeypatch.setattr(monitor_service, "purge_old_data", lambda _db: None)
     monkeypatch.setattr(settings, "COLLECT_INTERVAL_SECONDS", 10)
     monkeypatch.setattr(settings, "RETENTION_EVERY_TICKS", 1)
-    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
 
     asyncio.run(_run_loop_until(lambda: bool(broadcasts)))
 
@@ -228,7 +228,7 @@ def test_demo_log_is_not_emitted_outside_demo_mode(session_factory, monkeypatch)
     monkeypatch.setattr(monitor_service, "purge_old_data", mark_iteration)
     monkeypatch.setattr(settings, "COLLECT_INTERVAL_SECONDS", 10)
     monkeypatch.setattr(settings, "RETENTION_EVERY_TICKS", 1)
-    monkeypatch.setattr(settings, "DEMO_MODE", False)
+    monkeypatch.setattr(settings, "SEED_DEMO", False)
 
     async def scenario() -> None:
         task = asyncio.create_task(monitor_service.background_monitor_loop())

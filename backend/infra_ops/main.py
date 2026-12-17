@@ -1,0 +1,70 @@
+"""Standalone FastAPI entrypoint for 基础设施与运维中心 (bank-infra-ops)."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from pathlib import Path
+from typing import Optional
+
+from fastapi import Depends, FastAPI
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from backend.api import apps, auth, batch, cmdb, collaborations, release_audit, ssh, system
+from backend.core.config import settings
+from backend.core.database import SessionLocal, get_db, init_db
+from backend.infra_ops.router import router as infra_router
+from backend.infra_ops.seed import seed_infra_demo
+from backend.models.models import User
+from backend.services.seed_service import seed_initial_data
+from backend.services.subsystem_hosting import install_subsystem_frontend, install_subsystem_http
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    db = SessionLocal()
+    try:
+        if db.query(User).count() == 0:
+            seed_initial_data(db)
+        if settings.SEED_DEMO:
+            seed_infra_demo(db)
+    finally:
+        db.close()
+    yield
+
+
+def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
+    """Build the standalone infra-ops app (testable with an explicit dist directory)."""
+    instance = FastAPI(
+        title="基础设施与运维中心 (bank-infra-ops)",
+        version=settings.APP_VERSION,
+        description=(
+            "CMDB 主机巡检、灾备切换演练、中间件参数配置、网络/网关策略管理，"
+            "以及并入的旧 CMDB / 批量运维 / Web SSH 终端；通过 AAM OIDC/PKCE 登录并执行 RBAC 鉴权。"
+        ),
+        lifespan=lifespan,
+    )
+    install_subsystem_http(instance)
+    instance.include_router(auth.router, prefix=settings.API_PREFIX)
+    instance.include_router(infra_router, prefix=settings.API_PREFIX)
+    # 旧基础设施页面（CMDB / 批量运维 / Web SSH / 环境资产纳管）所需路由。
+    for router in (cmdb.router, batch.router, release_audit.router, apps.router, collaborations.notifications_router, system.router):
+        instance.include_router(router, prefix=settings.API_PREFIX)
+    # WebSocket 路由不带 /api/v1 前缀：/ws/ssh/{asset_id}（以及同源 /api/v1 版 ws-ticket 由 auth 提供）。
+    instance.include_router(ssh.router)
+
+    @instance.get("/health", tags=["系统状态"])
+    def health():
+        return {"status": "healthy", "service": "bank-infra-ops", "version": settings.APP_VERSION}
+
+    @instance.get("/health/ready", tags=["系统状态"])
+    def readiness(db: Session = Depends(get_db)):
+        db.execute(text("SELECT 1"))
+        return {"status": "ready", "service": "bank-infra-ops", "database": "ok"}
+
+    install_subsystem_frontend(instance, "infra", frontend_dist)
+    return instance
+
+
+app = create_infra_app()

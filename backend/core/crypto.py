@@ -1,8 +1,9 @@
-"""Field-level encryption for secrets at rest (SSH passwords / private keys).
+"""Field-level encryption for secrets at rest (SSH passwords / private keys / channel config).
 
-Uses Fernet (AES-128-CBC + HMAC). The key comes from OPS_DATA_KEY, falling back to a key
-derived from OPS_SECRET_KEY. Ciphertext is prefixed with ``enc:v1:`` so legacy plaintext rows
-remain readable and are re-encrypted on their next write.
+Uses Fernet (AES-128-CBC + HMAC). Production requires an explicit ``OPS_DATA_KEY``;
+development/test may derive a key from ``OPS_SECRET_KEY``. Ciphertext is prefixed with
+``enc:v1:``; legacy plaintext rows remain readable and are encrypted by the startup
+migration (and refreshed on their next write).
 """
 import base64
 import hashlib
@@ -19,7 +20,9 @@ PREFIX = "enc:v1:"
 
 
 def _fernet() -> Fernet:
-    raw = settings.DATA_KEY or settings.SECRET_KEY
+    raw = settings.effective_data_key()
+    if not raw:
+        raise RuntimeError("OPS_DATA_KEY 未配置，无法加解密凭据")
     key = base64.urlsafe_b64encode(hashlib.sha256(raw.encode("utf-8")).digest())
     return Fernet(key)
 

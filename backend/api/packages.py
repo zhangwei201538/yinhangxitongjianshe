@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import uuid
 from pathlib import Path
@@ -10,8 +11,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from backend.core.config import DATA_DIR
+from backend.core.config import settings
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin
 from backend.core.time_utils import utc_iso_z, utc_now
@@ -21,7 +23,6 @@ from backend.services.audit_service import record_audit
 
 router = APIRouter(prefix="/packages", tags=["软件与升级包制品库 (Software Packages)"])
 
-PACKAGE_UPLOAD_DIR = DATA_DIR / "uploads" / "packages"
 MAX_PACKAGE_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB
 
@@ -30,6 +31,94 @@ PACKAGE_STATUSES = {"active", "archived"}
 ALLOWED_EXTERNAL_SCHEMES = {"http", "https", "smb", "nas"}
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-]+")
+_WINDOWS_ABS_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+class _UploadTooLargeError(Exception):
+    pass
+
+
+class _UploadEmptyError(Exception):
+    pass
+
+
+def _package_upload_dir() -> Path:
+    """Resolve the package directory from settings at call time (never at import)."""
+    return Path(settings.UPLOAD_DIR).expanduser() / "packages"
+
+
+def _stored_package_name(file_path: str) -> Optional[str]:
+    """Return a safe basename for a new relative or legacy absolute reference."""
+    raw = (file_path or "").strip()
+    if not raw or "\x00" in raw:
+        return None
+    normalized = raw.replace("\\", "/")
+    is_absolute = normalized.startswith("/") or bool(_WINDOWS_ABS_RE.match(raw))
+    if is_absolute:
+        name = Path(normalized).name
+    else:
+        # Relative records are created by this module as a bare filename only.
+        if "/" in normalized or ":" in normalized or normalized in (".", ".."):
+            return None
+        name = normalized
+    if not name or name in (".", "..") or ":" in name or Path(name).name != name:
+        return None
+    return name
+
+
+def _resolve_package_file(file_path: str) -> Optional[Path]:
+    """Resolve a stored package file inside the current upload root.
+
+    Legacy absolute paths are reduced to their basename so restoring the upload
+    volume under a different prefix keeps downloads working without a migration.
+    """
+    name = _stored_package_name(file_path)
+    if name is None:
+        return None
+    try:
+        root = _package_upload_dir().resolve()
+        candidate = (root / name).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        return None
+    return candidate
+
+
+def _stream_upload_to_disk(
+    src,
+    temp_path: Path,
+    dest_path: Path,
+    max_bytes: int,
+    chunk_size: int,
+) -> tuple[int, str]:
+    """Blocking worker-thread helper: stream, hash and atomically publish a file."""
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    try:
+        try:
+            src.seek(0)
+        except (AttributeError, OSError):
+            pass
+        with temp_path.open("wb") as out_f:
+            while True:
+                chunk = src.read(chunk_size)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise _UploadTooLargeError()
+                hasher.update(chunk)
+                out_f.write(chunk)
+            out_f.flush()
+            os.fsync(out_f.fileno())
+        if total_bytes == 0:
+            raise _UploadEmptyError()
+        os.replace(temp_path, dest_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    return total_bytes, hasher.hexdigest()
 
 
 def validate_external_package_url(raw_url: str) -> str:
@@ -102,7 +191,7 @@ class PackageRegisterCreate(BaseModel):
     os_arch: str = Field("linux-x86_64", max_length=64)
     external_url: str = Field(..., min_length=1, max_length=1024)
     file_size: int = Field(0, ge=0)
-    sha256: str = Field("", max_length=128)
+    sha256: str = Field(..., pattern=r"^[0-9a-fA-F]{64}$")
     is_baseline: bool = False
     release_notes: str = Field("", max_length=4000)
 
@@ -205,46 +294,38 @@ async def upload_software_package(
             detail="软件名称与版本号不能为空",
         )
 
-    PACKAGE_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    pkg_root = _package_upload_dir()
+    pkg_root.mkdir(parents=True, exist_ok=True)
     safe_name = _sanitize_filename(file.filename)
     stored_filename = f"{uuid.uuid4().hex}_{safe_name}"
-    dest_path = (PACKAGE_UPLOAD_DIR / stored_filename).resolve()
-    if not dest_path.is_relative_to(PACKAGE_UPLOAD_DIR.resolve()):
+    root_resolved = pkg_root.resolve()
+    dest_path = (root_resolved / stored_filename).resolve()
+    if not dest_path.is_relative_to(root_resolved):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法文件名")
 
-    hasher = hashlib.sha256()
-    total_bytes = 0
     max_bytes = MAX_PACKAGE_UPLOAD_BYTES
     chunk_size = UPLOAD_CHUNK_SIZE
+    temp_path = dest_path.with_name(f".{dest_path.name}.{uuid.uuid4().hex}.part")
 
     try:
-        with dest_path.open("wb") as out_f:
-            while True:
-                chunk = await file.read(chunk_size)
-                if not chunk:
-                    break
-                total_bytes += len(chunk)
-                if total_bytes > max_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        detail=f"文件超过单次直传上限 ({max_bytes} 字节)，多 GB 介质请使用 NAS/内网 URL 登记模式",
-                    )
-                hasher.update(chunk)
-                out_f.write(chunk)
-    except HTTPException:
-        dest_path.unlink(missing_ok=True)
-        raise
-    except Exception:
-        dest_path.unlink(missing_ok=True)
-        raise
+        total_bytes, digest = await run_in_threadpool(
+            _stream_upload_to_disk,
+            file.file,
+            temp_path,
+            dest_path,
+            max_bytes,
+            chunk_size,
+        )
+    except _UploadTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"文件超过单次直传上限 ({max_bytes} 字节)，多 GB 介质请使用 NAS/内网 URL 登记模式",
+        ) from exc
+    except _UploadEmptyError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传文件不能为空") from exc
     finally:
         await file.close()
 
-    if total_bytes == 0:
-        dest_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传文件不能为空")
-
-    digest = hasher.hexdigest()
     now = utc_now()
     pkg = SoftwarePackage(
         name=pkg_name,
@@ -252,7 +333,7 @@ async def upload_software_package(
         version=pkg_version,
         os_arch=(os_arch or "linux-x86_64").strip(),
         storage_mode="upload",
-        file_path=str(dest_path),
+        file_path=stored_filename,
         external_url="",
         file_size=total_bytes,
         sha256=digest,
@@ -264,8 +345,13 @@ async def upload_software_package(
         updated_at=now,
     )
     db.add(pkg)
-    db.commit()
-    db.refresh(pkg)
+    try:
+        db.commit()
+        db.refresh(pkg)
+    except Exception:
+        db.rollback()
+        dest_path.unlink(missing_ok=True)
+        raise
 
     client_ip = request.client.host if request.client else "127.0.0.1"
     record_audit(
@@ -305,7 +391,7 @@ def register_external_package(
         file_path="",
         external_url=cleaned_url,
         file_size=int(payload.file_size or 0),
-        sha256=(payload.sha256 or "").strip(),
+        sha256=payload.sha256.lower(),
         is_baseline=bool(payload.is_baseline),
         status="active",
         release_notes=(payload.release_notes or "").strip(),
@@ -388,9 +474,8 @@ def download_software_package(
     if pkg.storage_mode == "upload":
         if not pkg.file_path:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="软件包文件不存在")
-        target_path = Path(pkg.file_path).resolve()
-        upload_root = PACKAGE_UPLOAD_DIR.resolve()
-        if not target_path.is_file() or not target_path.is_relative_to(upload_root):
+        target_path = _resolve_package_file(pkg.file_path)
+        if target_path is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="软件包文件已丢失或路径非法")
 
         db.add(

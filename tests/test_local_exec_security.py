@@ -65,15 +65,15 @@ def _delete_asset(client: TestClient, headers: dict, asset_id: int) -> None:
     client.delete(f"/api/v1/cmdb/assets/{asset_id}", headers=headers)
 
 
-def _latest_local_forbidden(target_fragment: str):
+def _latest_permission_denied(target: str):
     db = SessionLocal()
     try:
         return (
             db.query(AuditLog.status, AuditLog.detail, AuditLog.target)
             .filter(
-                AuditLog.module == "CMDB",
-                AuditLog.action == "LOCAL_ASSET_FORBIDDEN",
-                AuditLog.target.like(f"%{target_fragment}%"),
+                AuditLog.module == "AUTH",
+                AuditLog.action == "PERMISSION_DENIED",
+                AuditLog.target == target,
             )
             .order_by(AuditLog.id.desc())
             .first()
@@ -142,10 +142,10 @@ def test_operator_cannot_create_local_asset_and_audit_is_written():
         finally:
             db.close()
 
-        audit = _latest_local_forbidden(hostname)
+        audit = _latest_permission_denied("POST /api/v1/cmdb/assets")
         assert audit is not None
         assert audit[0] == "failed"
-        assert "纳管" in audit[1]
+        assert "operator" in audit[1] and "admin" in audit[1]
 
 
 def test_operator_cannot_convert_asset_to_local_and_audit_is_written():
@@ -162,10 +162,10 @@ def test_operator_cannot_convert_asset_to_local_and_audit_is_written():
             current = next(a for a in client.get("/api/v1/cmdb/assets", headers=admin).json() if a["id"] == asset_id)
             assert current["auth_type"] == "simulated"
 
-            audit = _latest_local_forbidden(hostname)
+            audit = _latest_permission_denied(f"PUT /api/v1/cmdb/assets/{asset_id}")
             assert audit is not None
             assert audit[0] == "failed"
-            assert "local" in audit[1]
+            assert "operator" in audit[1] and "admin" in audit[1]
         finally:
             _delete_asset(client, admin, asset_id)
 
@@ -189,10 +189,10 @@ def test_operator_cannot_modify_existing_local_asset_but_admin_can():
             assert current["auth_type"] == "local"
             assert current["description"] != "operator should not change this"
 
-            audit = _latest_local_forbidden(hostname)
+            audit = _latest_permission_denied(f"PUT /api/v1/cmdb/assets/{asset_id}")
             assert audit is not None
             assert audit[0] == "failed"
-            assert "本机资产" in audit[1]
+            assert "operator" in audit[1] and "admin" in audit[1]
 
             allowed = client.put(
                 f"/api/v1/cmdb/assets/{asset_id}",
@@ -206,7 +206,7 @@ def test_operator_cannot_modify_existing_local_asset_but_admin_can():
             _delete_asset(client, admin, asset_id)
 
 
-def test_operator_can_still_update_non_local_asset():
+def test_operator_cannot_update_non_local_asset():
     with TestClient(app) as client:
         admin = _admin(client)
         operator = _operator(client)
@@ -218,9 +218,10 @@ def test_operator_can_still_update_non_local_asset():
                 headers=operator,
                 json={"group_name": "operator-updated-group"},
             )
-            assert resp.status_code == 200, resp.text
-            assert resp.json()["group_name"] == "operator-updated-group"
-            assert resp.json()["auth_type"] == "simulated"
+            assert resp.status_code == 403, resp.text
+            current = next(a for a in client.get("/api/v1/cmdb/assets", headers=admin).json() if a["id"] == asset_id)
+            assert current["group_name"] != "operator-updated-group"
+            assert current["auth_type"] == "simulated"
         finally:
             _delete_asset(client, admin, asset_id)
 

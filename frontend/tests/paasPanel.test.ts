@@ -77,4 +77,40 @@ describe('PaasGitopsPanel', () => {
     await flushPromises()
     expect(deploySpy).toHaveBeenCalledWith('lqsq22crgpw5ox3wzepqdnfx')
   })
+
+  it('calls /api/v1/paas/* without duplicated /api/v1 prefix', async () => {
+    vi.restoreAllMocks()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    await paasApi.getPaasConfig()
+    await paasApi.updatePaasConfig({ enabled: true })
+    await paasApi.testPaasConnectivity()
+    await paasApi.getPaasOverview()
+    await paasApi.listGiteaActions('gitadmin', 'paas-demo')
+    await paasApi.dispatchGiteaAction('gitadmin', 'paas-demo', 'deploy.yml', 'main')
+    await paasApi.listCoolifyDeployments('app-uuid-1')
+    await paasApi.triggerCoolifyDeploy('app-uuid-1')
+    await paasApi.restartCoolifyApp('app-uuid-1')
+
+    const calledUrls = fetchMock.mock.calls.map(([input]) => String(input))
+    expect(calledUrls).toEqual([
+      '/api/v1/paas/config',
+      '/api/v1/paas/config',
+      '/api/v1/paas/test',
+      '/api/v1/paas/overview',
+      '/api/v1/paas/gitea/repos/gitadmin/paas-demo/actions?limit=10',
+      '/api/v1/paas/gitea/repos/gitadmin/paas-demo/actions/dispatch',
+      '/api/v1/paas/coolify/apps/app-uuid-1/deployments?limit=10',
+      '/api/v1/paas/coolify/apps/app-uuid-1/deploy',
+      '/api/v1/paas/coolify/apps/app-uuid-1/restart',
+    ])
+    for (const url of calledUrls) {
+      expect(url).not.toContain('/api/v1/api/v1')
+    }
+  })
 })

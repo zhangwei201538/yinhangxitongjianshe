@@ -3,6 +3,8 @@ import { defineStore } from 'pinia'
 import { api, refreshSession, setAccessToken, setSessionListener } from '@/api/client'
 import { runExclusiveRefresh } from '@/api/refreshCoordinator'
 import { useCmdbStore } from '@/stores/cmdb'
+import { useAppContextStore } from '@/stores/appContext'
+import { useCapabilitiesStore } from '@/stores/capabilities'
 import { useSystemStore } from '@/stores/system'
 import type { AuthConfig, LoginResponse, Role, User } from '@/api/types'
 
@@ -106,11 +108,14 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     clearSessionHint()
     // Drop per-user caches so switching accounts cannot leak the previous user's data.
+    useAppContextStore().reset()
+    useCapabilitiesStore().reset()
     useCmdbStore().reset()
     useSystemStore().reset()
   }
 
   async function logout(): Promise<void> {
+    user.value = null
     try {
       await api.post('/auth/logout', {}, { autoRefresh: false })
     } catch {

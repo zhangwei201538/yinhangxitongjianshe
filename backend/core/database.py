@@ -38,6 +38,9 @@ def get_db():
 def init_db():
     import backend.models.models  # noqa: F401
     import backend.models.bank_platform  # noqa: F401
+    import backend.aam_portal.models  # noqa: F401
+    import backend.models.infra_ops  # noqa: F401
+    import backend.models.obs_collab  # noqa: F401
     from backend.core.migrations import run_migrations
 
     Base.metadata.create_all(bind=engine)

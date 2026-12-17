@@ -16,9 +16,9 @@ const cmdb = useCmdbStore()
 const ui = useUiStore()
 
 const batchForm = reactive({
-  name: '全集群巡检任务',
+  name: '',
   execution_type: 'command',
-  command: 'uptime && df -h',
+  command: '',
   target_asset_ids: [] as number[],
 })
 const formError = ref('')
@@ -280,36 +280,36 @@ onBeforeUnmount(() => {
 <template>
   <section class="grid grid-cols-1 gap-5 p-4 sm:p-6 lg:grid-cols-12">
     <div class="space-y-4 lg:col-span-5">
-      <div v-if="auth.isOperator" class="glass-card space-y-3 rounded-xl p-5">
-        <h3 class="text-sm font-semibold text-brand-200">批量命令 / 脚本异步下发</h3>
-        <input v-model="batchForm.name" class="cyber-input w-full rounded-lg px-3 py-2 text-xs" placeholder="任务名称" aria-label="批量任务名称" />
+      <div v-if="auth.isOperator" class="surface-card space-y-3 rounded-card p-5">
+        <h3 class="text-sm font-semibold text-ink-strong">批量命令 / 脚本异步下发</h3>
+        <input v-model="batchForm.name" class="cyber-input w-full rounded-control px-3 py-2 text-xs" placeholder="任务名称" aria-label="批量任务名称" />
         <div>
-          <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
             <span>选择目标集群节点 (已选 {{ batchForm.target_asset_ids.length }} 台)</span>
             <div class="space-x-2">
-              <button type="button" class="text-brand-300 hover:underline" @click="selectAllOnlineTargets">全选当前可见</button>
-              <button type="button" class="text-slate-400 hover:underline" @click="batchForm.target_asset_ids = []">清空</button>
+              <button type="button" class="text-ink-brand hover:underline" @click="selectAllOnlineTargets">全选当前可见</button>
+              <button type="button" class="text-ink-subtle hover:underline" @click="batchForm.target_asset_ids = []">清空</button>
             </div>
           </div>
           <div class="mb-1.5 flex flex-wrap gap-2">
             <input
               v-model="targetSearch"
-              class="cyber-input w-40 rounded px-2.5 py-1 text-xs"
+              class="cyber-input w-40 rounded-control px-2.5 py-1 text-xs"
               placeholder="搜索主机 / IP..."
               aria-label="搜索目标主机"
             />
-            <select v-model="targetGroupFilter" class="cyber-input rounded px-2 py-1 text-xs" aria-label="按分组过滤主机">
+            <select v-model="targetGroupFilter" class="cyber-input rounded-control px-2 py-1 text-xs" aria-label="按分组过滤主机">
               <option value="ALL">全部分组</option>
               <option v-for="group in targetGroups" :key="group" :value="group">{{ group }}</option>
             </select>
           </div>
-          <div class="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60 p-2">
-            <div v-if="visibleTargets.length === 0" class="py-4 text-center text-xs text-slate-400">没有匹配的主机</div>
+          <div class="max-h-44 space-y-1 overflow-y-auto rounded-control border border-line bg-surface-raised p-2">
+            <div v-if="visibleTargets.length === 0" class="py-4 text-center text-xs text-ink-muted">没有匹配的主机</div>
             <label
               v-for="asset in visibleTargets"
               :key="asset.id"
-              class="flex items-center justify-between rounded px-2 py-1 text-xs"
-              :class="canExecOn(asset, auth.isOperator, auth.isAdmin) ? 'cursor-pointer hover:bg-slate-800/50' : 'cursor-not-allowed opacity-45'"
+              class="flex items-center justify-between rounded-control px-2 py-1 text-xs"
+              :class="canExecOn(asset, auth.isOperator, auth.isAdmin) ? 'cursor-pointer hover:bg-surface-hover' : 'cursor-not-allowed opacity-45'"
             >
               <div class="flex min-w-0 items-center gap-2">
                 <input
@@ -318,11 +318,11 @@ onBeforeUnmount(() => {
                   :checked="batchForm.target_asset_ids.includes(asset.id)"
                   @change="toggleTarget(asset.id)"
                 />
-                <span class="truncate text-slate-200">{{ asset.hostname }}</span>
-                <span class="shrink-0 font-mono text-slate-400">{{ asset.ip }}</span>
-                <span v-if="asset.auth_type === 'local'" class="shrink-0 rounded bg-amber-500/20 px-1 text-[10px] text-amber-300">local</span>
+                <span class="truncate text-ink-strong">{{ asset.hostname }}</span>
+                <span class="shrink-0 font-mono text-ink-muted">{{ asset.ip }}</span>
+                <span v-if="asset.auth_type === 'local'" class="status-badge status-badge-warning shrink-0">local</span>
               </div>
-              <span class="shrink-0 rounded px-1.5 text-[10px]" :class="statusBadgeClass(asset.status)">{{ statusLabel(asset.status) }}</span>
+              <span class="shrink-0" :class="statusBadgeClass(asset.status)">{{ statusLabel(asset.status) }}</span>
             </label>
           </div>
         </div>
@@ -331,7 +331,7 @@ onBeforeUnmount(() => {
             v-for="preset in presets"
             :key="preset.label"
             type="button"
-            class="rounded border border-brand-500/20 bg-slate-800/80 px-2 py-1 text-[11px] text-brand-200 hover:border-brand-400"
+            class="btn btn-secondary btn-sm"
             @click="batchForm.command = preset.cmd"
           >
             {{ preset.label }}
@@ -340,18 +340,18 @@ onBeforeUnmount(() => {
         <textarea
           v-model="batchForm.command"
           rows="4"
-          class="cyber-input w-full rounded-lg p-3 font-mono text-xs"
+          class="cyber-input w-full rounded-control p-3 font-mono text-xs"
           placeholder="输入 Shell 命令或批量脚本 (已启用高危命令防火墙)..."
           aria-label="批量命令"
           :aria-invalid="Boolean(formError)"
           :aria-describedby="formError ? 'batch-form-error' : undefined"
         ></textarea>
-        <p v-if="formError" id="batch-form-error" role="alert" class="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-300">
+        <p v-if="formError" id="batch-form-error" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
           {{ formError }}
         </p>
         <button
           type="button"
-          class="cyber-btn w-full rounded-lg py-2.5 text-xs font-semibold"
+          class="btn btn-primary w-full py-2.5 text-xs font-semibold"
           :disabled="submitting"
           @click="submit"
         >
@@ -359,46 +359,46 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="glass-card space-y-2 rounded-xl p-4">
-        <h3 class="text-xs font-semibold uppercase text-slate-300">历史执行审计记录</h3>
-        <div v-if="jobsError" role="alert" class="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+      <div class="surface-card space-y-2 rounded-card p-4">
+        <h3 class="text-xs font-semibold uppercase text-ink-muted">历史执行审计记录</h3>
+        <div v-if="jobsError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger">
           {{ jobsError }}
         </div>
         <div class="max-h-60 space-y-1.5 overflow-y-auto">
-          <div v-if="jobsLoading && jobs.length === 0" class="animate-pulse py-6 text-center text-xs text-slate-400">
+          <div v-if="jobsLoading && jobs.length === 0" class="animate-pulse py-6 text-center text-xs text-ink-muted">
             正在加载任务记录...
           </div>
-          <div v-else-if="jobs.length === 0" class="py-6 text-center text-xs text-slate-400">暂无批量任务记录</div>
+          <div v-else-if="jobs.length === 0" class="py-6 text-center text-xs text-ink-muted">暂无批量任务记录</div>
           <button
             v-for="job in jobs"
             :key="job.id"
             type="button"
-            class="w-full rounded-lg border p-2.5 text-left text-xs transition"
-            :class="selectedDetail?.id === job.id ? 'border-brand-400 bg-brand-500/10' : 'border-slate-800 hover:border-slate-600'"
+            class="w-full rounded-card border p-2.5 text-left text-xs transition"
+            :class="selectedDetail?.id === job.id ? 'border-brand-600 bg-brand-600/10' : 'border-line hover:bg-surface-hover'"
             @click="selectJob(job.id)"
           >
-            <div class="flex items-center justify-between">
-              <span class="font-medium text-brand-200">#{{ job.id }} {{ job.name }}</span>
-              <span class="rounded px-1.5 py-0.5 text-[10px]" :class="statusBadgeClass(job.status)">{{ statusLabel(job.status) }}</span>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium text-ink-strong">#{{ job.id }} {{ job.name }}</span>
+              <span :class="statusBadgeClass(job.status)">{{ statusLabel(job.status) }}</span>
             </div>
-            <div class="mt-1 flex justify-between text-[11px] text-slate-400">
+            <div class="mt-1 flex justify-between text-[11px] text-ink-muted">
               <span>成功 {{ job.success_count }}/{{ job.total_targets }} · {{ job.duration_ms }}ms</span>
               <span>{{ job.operator }}</span>
             </div>
-            <div v-if="job.created_at" class="mt-0.5 text-[10px] text-slate-400">创建于 {{ fmtTime(job.created_at) }}</div>
+            <div v-if="job.created_at" class="mt-0.5 text-[10px] text-ink-subtle">创建于 {{ fmtTime(job.created_at) }}</div>
           </button>
         </div>
       </div>
     </div>
 
-    <div class="glass-card flex flex-col rounded-xl p-5 lg:col-span-7">
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-brand-500/20 pb-2">
+    <div class="surface-card flex flex-col rounded-card p-5 lg:col-span-7">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
         <div class="min-w-0">
-          <h3 class="text-sm font-semibold text-brand-200">
+          <h3 class="text-sm font-semibold text-ink-strong">
             {{ selectedDetail ? `任务 #${selectedDetail.id} · ${selectedDetail.name}` : '任务执行结果审计面板' }}
           </h3>
-          <div v-if="selectedDetail" class="mt-0.5 font-mono text-xs text-slate-400">$ {{ selectedDetail.command }}</div>
-          <div v-if="selectedDetail?.created_at" class="mt-0.5 text-[11px] text-slate-400">
+          <div v-if="selectedDetail" class="mt-0.5 font-mono text-xs text-ink-muted">$ {{ selectedDetail.command }}</div>
+          <div v-if="selectedDetail?.created_at" class="mt-0.5 text-[11px] text-ink-subtle">
             创建于 {{ fmtTime(selectedDetail.created_at) }}
             <template v-if="selectedDetail.finished_at"> · 完成于 {{ fmtTime(selectedDetail.finished_at) }}</template>
           </div>
@@ -407,7 +407,7 @@ onBeforeUnmount(() => {
           <button
             v-if="auth.isOperator && selectedDetail"
             type="button"
-            class="rounded bg-brand-500/15 px-2 py-1 text-[11px] text-brand-300 hover:bg-brand-500/30"
+            class="btn btn-secondary btn-sm"
             @click="rerunJob(selectedDetail, false)"
           >
             重跑全部
@@ -415,43 +415,43 @@ onBeforeUnmount(() => {
           <button
             v-if="auth.isOperator && selectedDetail"
             type="button"
-            class="rounded bg-amber-500/15 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/30"
+            class="btn btn-secondary btn-sm"
             @click="rerunJob(selectedDetail, true)"
           >
             仅重试失败主机
           </button>
-          <span v-if="selectedDetail" class="rounded px-2.5 py-1 text-xs" :class="statusBadgeClass(selectedDetail.status)">
+          <span v-if="selectedDetail" :class="statusBadgeClass(selectedDetail.status)">
             {{ statusLabel(selectedDetail.status) }} ({{ selectedDetail.duration_ms }}ms)
           </span>
         </div>
       </div>
 
       <div v-if="selectedDetail" class="max-h-[600px] space-y-3 overflow-y-auto">
-        <label class="flex cursor-pointer items-center gap-2 text-xs text-slate-400">
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-ink-muted">
           <input v-model="failedOnly" type="checkbox" />
           仅看失败主机
           <span v-if="failedOnly">({{ visibleResults.length }} / {{ selectedDetail.results.length }})</span>
         </label>
-        <div v-for="result in visibleResults" :key="result.id" class="rounded-lg border border-slate-800 bg-[#0b1016] p-3">
+        <div v-for="result in visibleResults" :key="result.id" class="rounded-card border border-line bg-surface-raised p-3">
           <div class="mb-1.5 flex items-center justify-between text-xs">
-            <span class="font-semibold text-brand-300">
-              {{ result.hostname }} <span class="font-mono text-slate-400">({{ result.ip }})</span>
+            <span class="font-semibold text-ink-strong">
+              {{ result.hostname }} <span class="font-mono text-ink-muted">({{ result.ip }})</span>
             </span>
-            <div class="space-x-2">
-              <span class="text-slate-400">{{ result.duration_ms }}ms</span>
-              <span class="rounded px-1.5 py-0.5 text-[10px]" :class="statusBadgeClass(result.status)">
+            <div class="flex items-center gap-2">
+              <span class="text-ink-subtle">{{ result.duration_ms }}ms</span>
+              <span :class="statusBadgeClass(result.status)">
                 exit={{ result.exit_code }}
               </span>
             </div>
           </div>
-          <pre v-if="result.stdout" class="break-all overflow-x-auto whitespace-pre-wrap font-mono text-xs text-emerald-300">{{ result.stdout }}</pre>
-          <pre v-if="result.stderr" class="mt-1 break-all overflow-x-auto whitespace-pre-wrap font-mono text-xs text-rose-400">{{ result.stderr }}</pre>
+          <pre v-if="result.stdout" class="code-block overflow-x-auto whitespace-pre-wrap break-all text-xs text-ink">{{ result.stdout }}</pre>
+          <pre v-if="result.stderr" class="code-block mt-1 overflow-x-auto whitespace-pre-wrap break-all text-xs text-status-danger">{{ result.stderr }}</pre>
         </div>
-        <div v-if="visibleResults.length === 0" class="py-10 text-center text-xs text-slate-400">
-          {{ failedOnly ? '该任务没有失败主机 🎉' : '任务已下发，正在等待节点执行回显...' }}
+        <div v-if="visibleResults.length === 0" class="py-10 text-center text-xs text-ink-muted">
+          {{ failedOnly ? '该任务没有失败主机' : '任务已下发，正在等待节点执行回显...' }}
         </div>
       </div>
-      <div v-else class="flex flex-1 items-center justify-center py-16 text-xs text-slate-400">
+      <div v-else class="flex flex-1 items-center justify-center py-16 text-xs text-ink-muted">
         选择左侧批量任务或下发新命令查看节点级执行回显
       </div>
     </div>

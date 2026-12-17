@@ -23,7 +23,7 @@ def test_auth_config_is_public_and_gated_by_demo_mode(monkeypatch):
         assert config["aam_required"] is False
         assert config["local_login_enabled"] is True
 
-        monkeypatch.setattr(settings, "DEMO_MODE", True)
+        monkeypatch.setattr(settings, "SEED_DEMO", True)
         resp = client.get("/api/v1/auth/config")
         assert resp.json()["demo_mode"] is True
 
@@ -34,7 +34,11 @@ def test_ssh_accepts_typed_input_and_resize_frames():
         sim_id = next(
             a["id"] for a in client.get("/api/v1/cmdb/assets", headers=headers).json() if a["auth_type"] == "simulated"
         )
-        ticket = client.post("/api/v1/auth/ws-ticket", headers=headers).json()["ticket"]
+        ticket = client.post(
+            "/api/v1/auth/ws-ticket",
+            headers=headers,
+            json={"purpose": "ssh", "asset_id": sim_id},
+        ).json()["ticket"]
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             banner = ws.receive_text()

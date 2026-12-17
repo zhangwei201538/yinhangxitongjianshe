@@ -10,8 +10,58 @@ export type MarkdownBlock =
   | { kind: 'paragraph'; tokens: MarkdownInlineToken[] }
   | { kind: 'blockquote'; tokens: MarkdownInlineToken[] }
   | { kind: 'code'; lang: string; content: string }
+  | { kind: 'image'; alt: string; src: string }
   | { kind: 'list'; ordered: boolean; items: MarkdownInlineToken[][] }
+  | { kind: 'table'; headers: MarkdownInlineToken[][]; rows: MarkdownInlineToken[][][] }
   | { kind: 'hr' }
+
+export interface CodeSyntaxToken {
+  kind: 'plain' | 'comment' | 'string' | 'keyword' | 'number' | 'key'
+  text: string
+}
+
+const CODE_SYNTAX_PATTERN =
+  /(#.*$|\/\/.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:SELECT|FROM|WHERE|AND|OR|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|JOIN|ON|LIMIT|ORDER|BY|GROUP|def|class|return|import|from|async|await|if|elif|else|for|while|try|except|const|let|var|function|export|true|false|null|None|True|False)\b|\b\d+(?:\.\d+)?\b|[A-Za-z_][A-Za-z0-9_.-]*(?=\s*:))/gm
+
+/** Offline zero-dependency syntax tokenizer for safe Vue span rendering (no v-html). */
+export function tokenizeCodeLines(content: string, lang = ''): CodeSyntaxToken[][] {
+  const normLang = lang.trim().toLowerCase()
+  const lines = (content || '').replace(/\r\n/g, '\n').split('\n')
+  return lines.map((line) => {
+    const tokens: CodeSyntaxToken[] = []
+    let lastIndex = 0
+    for (const match of line.matchAll(CODE_SYNTAX_PATTERN)) {
+      const idx = match.index ?? 0
+      if (idx > lastIndex) {
+        tokens.push({ kind: 'plain', text: line.slice(lastIndex, idx) })
+      }
+      const raw = match[0]
+      let kind: CodeSyntaxToken['kind']
+      if (raw.startsWith('#') || raw.startsWith('//')) {
+        kind = 'comment'
+      } else if (raw.startsWith('"') || raw.startsWith("'")) {
+        kind = 'string'
+      } else if (/^\d/.test(raw)) {
+        kind = 'number'
+      } else if (
+        normLang === 'json' ||
+        normLang === 'yaml' ||
+        normLang === 'yml' ||
+        line.slice(idx + raw.length).trimStart().startsWith(':')
+      ) {
+        kind = line.slice(idx + raw.length).trimStart().startsWith(':') ? 'key' : 'keyword'
+      } else {
+        kind = 'keyword'
+      }
+      tokens.push({ kind, text: raw })
+      lastIndex = idx + raw.length
+    }
+    if (lastIndex < line.length) {
+      tokens.push({ kind: 'plain', text: line.slice(lastIndex) })
+    }
+    return tokens
+  })
+}
 
 /** Allow only safe relative or http(s) URLs; block javascript:, data:, vbscript:, etc. */
 export function sanitizeMarkdownHref(rawHref: string): string | null {
@@ -29,6 +79,35 @@ export function sanitizeMarkdownHref(rawHref: string): string | null {
     return null
   }
   return null
+}
+
+/** Allow only same-origin /api/v1/wiki/ attachment paths for Markdown images. */
+export function sanitizeWikiImageSrc(rawSrc: string): string | null {
+  const trimmed = rawSrc.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/api/v1/wiki/') && !trimmed.startsWith('//')) {
+    return trimmed
+  }
+  return null
+}
+
+function splitTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  return trimmed.split('|').map((cell) => cell.trim())
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim()
+  if (!trimmed.includes('-')) return false
+  const cells = splitTableCells(trimmed)
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
+}
+
+function isTableStart(lines: string[], idx: number): boolean {
+  if (idx + 1 >= lines.length) return false
+  const headerLine = lines[idx]?.trim() || ''
+  const sepLine = lines[idx + 1]?.trim() || ''
+  return headerLine.includes('|') && isTableSeparatorLine(sepLine)
 }
 
 const INLINE_PATTERN = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\n]+\))/g
@@ -111,6 +190,32 @@ export function parseSafeMarkdown(markdown: string): MarkdownBlock[] {
       continue
     }
 
+    // Standalone image: ![alt](url)
+    const imgMatch = /^!\[([^\]\n]*)\]\(([^)\n]+)\)$/.exec(trimmed)
+    if (imgMatch) {
+      const safeSrc = sanitizeWikiImageSrc(imgMatch[2])
+      if (safeSrc) {
+        blocks.push({ kind: 'image', alt: imgMatch[1].trim(), src: safeSrc })
+      } else {
+        blocks.push({ kind: 'paragraph', tokens: [{ kind: 'text', text: imgMatch[1] || trimmed }] })
+      }
+      i += 1
+      continue
+    }
+
+    // GFM pipe table
+    if (isTableStart(lines, i)) {
+      const headers = splitTableCells(lines[i]).map((cell) => parseInlineMarkdown(cell))
+      i += 2
+      const rows: MarkdownInlineToken[][][] = []
+      while (i < lines.length && lines[i].trim().includes('|')) {
+        rows.push(splitTableCells(lines[i]).map((cell) => parseInlineMarkdown(cell)))
+        i += 1
+      }
+      blocks.push({ kind: 'table', headers, rows })
+      continue
+    }
+
     // Heading (# .. ######)
     const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed)
     if (headingMatch) {
@@ -165,7 +270,8 @@ export function parseSafeMarkdown(markdown: string): MarkdownBlock[] {
         /^(#{1,6})\s+/.test(next) ||
         /^[-*+]\s+/.test(next) ||
         /^\d+\.\s+/.test(next) ||
-        /^(-{3,}|\*{3,}|_{3,})$/.test(next)
+        /^(-{3,}|\*{3,}|_{3,})$/.test(next) ||
+        isTableStart(lines, i)
       ) {
         break
       }

@@ -1,17 +1,21 @@
 import re
 import uuid
+from pathlib import Path
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.api.permissions import assert_app_role
+from backend.core.config import BASE_DIR, settings
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
-from backend.models.bank_platform import Application, WikiPage
+from backend.models.bank_platform import Application, WikiImage, WikiPage, WikiPageVersion
 from backend.models.models import User
 from backend.services.audit_service import record_audit
 
@@ -21,6 +25,38 @@ WIKI_CATEGORIES = {"overview", "api", "deploy", "runbook", "postmortem"}
 WIKI_WRITE_ROLES = {"dev", "qa", "ops"}
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9\-]+")
+
+MAX_WIKI_IMAGE_BYTES = 5 * 1024 * 1024
+_IMAGE_NAME_RE = re.compile(r"^[0-9a-f]{16}\.(png|jpg|webp|svg)$")
+# Type is decided by the bytes: (extension, content type).
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _image_type(data: bytes) -> Optional[tuple[str, str]]:
+    if data.startswith(_PNG_MAGIC):
+        return "png", "image/png"
+    if data.startswith(_JPEG_MAGIC):
+        return "jpg", "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    head = data[:1024].lstrip(b"\xef\xbb\xbf \t\r\n")
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        return "svg", "image/svg+xml"
+    return None
+
+
+def _uploads_root() -> Path:
+    """Resolved at call time so the configured (or test) upload directory always wins."""
+    return Path(getattr(settings, "UPLOAD_DIR", Path(BASE_DIR) / "data" / "uploads"))
+
+
+def _image_dir(app_id: int, page_id: int) -> Path:
+    return _uploads_root() / "wiki" / str(app_id) / str(page_id)
 
 
 def make_unique_wiki_slug(db: Session, app_id: int, raw_slug: Optional[str], title: str) -> str:
@@ -52,6 +88,7 @@ def serialize_wiki_page(page: WikiPage, *, include_content: bool = True) -> dict
         "slug": page.slug,
         "category": page.category,
         "version": page.version,
+        "content_size": len(page.content_md or ""),
         "updated_by": page.updated_by or "",
         "created_at": utc_iso_z(page.created_at),
         "updated_at": utc_iso_z(page.updated_at),
@@ -59,6 +96,48 @@ def serialize_wiki_page(page: WikiPage, *, include_content: bool = True) -> dict
     if include_content:
         data["content_md"] = page.content_md or ""
     return data
+
+
+def _record_version(db: Session, page: WikiPage, *, created_at=None) -> None:
+    """Keep an immutable snapshot of the page's current content as its current version."""
+    content = page.content_md or ""
+    db.add(
+        WikiPageVersion(
+            page_id=page.id,
+            app_id=page.app_id,
+            version=page.version,
+            title=page.title,
+            content_md=content,
+            content_size=len(content),
+            updated_by=page.updated_by or "",
+            created_at=created_at or utc_now(),
+        )
+    )
+
+
+def _load_wiki_page(db: Session, page_id: int) -> WikiPage:
+    page = db.query(WikiPage).filter(WikiPage.id == page_id).first()
+    if not page:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wiki 页面不存在")
+    return page
+
+
+def _assert_no_parent_cycle(db: Session, page: WikiPage, new_parent: WikiPage) -> None:
+    """Walking up from the proposed parent must never reach the page itself."""
+    cursor: Optional[WikiPage] = new_parent
+    visited = {page.id}
+    while cursor is not None:
+        if cursor.id in visited:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="父页面选择会造成循环引用：不能把页面移动到它自己或它的子页面之下",
+            )
+        visited.add(cursor.id)
+        cursor = (
+            db.query(WikiPage).filter(WikiPage.id == cursor.parent_id).first()
+            if cursor.parent_id is not None
+            else None
+        )
 
 
 def _build_wiki_tree(pages: List[WikiPage]) -> List[dict]:
@@ -101,6 +180,8 @@ def list_wiki_pages(
     q: Optional[str] = Query(None, description="全文检索关键词（匹配标题与正文）"),
     category: Optional[str] = Query(None, description="页面分类筛选"),
     view: str = Query("list", description="返回形态: list | tree"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -137,6 +218,13 @@ def list_wiki_pages(
             "total": len(pages),
             "items": _build_wiki_tree(pages),
         }
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        start = (current_page - 1) * size
+        return paged_envelope(
+            [serialize_wiki_page(p) for p in pages[start : start + size]], current_page, size, len(pages)
+        )
     return {
         "app_id": app_id,
         "view": "list",
@@ -191,6 +279,8 @@ def create_wiki_page(
         updated_at=now,
     )
     db.add(page)
+    db.flush()
+    _record_version(db, page, created_at=now)
     db.commit()
     db.refresh(page)
 
@@ -203,6 +293,7 @@ def create_wiki_page(
         target=f"app:{app_obj.code}/wiki:{page.slug}",
         detail=f"page_id={page.id}, category={page.category}, title={page.title}",
         client_ip=client_ip,
+        app_id=page.app_id,
     )
     return serialize_wiki_page(page)
 
@@ -242,23 +333,28 @@ def update_wiki_page(
             )
         page.category = cat
 
-    if payload.parent_id is not None:
-        if payload.parent_id == page.id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="父页面不能指向自身",
+    if "parent_id" in payload.model_fields_set:
+        # An explicit null moves the page to the root; leaving the field out keeps the parent.
+        if payload.parent_id is None:
+            page.parent_id = None
+        else:
+            if payload.parent_id == page.id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="父页面不能指向自身",
+                )
+            parent = (
+                db.query(WikiPage)
+                .filter(WikiPage.id == payload.parent_id, WikiPage.app_id == page.app_id)
+                .first()
             )
-        parent = (
-            db.query(WikiPage)
-            .filter(WikiPage.id == payload.parent_id, WikiPage.app_id == page.app_id)
-            .first()
-        )
-        if not parent:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="父页面不存在或不属于同一应用",
-            )
-        page.parent_id = payload.parent_id
+            if not parent:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="父页面不存在或不属于同一应用",
+                )
+            _assert_no_parent_cycle(db, page, parent)
+            page.parent_id = payload.parent_id
 
     if payload.title is not None:
         page.title = payload.title.strip()
@@ -270,6 +366,7 @@ def update_wiki_page(
     page.version = (page.version or 1) + 1
     page.updated_by = current_user.username
     page.updated_at = utc_now()
+    _record_version(db, page, created_at=page.updated_at)
     db.commit()
     db.refresh(page)
 
@@ -282,6 +379,7 @@ def update_wiki_page(
         target=f"app_id:{page.app_id}/wiki:{page.slug}",
         detail=f"page_id={page.id}, version={page.version}",
         client_ip=client_ip,
+        app_id=page.app_id,
     )
     return serialize_wiki_page(page)
 
@@ -312,5 +410,206 @@ def delete_wiki_page(
         target=f"app_id:{app_id}/wiki:{slug}",
         detail=f"deleted page_id={page_id}",
         client_ip=client_ip,
+        app_id=app_id,
     )
     return {"deleted": True, "id": page_id}
+
+
+# ---- Version history -------------------------------------------------------------------------
+
+
+@router.get("/{page_id}/versions")
+def list_wiki_page_versions(
+    page_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    page = _load_wiki_page(db, page_id)
+    assert_app_role(db, current_user, page.app_id)
+    rows = (
+        db.query(WikiPageVersion)
+        .filter(WikiPageVersion.page_id == page.id)
+        .order_by(WikiPageVersion.version.desc())
+        .all()
+    )
+    return [
+        {
+            "version": row.version,
+            "title": row.title,
+            "updated_by": row.updated_by or "",
+            "created_at": utc_iso_z(row.created_at),
+            "content_size": row.content_size,
+        }
+        for row in rows
+    ]
+
+
+@router.get("/{page_id}/versions/{version}")
+def get_wiki_page_version(
+    page_id: int,
+    version: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    page = _load_wiki_page(db, page_id)
+    assert_app_role(db, current_user, page.app_id)
+    row = (
+        db.query(WikiPageVersion)
+        .filter(WikiPageVersion.page_id == page.id, WikiPageVersion.version == version)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该版本不存在")
+    return {
+        "page_id": row.page_id,
+        "version": row.version,
+        "title": row.title,
+        "content_md": row.content_md or "",
+        "content_size": row.content_size,
+        "updated_by": row.updated_by or "",
+        "created_at": utc_iso_z(row.created_at),
+    }
+
+
+@router.post("/{page_id}/versions/{version}/restore")
+def restore_wiki_page_version(
+    page_id: int,
+    version: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Bring an old version back as a new version; history is never rewritten."""
+    page = _load_wiki_page(db, page_id)
+    assert_app_role(db, current_user, page.app_id, allowed_roles=WIKI_WRITE_ROLES)
+    row = (
+        db.query(WikiPageVersion)
+        .filter(WikiPageVersion.page_id == page.id, WikiPageVersion.version == version)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该版本不存在")
+
+    page.title = row.title
+    page.content_md = row.content_md or ""
+    page.version = (page.version or 1) + 1
+    page.updated_by = current_user.username
+    page.updated_at = utc_now()
+    _record_version(db, page, created_at=page.updated_at)
+    db.commit()
+    db.refresh(page)
+
+    record_audit(
+        db,
+        username=current_user.username,
+        module="WIKI",
+        action="restore_wiki_version",
+        target=f"app:{page.app_id}/wiki:{page.slug}",
+        detail=f"page_id={page.id}, restored_from={version}, version={page.version}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+        app_id=page.app_id,
+    )
+    return serialize_wiki_page(page)
+
+
+# ---- Images ----------------------------------------------------------------------------------
+
+
+@router.post("/{page_id}/images", status_code=status.HTTP_201_CREATED)
+def upload_wiki_image(
+    page_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    page = _load_wiki_page(db, page_id)
+    assert_app_role(db, current_user, page.app_id, allowed_roles=WIKI_WRITE_ROLES)
+
+    collected = bytearray()
+    while True:
+        chunk = file.file.read(64 * 1024)
+        if not chunk:
+            break
+        collected.extend(chunk)
+        if len(collected) > MAX_WIKI_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="图片大小不能超过 5 MB",
+            )
+    raw = bytes(collected)
+    detected = _image_type(raw)
+    if detected is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="不支持的文件类型：仅允许 png / jpg / jpeg / svg / webp（按文件内容识别）",
+        )
+    ext, content_type = detected
+    name = f"{uuid.uuid4().hex[:16]}.{ext}"
+    directory = _image_dir(page.app_id, page.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_bytes(raw)
+
+    db.add(
+        WikiImage(
+            app_id=page.app_id,
+            page_id=page.id,
+            name=name,
+            original_name=(file.filename or "")[:250],
+            content_type=content_type,
+            size=len(raw),
+            uploaded_by=current_user.username,
+            created_at=utc_now(),
+        )
+    )
+    db.commit()
+    record_audit(
+        db,
+        username=current_user.username,
+        module="WIKI",
+        action="upload_wiki_image",
+        target=f"app:{page.app_id}/wiki:{page.slug}",
+        detail=f"page_id={page.id}, name={name}, content_type={content_type}, size={len(raw)}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+        app_id=page.app_id,
+    )
+    url = f"{settings.API_PREFIX}/wiki/{page.id}/images/{name}"
+    return {
+        "url": url,
+        "markdown": f"![]({url})",
+        "name": name,
+        "content_type": content_type,
+        "size": len(raw),
+    }
+
+
+@router.get("/{page_id}/images/{name}")
+def get_wiki_image(
+    page_id: int,
+    name: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    page = _load_wiki_page(db, page_id)
+    assert_app_role(db, current_user, page.app_id)
+    if not _IMAGE_NAME_RE.match(name):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片不存在")
+    row = (
+        db.query(WikiImage)
+        .filter(WikiImage.page_id == page.id, WikiImage.name == name)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片不存在")
+    try:
+        data = (_image_dir(row.app_id, row.page_id) / row.name).read_bytes()
+    except OSError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片文件不存在")
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=3600",
+    }
+    if row.content_type == "image/svg+xml":
+        # An uploaded SVG must never run script or load remote resources in the app's origin.
+        headers["Content-Security-Policy"] = "sandbox"
+    return Response(content=data, media_type=row.content_type, headers=headers)

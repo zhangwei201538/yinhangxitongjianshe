@@ -1,0 +1,104 @@
+[project]
+name = "aether-ops-control-center"
+version = "3.0.0"
+description = "AETHER-OPS 企业级可观测性、运维管控与发布审核中心"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [".venv", "data", "frontend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# Keep existing framework/typing idioms stable while the baseline is introduced.
+ignore = [
+    "B008",   # FastAPI dependency functions are used in defaults.
+    "UP006",  # legacy typing.List/Dict annotations
+    "UP007",  # legacy Optional/Union annotations
+    "UP035",  # legacy typing imports
+    "UP045",  # legacy Optional[X] annotations
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/api/alerts.py" = ["E501"]
+"backend/api/variables.py" = ["E501"]
+"backend/api/apps.py" = ["I001"]
+"backend/api/audit.py" = ["B904", "I001", "UP017"]
+"backend/api/auth.py" = ["I001"]
+"backend/api/batch.py" = ["E501", "F401"]
+"backend/api/cmdb.py" = ["F401"]
+"backend/api/collaborations.py" = ["I001"]
+"backend/api/dashboard.py" = ["E501", "F401"]
+"backend/api/permissions.py" = ["I001", "UP017"]
+"backend/api/release_audit.py" = ["E501"]
+"backend/api/ssh.py" = ["I001"]
+"backend/core/database.py" = ["I001"]
+"backend/core/state_store.py" = ["E501"]
+"backend/core/time_utils.py" = ["UP017"]
+"backend/main.py" = ["B018", "E501", "I001"]
+"backend/models/models.py" = ["E501"]
+"backend/models/release_audit.py" = ["E501"]
+"backend/release_audit/auditor.py" = ["E501", "I001"]
+"backend/release_audit/db.py" = ["B018"]
+"backend/release_audit/delivery.py" = ["E501", "F841"]
+"backend/release_audit/seed.py" = ["E501", "I001"]
+"backend/services/aam_service.py" = ["B018"]
+"backend/services/alert_service.py" = ["E501"]
+"backend/services/audit_service.py" = ["F401"]
+"backend/services/bank_seed_service.py" = ["UP012"]
+"backend/services/batch_service.py" = ["E501"]
+"backend/services/command_guard.py" = ["E501"]
+"backend/services/log_service.py" = ["F401"]
+"backend/services/monitor_service.py" = ["E501", "F401", "I001"]
+"backend/services/release_bundle_service.py" = ["I001"]
+"backend/services/remote_metrics.py" = ["F841"]
+"backend/services/retention_service.py" = ["E501", "F401"]
+"backend/services/seed_service.py" = ["E501"]
+"backend/services/ssh_service.py" = ["E501"]
+"backend/services/syslog_service.py" = ["E501", "UP041"]
+"backend/services/terminal_audit.py" = ["F401", "UP015"]
+"backend/services/variable_service.py" = ["I001"]
+"backend/services/visual_pipeline_service.py" = ["E501", "I001", "UP012"]
+"backend/services/ws_session.py" = ["I001"]
+"tests/test_aam_auth.py" = ["E501"]
+"tests/test_account_bootstrap.py" = ["I001"]
+"tests/test_alert_for_duration.py" = ["UP017"]
+"tests/test_alert_reliability.py" = ["UP012"]
+"tests/test_api.py" = ["I001"]
+"tests/test_apps_and_permissions.py" = ["I001"]
+"tests/test_batch_watchdog.py" = ["UP017"]
+"tests/test_cmdb_remote_asset_security.py" = ["F401"]
+"tests/test_collab_wiki_packages.py" = ["E501"]
+"tests/test_command_guard.py" = ["E501"]
+"tests/test_features.py" = ["E501"]
+"tests/test_hardening.py" = ["B017", "E501"]
+"tests/test_local_exec_security.py" = ["F401"]
+"tests/test_migrations.py" = ["E501", "I001"]
+"tests/test_p0_hardening.py" = ["F401", "I001"]
+"tests/test_p1_hardening.py" = ["E501", "F401", "I001"]
+"tests/test_remote_metrics.py" = ["E501", "F401", "F841", "I001"]
+"tests/test_round6_hardening.py" = ["F401"]
+"tests/test_security.py" = ["B017", "E501"]
+"tests/test_seed_gating.py" = ["I001"]
+"tests/test_ssh_security.py" = ["E501", "F401"]
+"tests/test_syslog_receiver.py" = ["E501", "F401", "I001"]
+"tests/test_variables_excel.py" = ["E501", "I001"]
+"tests/test_visual_pipelines.py" = ["E501"]
+"tests/test_zero_data.py" = ["I001"]
+
+[tool.mypy]
+python_version = "3.11"
+# Gate starts with the module whose typing is fully sound today. Modules that read or
+# assign ORM attributes declared with legacy ``Column(...)`` (``backend/models/**``) still
+# surface ``Column[str]``/``Column[datetime]`` false positives; they join this list once
+# the models migrate to ``Mapped[...]``. ``mypy backend`` is therefore not yet green and
+# must not be advertised as such.
+files = ["backend/core/config.py"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true

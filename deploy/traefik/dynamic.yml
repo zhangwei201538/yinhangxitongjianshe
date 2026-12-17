@@ -1,0 +1,48 @@
+# 5 套独立子系统各自域名 —— 每个域名全部路径（页面、/static 资源、/api、/health、
+# /docs、/openapi.json、/metrics 及 AAM 的 /oauth、/.well-known）都转发到该子系统
+# 自己的容器；每个后端同时托管自己的前端 dist。不再存在共享 frontend 服务或
+# 统一 SPA 多系统入口。
+http:
+  routers:
+    aam:
+      rule: 'Host(`aam.localhost`)'
+      entryPoints: [web]
+      service: aam-portal
+    dev:
+      rule: 'Host(`dev.localhost`)'
+      entryPoints: [web]
+      service: dev-release-hub
+    audit:
+      rule: 'Host(`audit.localhost`)'
+      entryPoints: [web]
+      service: release-audit
+    infra:
+      rule: 'Host(`infra.localhost`)'
+      entryPoints: [web]
+      service: infra-ops
+    obs:
+      rule: 'Host(`obs.localhost`)'
+      entryPoints: [web]
+      service: obs-collab
+
+  services:
+    aam-portal:
+      loadBalancer:
+        servers:
+          - url: "http://aam-portal:8000"
+    dev-release-hub:
+      loadBalancer:
+        servers:
+          - url: "http://dev-release-hub:8000"
+    release-audit:
+      loadBalancer:
+        servers:
+          - url: "http://release-audit:8000"
+    infra-ops:
+      loadBalancer:
+        servers:
+          - url: "http://infra-ops:8000"
+    obs-collab:
+      loadBalancer:
+        servers:
+          - url: "http://obs-collab:8000"

@@ -39,11 +39,19 @@ def sanitize_exec_env(base: Mapping[str, str]) -> Dict[str, str]:
 
 
 def build_pty_env(base: Mapping[str, str], prompt_host: str = "") -> Dict[str, str]:
-    """Copy a safe subset of the service environment for an interactive shell.
+    """Copy only a small allowlist of environment variables into the local PTY.
 
-    Same filtering as `sanitize_exec_env`; TERM/PS1 are always overridden.
+    Do not inherit arbitrary non-secret service variables either: an internal URL or
+    feature flag may still reveal control-plane details. TERM/PS1 are always overridden.
     """
-    env = sanitize_exec_env(base)
+    allow_exact = {"PATH", "HOME", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ"}
+    env: Dict[str, str] = {}
+    for name, value in base.items():
+        name_str = str(name)
+        if name_str in allow_exact or name_str.startswith("LC_"):
+            value_str = str(value)
+            if not _has_url_credentials(value_str):
+                env[name_str] = value_str
     env["TERM"] = "xterm-256color"
     env["PS1"] = f"\\u@{prompt_host}:\\w# " if prompt_host else "\\u@\\h:\\w# "
     return env

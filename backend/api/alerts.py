@@ -4,13 +4,14 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, sort_expression, wants_paging
 from backend.core.security import get_current_user, require_admin, require_operator
 from backend.core.time_utils import utc_iso_z, utc_now
-from backend.models.models import AlertEvent, AlertRule, NotificationChannel, User
+from backend.models.models import AlertEvent, AlertRule, NotificationChannel, ServerAsset, User
 from backend.schemas.schemas import (
     AlertRuleCreate,
     AlertRuleUpdate,
@@ -78,7 +79,8 @@ def _merge_config(old: dict, new: dict) -> dict:
     """
     merged = dict(old)
     for key, value in new.items():
-        if value == MASK:
+        # Masked placeholders and blank secret values both mean "keep the stored credential".
+        if value == MASK or (_is_sensitive(key) and value == ""):
             continue
         merged[key] = value
     return merged
@@ -99,9 +101,42 @@ def _serialize_channel(c: NotificationChannel) -> dict:
     }
 
 
+def _validate_rule_targets(db: Session, target_group: str, channel_ids: list) -> None:
+    if target_group != "ALL":
+        exists = db.query(ServerAsset.id).filter(ServerAsset.group_name == target_group).first()
+        if not exists:
+            raise HTTPException(
+                status_code=400,
+                detail=f"目标分组 {target_group!r} 不存在，请选择 ALL 或已纳管资产分组",
+            )
+    if channel_ids:
+        unique_cids = list(dict.fromkeys(channel_ids))
+        found = {
+            row[0]
+            for row in db.query(NotificationChannel.id)
+            .filter(NotificationChannel.id.in_(unique_cids))
+            .all()
+        }
+        missing = [cid for cid in unique_cids if cid not in found]
+        if missing:
+            raise HTTPException(status_code=400, detail=f"以下通知渠道不存在: {missing}")
+
+
 @router.get("/rules")
-def list_rules(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    rows = db.query(AlertRule).order_by(AlertRule.id.asc()).all()
+def list_rules(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
+    limit: int = Query(500, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    q = db.query(AlertRule).order_by(AlertRule.id.asc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([_serialize_rule(r) for r in rows], current_page, size, total)
+    rows = q.limit(limit).all()
     return [_serialize_rule(r) for r in rows]
 
 
@@ -110,10 +145,11 @@ def create_rule(
     req: AlertRuleCreate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     if db.query(AlertRule).filter(AlertRule.name == req.name).first():
-        raise HTTPException(status_code=400, detail="同名告警规则已存在")
+        raise HTTPException(status_code=409, detail="同名告警规则已存在")
+    _validate_rule_targets(db, req.target_group, req.channel_ids)
     rule = AlertRule(
         name=req.name,
         metric=req.metric,
@@ -128,7 +164,11 @@ def create_rule(
         channel_ids=json.dumps(req.channel_ids),
     )
     db.add(rule)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="同名告警规则已存在")
     db.refresh(rule)
     record_audit(
         db,
@@ -148,7 +188,7 @@ def update_rule(
     req: AlertRuleUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     rule = db.query(AlertRule).filter(AlertRule.id == rule_id).first()
     if not rule:
@@ -156,12 +196,28 @@ def update_rule(
     data = req.model_dump(exclude_unset=True)
     if "name" in data and data["name"] != rule.name:
         if db.query(AlertRule).filter(AlertRule.name == data["name"]).first():
-            raise HTTPException(status_code=400, detail="同名告警规则已存在")
+            raise HTTPException(status_code=409, detail="同名告警规则已存在")
+    effective_metric = data.get("metric", rule.metric)
+    effective_threshold = data.get("threshold", rule.threshold)
+    if effective_metric in ("cpu_usage", "mem_usage", "disk_usage") and effective_threshold > 100:
+        raise HTTPException(status_code=422, detail="百分比指标阈值必须在 0~100 之间")
+    effective_group = data.get("target_group", rule.target_group)
+    effective_channels = data["channel_ids"] if "channel_ids" in data else json.loads(rule.channel_ids or "[]")
+    if "target_group" in data or "channel_ids" in data:
+        _validate_rule_targets(
+            db,
+            effective_group if "target_group" in data else "ALL",
+            effective_channels if "channel_ids" in data else [],
+        )
     if "channel_ids" in data:
         data["channel_ids"] = json.dumps(data["channel_ids"])
     for k, v in data.items():
         setattr(rule, k, v)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="同名告警规则已存在")
     db.refresh(rule)
     record_audit(
         db,
@@ -228,8 +284,21 @@ def delete_rule(
 
 
 @router.post("/evaluate")
-def trigger_evaluation(db: Session = Depends(get_db), _: User = Depends(require_operator)):
+def trigger_evaluation(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_operator),
+):
     events, skipped_rules = evaluate_alert_rules(db)
+    record_audit(
+        db,
+        username=current_user.username,
+        module="ALERT",
+        action="EVALUATE_ALERTS",
+        target="alert-rules",
+        detail=f"手动评估告警规则: triggered={len(events)}, skipped={len(skipped_rules)}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+    )
     return {"triggered_count": len(events), "skipped_rules": skipped_rules}
 
 
@@ -356,8 +425,20 @@ def resolve_event(
 
 # ---------- Notification Channels ----------
 @router.get("/channels")
-def list_channels(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    rows = db.query(NotificationChannel).order_by(NotificationChannel.id.asc()).all()
+def list_channels(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
+    limit: int = Query(500, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    q = db.query(NotificationChannel).order_by(NotificationChannel.id.asc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(q, current_page, size)
+        return paged_envelope([_serialize_channel(c) for c in rows], current_page, size, total)
+    rows = q.limit(limit).all()
     return [_serialize_channel(c) for c in rows]
 
 
@@ -366,10 +447,10 @@ def create_channel(
     req: NotificationChannelCreate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     if db.query(NotificationChannel).filter(NotificationChannel.name == req.name).first():
-        raise HTTPException(status_code=400, detail="同名通知渠道已存在")
+        raise HTTPException(status_code=409, detail="同名通知渠道已存在")
     ch = NotificationChannel(
         name=req.name,
         channel_type=req.channel_type.lower(),
@@ -377,7 +458,11 @@ def create_channel(
         enabled=req.enabled,
     )
     db.add(ch)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="同名通知渠道已存在")
     db.refresh(ch)
     record_audit(
         db,
@@ -397,14 +482,14 @@ def update_channel(
     req: NotificationChannelUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     ch = db.query(NotificationChannel).filter(NotificationChannel.id == channel_id).first()
     if not ch:
         raise HTTPException(status_code=404, detail="通知渠道不存在")
     if req.name is not None and req.name != ch.name:
         if db.query(NotificationChannel).filter(NotificationChannel.name == req.name).first():
-            raise HTTPException(status_code=400, detail="同名通知渠道已存在")
+            raise HTTPException(status_code=409, detail="同名通知渠道已存在")
         ch.name = req.name
     if req.channel_type is not None:
         ch.channel_type = req.channel_type
@@ -416,7 +501,11 @@ def update_channel(
         ch.config_json = json.dumps(_merge_config(old_cfg, req.config), ensure_ascii=False)
     if req.enabled is not None:
         ch.enabled = req.enabled
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="同名通知渠道已存在")
     db.refresh(ch)
     record_audit(
         db,
@@ -458,8 +547,9 @@ def delete_channel(
 @router.post("/channels/{channel_id}/test")
 def test_channel(
     channel_id: int,
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     ch = db.query(NotificationChannel).filter(NotificationChannel.id == channel_id).first()
     if not ch:
@@ -468,5 +558,15 @@ def test_channel(
         ch,
         "[AETHER-OPS 测试告警]",
         f"操作人 {current_user.username} 发起的渠道连通性测试消息。",
+    )
+    record_audit(
+        db,
+        username=current_user.username,
+        module="ALERT",
+        action="TEST_CHANNEL",
+        target=ch.name,
+        detail=f"测试通知渠道 type={ch.channel_type}, ok={ok}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+        status="success" if ok else "failed",
     )
     return {"ok": ok, "detail": info}

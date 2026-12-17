@@ -156,7 +156,7 @@ def test_aam_callback_creates_session_and_maps_role(aam_provider):
                 follow_redirects=False,
             )
             assert callback.status_code == 303, callback.text
-            assert callback.headers["location"] == "/login?next=%2Frelease-audit%2Fassets&aam=success"
+            assert callback.headers["location"] == "/release-audit/assets"
             refreshed = client.post("/api/v1/auth/refresh")
             assert refreshed.status_code == 200, refreshed.text
             data = refreshed.json()
@@ -208,7 +208,8 @@ def test_aam_state_is_bound_to_browser_cookie(aam_provider):
                 follow_redirects=False,
             )
             assert success.status_code == 303
-            assert "aam=success" in success.headers["location"]
+            assert success.headers["location"] == "/release-audit/assets"
+            assert "aam_error" not in success.headers["location"]
             assert owner.post("/api/v1/auth/refresh").status_code == 200
     finally:
         _cleanup_subject(subject)
@@ -253,7 +254,8 @@ def test_aam_username_collision_never_links_existing_local_account(aam_provider)
                 params={"code": "good-code", "state": state},
                 follow_redirects=False,
             )
-            assert "aam=success" in response.headers["location"]
+            assert response.headers["location"] == "/release-audit/assets"
+            assert "aam_error" not in response.headers["location"]
             refreshed = client.post("/api/v1/auth/refresh")
             assert refreshed.status_code == 200
             user = refreshed.json()["user"]

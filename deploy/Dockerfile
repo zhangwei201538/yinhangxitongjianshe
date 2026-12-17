@@ -1,9 +1,21 @@
 # ---- Stage 1: build the Vite/TypeScript frontend ------------------------------------------
 FROM node:22-alpine AS frontend-build
 WORKDIR /frontend
+# 跨系统切换绝对地址（compose 传入 http://<host>；默认值为本地五进程入口）。
+ARG VITE_AAM_URL=http://aam.localhost:8181
+ARG VITE_DEV_RELEASE_URL=http://dev.localhost:8182
+ARG VITE_AUDIT_URL=http://audit.localhost:8183
+ARG VITE_INFRA_URL=http://infra.localhost:8184
+ARG VITE_OBS_URL=http://obs.localhost:8185
+ENV VITE_AAM_URL=${VITE_AAM_URL} \
+    VITE_DEV_RELEASE_URL=${VITE_DEV_RELEASE_URL} \
+    VITE_AUDIT_URL=${VITE_AUDIT_URL} \
+    VITE_INFRA_URL=${VITE_INFRA_URL} \
+    VITE_OBS_URL=${VITE_OBS_URL}
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
+# 一次构建 5 个独立应用：dist/aam、dist/dev-release、dist/release-audit、dist/infra、dist/obs。
 RUN npm run build
 
 # ---- Stage 2: build Python wheels (keeps compilers out of the runtime image) --------------
@@ -35,7 +47,9 @@ RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.t
     && rm -rf /wheels
 
 COPY --chown=aether:aether backend ./backend
-COPY --from=frontend-build --chown=aether:aether /frontend/dist ./frontend/dist
+COPY --chown=aether:aether deploy/schedule_healthcheck.py ./deploy/schedule_healthcheck.py
+# 运行镜像按子系统分别托管：/app/frontend/<app>/（compose 通过 OPS_FRONTEND_DIST 指定）。
+COPY --from=frontend-build --chown=aether:aether /frontend/dist ./frontend
 RUN mkdir -p /app/data && chown -R aether:aether /app
 
 USER aether

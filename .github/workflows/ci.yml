@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Install and build frontend artifacts
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Run Ruff
+        run: ruff check backend tests
+      - name: Run mypy (configured module list in pyproject.toml)
+        # Full-tree `mypy backend` is blocked by legacy Column(...) ORM typing in
+        # backend/models/**. The gate expands as models migrate to Mapped[...].
+        run: mypy
+      - name: Run backend test suite
+        run: pytest tests -q
+
+  postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aether
+          POSTGRES_PASSWORD: aether_ci_postgres_password
+          POSTGRES_DB: aether_ops_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aether -d aether_ops_ci"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      OPS_DATABASE_URL: postgresql+psycopg://aether:aether_ci_postgres_password@127.0.0.1:5432/aether_ops_ci
+      OPS_SECRET_KEY: ci-only-not-for-production-0123456789abcdef
+      OPS_DATA_KEY: ci-only-not-for-production-data-key-0123456789
+      OPS_ADMIN_PASS: ci-only-not-a-production-password
+      OPS_DEMO_MODE: "false"
+      OPS_RUN_COLLECTOR: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install runtime and test dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run migrations
+        run: pytest tests/test_migrations.py -q
+      - name: Login smoke against PostgreSQL
+        run: |
+          python - <<'PY'
+          from fastapi.testclient import TestClient
+          from backend.main import app
+          with TestClient(app) as client:
+              response = client.post("/api/v1/auth/login", json={"username": "admin", "password": "ci-only-not-a-production-password"})
+              assert response.status_code == 200, response.text
+          print("PostgreSQL login smoke passed")
+          PY
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run type-check
+      - run: npm test
+      - run: npm run build

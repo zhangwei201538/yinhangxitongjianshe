@@ -1,19 +1,24 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import {
   createPermissionRequest,
   listAllApps,
+  listMyActivePermissions,
   listMyPermissionRequests,
+  revokePermission,
+  type ActivePermissionItem,
   type BankApplicationBasic,
   type BankEnv,
   type PermissionRequestItem,
 } from '@/api/bankPlatform'
+import { useAppContextStore } from '@/stores/appContext'
 import { useUiStore } from '@/stores/ui'
+import { fmtTime } from '@/utils/time'
 
 const props = withDefaults(
   defineProps<{
-    initialTab?: 'apply' | 'mine'
+    initialTab?: 'apply' | 'mine' | 'grants'
   }>(),
   {
     initialTab: 'apply',
@@ -26,14 +31,30 @@ const emit = defineEmits<{
 }>()
 
 const ui = useUiStore()
-const activeTab = ref<'apply' | 'mine'>(props.initialTab)
+const appContext = useAppContextStore()
+const activeTab = ref<'apply' | 'mine' | 'grants'>(props.initialTab)
 
 const allApps = ref<BankApplicationBasic[]>([])
+const appKeyword = ref('')
 const loadingApps = ref(false)
 const myRequests = ref<PermissionRequestItem[]>([])
 const loadingRequests = ref(false)
+const myGrants = ref<ActivePermissionItem[]>([])
+const loadingGrants = ref(false)
+const revokingId = ref<number | null>(null)
 const submitting = ref(false)
 const errorMessage = ref('')
+
+const filteredApps = computed(() => {
+  const kw = appKeyword.value.trim().toLowerCase()
+  if (!kw) return allApps.value
+  return allApps.value.filter(
+    (app) =>
+      app.name.toLowerCase().includes(kw) ||
+      app.code.toLowerCase().includes(kw) ||
+      (app.department || '').toLowerCase().includes(kw),
+  )
+})
 
 const form = reactive<{
   app_id: number | ''
@@ -68,6 +89,7 @@ const DURATION_OPTIONS = [
   { value: 90, label: '90 天（季度授权）' },
   { value: 180, label: '180 天（半年授权）' },
   { value: 365, label: '365 天（年度常驻）' },
+  { value: 0, label: '长期（永久有效，需审批从严）' },
 ]
 
 async function loadAllApps(): Promise<void> {
@@ -95,6 +117,32 @@ async function loadMyRequests(): Promise<void> {
   }
 }
 
+async function loadMyGrants(): Promise<void> {
+  loadingGrants.value = true
+  try {
+    myGrants.value = await listMyActivePermissions()
+  } catch (err) {
+    errorMessage.value = (err as Error).message || '加载我的生效权限失败'
+  } finally {
+    loadingGrants.value = false
+  }
+}
+
+async function handleRevokeGrant(perm: ActivePermissionItem): Promise<void> {
+  if (revokingId.value !== null) return
+  revokingId.value = perm.id
+  try {
+    await revokePermission(perm.id)
+    ui.notify(`已撤销「${perm.app_name || `App #${perm.app_id}`}」的 ${perm.role} 权限`, 'success')
+    await loadMyGrants()
+    void appContext.refreshApps()
+  } catch (err) {
+    ui.notify((err as Error).message || '撤销权限失败', 'error')
+  } finally {
+    revokingId.value = null
+  }
+}
+
 async function handleSubmit(): Promise<void> {
   errorMessage.value = ''
   if (!form.app_id) {
@@ -116,7 +164,7 @@ async function handleSubmit(): Promise<void> {
       app_id: Number(form.app_id),
       role: form.role,
       envs: form.envs,
-      duration_days: Number(form.duration_days),
+      duration_days: Number(form.duration_days) === 0 ? null : Number(form.duration_days),
       reason: form.reason.trim(),
     })
     ui.notify('应用权限申请已提交，等待管理员或应用负责人审批', 'success')
@@ -148,12 +196,16 @@ watch(activeTab, (tab) => {
     void loadAllApps()
   } else if (tab === 'mine') {
     void loadMyRequests()
+  } else if (tab === 'grants') {
+    void loadMyGrants()
   }
 })
 
 onMounted(() => {
   if (activeTab.value === 'apply') {
     void loadAllApps()
+  } else if (activeTab.value === 'grants') {
+    void loadMyGrants()
   } else {
     void loadMyRequests()
   }
@@ -200,6 +252,21 @@ onMounted(() => {
         >
           我的权限申请
         </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="perm-tab-grants"
+          :aria-selected="activeTab === 'grants'"
+          class="rounded-control px-3 py-1.5 text-xs font-medium transition-colors"
+          :class="
+            activeTab === 'grants'
+              ? 'bg-brand-600 text-white'
+              : 'bg-surface-raised text-ink-muted hover:bg-surface-hover hover:text-ink'
+          "
+          @click="activeTab = 'grants'"
+        >
+          我的生效权限
+        </button>
       </div>
 
       <div
@@ -216,6 +283,13 @@ onMounted(() => {
           <label for="perm-app-select" class="mb-1 block text-xs font-medium text-ink-muted">
             目标业务系统 *
           </label>
+          <input
+            v-model="appKeyword"
+            type="search"
+            data-testid="perm-app-search"
+            placeholder="按应用名 / 编码 / 部门搜索过滤..."
+            class="cyber-input mb-2 w-full rounded-control px-3 py-1.5 text-xs"
+          />
           <select
             id="perm-app-select"
             v-model="form.app_id"
@@ -223,7 +297,8 @@ onMounted(() => {
             :disabled="loadingApps"
           >
             <option v-if="loadingApps" value="">正在加载全行应用目录...</option>
-            <option v-for="app in allApps" :key="app.id" :value="app.id">
+            <option v-else-if="filteredApps.length === 0" value="" disabled>无匹配应用</option>
+            <option v-for="app in filteredApps" :key="app.id" :value="app.id">
               {{ app.name }} ({{ app.code }}) · {{ app.department || '未分组' }}
             </option>
           </select>
@@ -317,7 +392,7 @@ onMounted(() => {
       </form>
 
       <!-- Tab 2: My Requests -->
-      <div v-else class="space-y-3">
+      <div v-else-if="activeTab === 'mine'" class="space-y-3">
         <div v-if="loadingRequests" class="py-6 text-center text-xs text-ink-muted">
           正在加载我的权限申请记录...
         </div>
@@ -375,6 +450,69 @@ onMounted(() => {
           <button
             type="button"
             class="rounded-control border border-line bg-surface px-4 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-hover"
+            @click="emit('close')"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 3: My Active Grants -->
+      <div v-else class="space-y-3">
+        <div v-if="loadingGrants" class="py-6 text-center text-xs text-ink-muted">
+          正在加载我的生效授权...
+        </div>
+        <div
+          v-else-if="myGrants.length === 0"
+          class="rounded-card border border-line bg-surface-raised py-8 text-center text-xs text-ink-muted"
+        >
+          当前暂无应用级生效权限
+        </div>
+        <div v-else class="max-h-80 overflow-y-auto rounded-card border border-line">
+          <table class="w-full border-collapse text-left text-xs">
+            <thead class="sticky top-0 bg-surface-raised text-[11px] text-ink-muted">
+              <tr class="border-b border-line">
+                <th class="px-3 py-2 font-medium">授权应用</th>
+                <th class="px-3 py-2 font-medium">角色 / 环境</th>
+                <th class="px-3 py-2 font-medium">过期时间</th>
+                <th class="px-3 py-2 font-medium text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-line">
+              <tr v-for="perm in myGrants" :key="perm.id" class="hover:bg-surface-hover/60">
+                <td class="px-3 py-2">
+                  <div class="font-medium text-ink-strong">{{ perm.app_name || `App #${perm.app_id}` }}</div>
+                  <div class="tabular-mono text-[11px] text-ink-subtle">{{ perm.app_code }}</div>
+                </td>
+                <td class="px-3 py-2">
+                  <span class="mr-1 rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[11px] uppercase text-ink">
+                    {{ perm.role }}
+                  </span>
+                  <span class="text-[11px] text-ink-muted">{{ perm.envs }}</span>
+                </td>
+                <td class="tabular-mono px-3 py-2 text-ink-muted">
+                  {{ perm.expires_at ? fmtTime(perm.expires_at) : '长期有效' }}
+                </td>
+                <td class="px-3 py-2 text-right">
+                  <button
+                    type="button"
+                    :data-testid="`revoke-my-perm-${perm.id}`"
+                    class="btn btn-danger btn-sm"
+                    :disabled="revokingId === perm.id"
+                    @click="handleRevokeGrant(perm)"
+                  >
+                    {{ revokingId === perm.id ? '撤销中...' : '撤销' }}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="flex justify-end border-t border-line pt-3">
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
             @click="emit('close')"
           >
             关闭

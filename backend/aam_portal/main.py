@@ -1,0 +1,79 @@
+"""Standalone FastAPI entrypoint for AAM Unified Identity & Authentication Center (bank-aam-portal)."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+
+from backend.aam_portal import sso
+from backend.aam_portal.router import aam_api_router, oidc_router
+from backend.aam_portal.service import seed_aam_defaults
+from backend.api import apps, auth as auth_api, permissions, users
+from backend.core.config import settings
+from backend.core.database import SessionLocal, get_db, init_db
+from backend.core.spa_static import install_frontend_hosting
+from backend.models.models import User
+from backend.schemas.schemas import LoginRequest, TokenResponse
+from backend.services.seed_service import seed_initial_data
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    db = SessionLocal()
+    try:
+        if db.query(User).count() == 0:
+            seed_initial_data(db)
+        seed_aam_defaults(db)
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(
+    title="AAM 统一身份与认证中心 (bank-aam-portal)",
+    version=settings.APP_VERSION,
+    description="银行独立 OIDC/PKCE 认证中心、RBAC 权限矩阵、MFA 与会话策略、密钥轮换与登录审计服务",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials="*" not in settings.CORS_ORIGINS,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(oidc_router)
+app.include_router(aam_api_router)
+
+
+# AAM console login: the regular username/password login, plus the `aam_sso` cookie so that
+# signing in to AAM once lets the other subsystems skip their own password prompt.
+# Registered before the shared auth router so it takes precedence for this exact path.
+@app.post(f"{settings.API_PREFIX}/auth/login", response_model=TokenResponse, tags=["认证与权限"])
+def console_login(req: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    token_response = auth_api.login(req, request, response, db)
+    user = db.query(User).filter(User.username == req.username).first()
+    if user is not None:
+        cookie_value, max_age = sso.create_sso_session(db, user, request)
+        db.commit()
+        sso.set_sso_cookie(response, request, cookie_value, max_age)
+    return token_response
+
+
+app.include_router(auth_api.router, prefix=settings.API_PREFIX)
+# Pages that moved into AAM: user management, permission approval / "my grants", app picker.
+for _router in (users.router, permissions.router, apps.router):
+    app.include_router(_router, prefix=settings.API_PREFIX)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "bank-aam-portal", "version": settings.APP_VERSION}
+
+
+install_frontend_hosting(app, "aam", service_name="bank-aam-portal")

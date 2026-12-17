@@ -1,0 +1,19 @@
+# Traefik v3 静态配置 —— 5 套银行子系统统一网关（本地编排）
+entryPoints:
+  web:
+    address: ":80"
+
+api:
+  dashboard: true
+  # 仅用于本地编排：docker-compose 只把 8080 发布到宿主机 127.0.0.1。
+  insecure: true
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
+
+log:
+  level: INFO
+
+accessLog: {}

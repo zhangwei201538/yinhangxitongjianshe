@@ -3,28 +3,38 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   BookOpen,
-  Boxes,
   Edit3,
   Eye,
   FilePlus2,
   FolderTree,
   Globe,
+  History,
+  ImagePlus,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
 } from '@lucide/vue'
+import BaseModal from '@/components/BaseModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import SafeMarkdownView from '@/components/SafeMarkdownView.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import AppPicker from '@/components/shared/AppPicker.vue'
 import {
   createWikiPage,
   deleteWikiPage,
   getWikiPage,
+  getWikiVersion,
   listWikiPages,
+  listWikiVersions,
+  restoreWikiVersion,
   updateWikiPage,
+  uploadWikiAttachment,
+  uploadWikiPageImage,
   type WikiCategory,
   type WikiPageItem,
+  type WikiPageVersionItem,
 } from '@/api/bankPlatform'
 import { useLatestRequest } from '@/composables/usePolling'
 import { useAppContextStore } from '@/stores/appContext'
@@ -63,6 +73,14 @@ const searchQuery = ref('')
 const categoryFilter = ref<'all' | WikiCategory>('all')
 const editorMode = ref<EditorMode>('view')
 const showLivePreview = ref(true)
+const uploadingImage = ref(false)
+const wikiImageInputRef = ref<HTMLInputElement | null>(null)
+const wikiTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const versionsModalOpen = ref(false)
+const loadingVersions = ref(false)
+const rollingBackVersion = ref(false)
+const wikiVersions = ref<WikiPageVersionItem[]>([])
+const previewVersion = ref<WikiPageVersionItem | null>(null)
 
 const editForm = reactive({
   title: '',
@@ -268,6 +286,108 @@ function clearSearchAndReload(): void {
   void loadWikiTree()
 }
 
+function insertAtCursor(snippet: string): void {
+  const el = wikiTextareaRef.value
+  const current = editForm.content_md || ''
+  if (!el || typeof el.selectionStart !== 'number') {
+    editForm.content_md = current ? `${current}\n${snippet}\n` : `${snippet}\n`
+    return
+  }
+  const start = el.selectionStart
+  const end = el.selectionEnd ?? start
+  editForm.content_md = `${current.slice(0, start)}${snippet}${current.slice(end)}`
+}
+
+async function uploadAndInsertImage(file: File): Promise<void> {
+  const appId = selectedAppId.value
+  if (!appId || uploadingImage.value) return
+  uploadingImage.value = true
+  try {
+    const res =
+      selectedPage.value && editorMode.value === 'edit'
+        ? await uploadWikiPageImage(selectedPage.value.id, file)
+        : await uploadWikiAttachment(appId, file)
+    insertAtCursor(`\n![${file.name || 'wiki-image'}](${res.url})\n`)
+    ui.notify('图片已上传并插入 Markdown 正文', 'success')
+  } catch (err) {
+    ui.notify((err as Error).message || '图片上传失败', 'error')
+  } finally {
+    uploadingImage.value = false
+  }
+}
+
+function handleWikiImageFile(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file) {
+    void uploadAndInsertImage(file)
+  }
+  input.value = ''
+}
+
+function handleEditorPaste(event: ClipboardEvent): void {
+  const items = event.clipboardData?.items
+  if (!items) return
+  for (const item of items) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file) {
+        event.preventDefault()
+        void uploadAndInsertImage(file)
+        return
+      }
+    }
+  }
+}
+
+async function selectVersionPreview(ver: WikiPageVersionItem): Promise<void> {
+  previewVersion.value = ver
+  if (!selectedPage.value) return
+  try {
+    const full = await getWikiVersion(selectedPage.value.id, ver.version)
+    if (previewVersion.value?.version === ver.version) {
+      previewVersion.value = full
+    }
+  } catch {
+    // Keep summary snapshot if detail lookup is unavailable
+  }
+}
+
+async function openVersionsModal(): Promise<void> {
+  if (!selectedPage.value) return
+  versionsModalOpen.value = true
+  loadingVersions.value = true
+  wikiVersions.value = []
+  previewVersion.value = null
+  try {
+    const rows = await listWikiVersions(selectedPage.value.id)
+    wikiVersions.value = rows
+    if (rows[0]) {
+      await selectVersionPreview(rows[0])
+    }
+  } catch (err) {
+    ui.notify((err as Error).message || '加载 Wiki 版本历史失败', 'error')
+  } finally {
+    loadingVersions.value = false
+  }
+}
+
+async function handleRollbackVersion(ver: WikiPageVersionItem): Promise<void> {
+  if (!selectedPage.value || rollingBackVersion.value) return
+  rollingBackVersion.value = true
+  try {
+    const restored = await restoreWikiVersion(selectedPage.value.id, ver.version)
+    selectedPage.value = restored
+    versionsModalOpen.value = false
+    ui.notify(`已恢复至 v${ver.version}，当前版本 v${restored.version}`, 'success')
+    await loadWikiTree(restored.id)
+  } catch (err) {
+    ui.notify((err as Error).message || '版本恢复失败', 'error')
+  } finally {
+    rollingBackVersion.value = false
+  }
+}
+
 watch(
   selectedAppId,
   () => {
@@ -276,6 +396,9 @@ watch(
     wikiTree.value = []
     selectedPage.value = null
     editorMode.value = 'view'
+    versionsModalOpen.value = false
+    wikiVersions.value = []
+    previewVersion.value = null
     pageLatest.begin()
     void loadWikiTree()
   },
@@ -326,30 +449,7 @@ watch(categoryFilter, () => {
         <span>业务 Wiki 按应用隔离存储。请从左侧应用菜单选择业务系统，或点击下方卡片进入对应文档库。</span>
       </div>
 
-      <div
-        v-if="appContext.authorizedApps.length === 0"
-        class="surface-card p-10 text-center text-xs text-ink-muted"
-      >
-        暂无已授权业务系统。
-      </div>
-      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <button
-          v-for="app in appContext.authorizedApps"
-          :key="app.id"
-          type="button"
-          class="surface-card flex flex-col gap-2 p-4 text-left hover:border-brand-600/50 hover:bg-surface-hover"
-          @click="appContext.selectApp(app.id)"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span class="flex items-center gap-1.5 text-sm font-semibold text-ink-strong">
-              <Boxes class="h-4 w-4 text-ink-brand" />
-              {{ app.name }}
-            </span>
-            <span class="tabular-mono text-[11px] text-ink-subtle">{{ app.code }}</span>
-          </div>
-          <div class="text-xs text-ink-muted">{{ app.department || '未设置部门' }}</div>
-        </button>
-      </div>
+      <AppPicker mode="grid" empty-text="暂无已授权业务系统。" />
     </template>
 
     <!-- App Wiki Workspace -->
@@ -524,13 +624,36 @@ watch(categoryFilter, () => {
 
             <div class="grid grid-cols-1 gap-4" :class="showLivePreview ? 'xl:grid-cols-2' : 'grid-cols-1'">
               <div>
-                <label class="mb-1 block text-xs font-medium text-ink-muted">Markdown 正文（离线本地安全渲染）</label>
+                <div class="mb-1 flex items-center justify-between gap-2">
+                  <label class="text-xs font-medium text-ink-muted">Markdown 正文（支持粘贴截图 / 代码高亮）</label>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      ref="wikiImageInputRef"
+                      type="file"
+                      accept=".png,.jpg,.jpeg,.gif,.webp"
+                      class="hidden"
+                      @change="handleWikiImageFile"
+                    />
+                    <button
+                      type="button"
+                      data-testid="wiki-upload-image-btn"
+                      class="btn btn-secondary btn-sm"
+                      :disabled="uploadingImage"
+                      @click="wikiImageInputRef?.click()"
+                    >
+                      <ImagePlus class="h-3.5 w-3.5" />
+                      <span>{{ uploadingImage ? '上传中...' : '插入图片' }}</span>
+                    </button>
+                  </div>
+                </div>
                 <textarea
+                  ref="wikiTextareaRef"
                   v-model="editForm.content_md"
                   rows="16"
                   data-testid="wiki-content-input"
                   class="cyber-input w-full px-3 py-2 font-mono text-xs"
-                  placeholder="# 标题&#10;支持标题、列表、代码块、加粗与内网安全链接"
+                  placeholder="# 标题&#10;支持标题、列表、代码块、Mermaid、粘贴/上传截图"
+                  @paste="handleEditorPaste"
                 ></textarea>
               </div>
               <div v-if="showLivePreview" class="flex flex-col">
@@ -560,34 +683,45 @@ watch(categoryFilter, () => {
                 </div>
               </div>
 
-              <div v-if="canWriteWiki" class="flex flex-wrap items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  data-testid="wiki-new-child-btn"
+                  data-testid="wiki-history-btn"
                   class="btn btn-secondary btn-sm"
-                  @click="startCreatePage(selectedPage.id)"
+                  @click="openVersionsModal"
                 >
-                  <FilePlus2 class="h-3.5 w-3.5" />
-                  <span>新建子页</span>
+                  <History class="h-3.5 w-3.5" />
+                  <span>版本历史</span>
                 </button>
-                <button
-                  type="button"
-                  data-testid="wiki-edit-btn"
-                  class="btn btn-primary btn-sm"
-                  @click="startEditPage"
-                >
-                  <Edit3 class="h-3.5 w-3.5" />
-                  <span>编辑</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="wiki-delete-btn"
-                  class="btn btn-danger btn-sm"
-                  @click="handleDeletePage"
-                >
-                  <Trash2 class="h-3.5 w-3.5" />
-                  <span>删除</span>
-                </button>
+                <template v-if="canWriteWiki">
+                  <button
+                    type="button"
+                    data-testid="wiki-new-child-btn"
+                    class="btn btn-secondary btn-sm"
+                    @click="startCreatePage(selectedPage.id)"
+                  >
+                    <FilePlus2 class="h-3.5 w-3.5" />
+                    <span>新建子页</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="wiki-edit-btn"
+                    class="btn btn-primary btn-sm"
+                    @click="startEditPage"
+                  >
+                    <Edit3 class="h-3.5 w-3.5" />
+                    <span>编辑</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="wiki-delete-btn"
+                    class="btn btn-danger btn-sm"
+                    @click="handleDeletePage"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                    <span>删除</span>
+                  </button>
+                </template>
               </div>
             </div>
 
@@ -605,5 +739,59 @@ watch(categoryFilter, () => {
         </div>
       </div>
     </template>
+
+    <!-- Wiki Version History Modal -->
+    <BaseModal
+      v-if="versionsModalOpen"
+      title="Wiki 文档版本历史与回滚"
+      width-class="max-w-3xl"
+      @close="versionsModalOpen = false"
+    >
+      <div v-if="loadingVersions" class="py-8 text-center text-xs text-ink-muted">正在加载历史版本...</div>
+      <div v-else-if="wikiVersions.length === 0" class="py-8 text-center text-xs text-ink-subtle">暂无版本快照</div>
+      <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-12">
+        <div class="max-h-80 space-y-1.5 overflow-y-auto md:col-span-4">
+          <button
+            v-for="ver in wikiVersions"
+            :key="ver.version"
+            type="button"
+            class="flex w-full flex-col rounded-control border p-2.5 text-left text-xs"
+            :class="previewVersion?.version === ver.version ? 'border-brand-600 bg-brand-600/10' : 'border-line bg-surface-raised hover:bg-surface-hover'"
+            @click="selectVersionPreview(ver)"
+          >
+            <div class="flex items-center justify-between">
+              <span class="tabular-mono font-bold text-ink-strong">v{{ ver.version }}</span>
+              <span class="text-[11px] text-ink-muted">{{ ver.updated_by || 'system' }}</span>
+            </div>
+            <div class="mt-0.5 truncate text-[11px] text-ink">{{ ver.title }}</div>
+            <div class="tabular-mono mt-0.5 text-[10px] text-ink-subtle">{{ fmtTime(ver.created_at) }}</div>
+          </button>
+        </div>
+        <div class="flex flex-col gap-2 md:col-span-8">
+          <template v-if="previewVersion">
+            <div class="flex items-center justify-between gap-2 border-b border-line pb-2">
+              <span class="text-xs font-semibold text-ink-strong">v{{ previewVersion.version }} · {{ previewVersion.title }}</span>
+              <button
+                v-if="canWriteWiki && previewVersion.version !== selectedPage?.version"
+                type="button"
+                data-testid="wiki-rollback-version-btn"
+                class="btn btn-primary btn-sm"
+                :disabled="rollingBackVersion"
+                @click="handleRollbackVersion(previewVersion)"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />
+                <span>{{ rollingBackVersion ? '恢复中...' : '恢复此版本' }}</span>
+              </button>
+            </div>
+            <div class="max-h-72 overflow-y-auto rounded-control border border-line bg-surface-raised p-3">
+              <SafeMarkdownView :content="previewVersion.content_md" />
+            </div>
+          </template>
+        </div>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn-secondary btn-sm" @click="versionsModalOpen = false">关闭</button>
+      </template>
+    </BaseModal>
   </section>
 </template>

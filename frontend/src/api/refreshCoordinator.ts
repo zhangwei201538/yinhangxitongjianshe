@@ -40,7 +40,7 @@ async function acquireLocalStorageLock(): Promise<string | null> {
   const deadline = Date.now() + ACQUIRE_TIMEOUT_MS
   while (Date.now() < deadline) {
     const raw = storage.getItem(LOCK_KEY)
-    let current: { owner?: string; expires?: number } | null = null
+    let current: { owner?: string; expires?: number } | null
     try {
       current = raw ? (JSON.parse(raw) as { owner?: string; expires?: number }) : null
     } catch {

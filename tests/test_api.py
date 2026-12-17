@@ -103,13 +103,13 @@ def test_full_enterprise_ops_workflow(monkeypatch):
         # The seeded demo channels intentionally use placeholder endpoints. Dry-run
         # delivery is demo-only now, so enable DEMO_MODE for the test-send assertion
         # instead of making a real network request to a fake host.
-        monkeypatch.setattr(settings, "DEMO_MODE", True)
+        monkeypatch.setattr(settings, "SEED_DEMO", True)
         try:
             test_ch = client.post(f"/api/v1/alerts/channels/{channels[0]['id']}/test", headers=headers)
             assert test_ch.status_code == 200
             assert test_ch.json()["ok"] is True
         finally:
-            monkeypatch.setattr(settings, "DEMO_MODE", False)
+            monkeypatch.setattr(settings, "SEED_DEMO", False)
 
         # 7. Batch Ops Async Execution & Audit
         job_resp = client.post(
@@ -137,7 +137,11 @@ def test_full_enterprise_ops_workflow(monkeypatch):
         assert len(detail["results"]) == 2
 
         # 8. WebSocket Interactive SSH Terminal + Command Audit
-        ticket = client.post("/api/v1/auth/ws-ticket", headers=headers).json()["ticket"]
+        ticket = client.post(
+            "/api/v1/auth/ws-ticket",
+            headers=headers,
+            json={"purpose": "ssh", "asset_id": asset_id},
+        ).json()["ticket"]
         with client.websocket_connect(f"/ws/ssh/{asset_id}?ticket={ticket}") as ws:
             banner = ws.receive_text()
             assert "AETHER-OPS WEB SSH TERMINAL" in banner

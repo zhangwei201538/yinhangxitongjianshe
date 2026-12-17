@@ -1,0 +1,1348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#DC4446">
+  <title>AAM 统一身份认证中心</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+    </symbol>
+    <symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8" cy="15.5" r="3.5"/><path d="M10.5 13 20 3.5M16.5 3.5h3.5V7"/>
+    </symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/>
+    </symbol>
+    <symbol id="i-tree" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/><path d="M12 8v3M12 11H5.5v2.5M12 11h6.5v2.5"/>
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m12 3 7 3v5c0 4.3-2.9 7.7-7 9-4.1-1.3-7-4.7-7-9V6l7-3Z"/><path d="m9 12 2 2 4-4"/>
+    </symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>
+    </symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/>
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 5v14M5 12h14"/>
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m9 6 6 6-6 6"/>
+    </symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m6 9 6 6 6-6"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m5 12 4.5 4.5L19 7"/>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m6 6 12 12M18 6 6 18"/>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>
+    </symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/>
+    </symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m3 3 18 18"/><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.4 4.2M6.3 6.6C3.9 8.4 2.5 12 2.5 12s3.5 6 9.5 6c1.4 0 2.6-.3 3.8-.8"/><circle cx="12" cy="12" r="2.5"/>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 5v6h-6"/><path d="M20 11a8 8 0 1 0-2.3 5.7"/>
+    </symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>
+    </symbol>
+    <symbol id="i-smartphone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>
+    </symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.8 2.4 4 5.4 4 9s-1.2 6.6-4 9c-2.8-2.4-4-5.4-4-9s1.2-6.6 4-9Z"/>
+    </symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="17.5" r=".6" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+    </symbol>
+    <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-4 4-6 7-6s5.8 2 7 6"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+    </symbol>
+    <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 13a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7L11 6.3"/><path d="M14 11a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.3-1.3"/>
+    </symbol>
+    <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 12h14M14 7l5 5-5 5"/>
+    </symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7 17 17 7M8 7h9v9"/>
+    </symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 5h16l-6 7v6l-4 2v-8L4 5Z"/>
+    </symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 4H5v16h5"/><path d="m14 8 4 4-4 4"/><path d="M18 12H9"/>
+    </symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 4v6h-6"/><path d="M3 20v-6h6"/><path d="M5.6 9a8 8 0 0 1 12.9-2.7L21 10M3 14l2.5 3.7A8 8 0 0 0 18.4 15"/>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 20h16"/>
+    </symbol>
+  </svg>
+
+  <div class="mobile-scrim" id="mobile-scrim" hidden></div>
+
+  <div class="bank-shell">
+    <header class="bank-topbar">
+      <div class="bank-brand">
+        <button class="bank-icon-btn bank-menu-btn" id="menu-toggle" type="button" aria-label="打开接入应用栏" aria-controls="app-sidebar" aria-expanded="false">
+          <svg class="od-icon" style="--od-icon-size:20px" aria-hidden="true"><use href="#i-grid"></use></svg>
+        </button>
+        <span class="bank-brand-mark" aria-hidden="true">A</span>
+        <div class="bank-brand-copy">
+          <span class="bank-brand-name">AAM 统一身份与认证中心</span>
+          <span class="bank-brand-sub">AAM-CORE-01 · 生产</span>
+        </div>
+      </div>
+
+      <nav class="topnav-bank" aria-label="身份中心视图">
+        <button class="nav-link" type="button" data-view="overview" aria-current="page">安全总览</button>
+        <button class="nav-link" type="button" data-view="apps">OIDC 应用接入</button>
+        <button class="nav-link" type="button" data-view="access">
+          RBAC 权限矩阵
+          <span class="nav-badge" id="nav-access-badge">2</span>
+        </button>
+        <button class="nav-link" type="button" data-view="sso">MFA 与会话策略</button>
+        <button class="nav-link" type="button" data-view="keys">密钥与证书</button>
+        <button class="nav-link" type="button" data-view="audit">
+          登录审计
+          <span class="nav-alert" id="nav-audit-badge" aria-label="2 条安全告警">2</span>
+        </button>
+      </nav>
+
+      <div class="bank-top-actions">
+        <span class="bank-security-state">
+          <svg class="od-icon" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-shield"></use></svg>
+          <span>MFA 已验证</span>
+        </span>
+        <div class="notify-wrap">
+          <button class="bank-icon-btn" id="notify-toggle" type="button" aria-label="安全通知" aria-expanded="false" aria-controls="notify-popover">
+            <svg class="od-icon" style="--od-icon-size:19px" aria-hidden="true"><use href="#i-bell"></use></svg>
+            <span class="notify-badge" id="notify-count">3</span>
+          </button>
+          <div class="notify-popover" id="notify-popover" hidden>
+            <div class="notify-head">
+              <div>
+                <span class="popover-kicker">安全收件箱</span>
+                <h2>安全通知</h2>
+              </div>
+              <button class="text-btn" id="mark-all-read" type="button">全部标记已读</button>
+            </div>
+            <div class="notify-list" id="notify-list"></div>
+            <div class="notify-foot">通知仅保留在当前演示会话中。</div>
+          </div>
+        </div>
+        <div class="user-menu-wrap">
+          <button class="bank-user" id="user-menu-toggle" type="button" aria-label="打开安全管理员菜单" aria-expanded="false" aria-controls="user-popover">
+            <span class="avatar avatar-sm">张</span>
+            <span class="topbar-user-copy">
+              <span class="topbar-user-name">张工</span>
+              <span class="topbar-user-meta">安全管理员 · SEC-0088</span>
+            </span>
+            <svg class="od-icon bank-user-chevron" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+          <div class="user-popover" id="user-popover" hidden>
+            <div class="user-popover-head">
+              <span class="avatar">张</span>
+              <div>
+                <strong>张工</strong>
+                <span>安全运营部 · 安全管理员</span>
+                <span class="mono">SEC-0088</span>
+              </div>
+            </div>
+            <dl class="user-popover-meta">
+              <div><dt>本次登录</dt><dd>今日 08:42 · 上海</dd></div>
+              <div><dt>认证强度</dt><dd>ACR 2 · MFA</dd></div>
+            </dl>
+            <button class="user-popover-item" type="button" data-view="directory">查看行员身份</button>
+            <button class="user-popover-item is-danger" type="button" data-demo-signout>退出演示账号</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <aside class="sidebar-bank" id="app-sidebar" aria-label="接入应用列表">
+      <div class="sidebar-bank-head">
+        <div>
+          <p class="sidebar-kicker">接入应用</p>
+          <h2>应用控制台</h2>
+        </div>
+        <span class="sidebar-count" id="sidebar-app-count">6</span>
+      </div>
+      <p class="sidebar-hint">选择应用后切换其 SSO / OIDC 配置。</p>
+      <label class="sidebar-filter">
+        <span>环境筛选</span>
+        <select id="sidebar-env-filter">
+          <option value="all">全部环境</option>
+          <option value="prod">生产</option>
+          <option value="staging">预发布</option>
+          <option value="dev">开发</option>
+        </select>
+      </label>
+      <div class="sidebar-app-list" id="sidebar-app-list"></div>
+      <div class="sidebar-bank-foot">
+        <div class="environment">
+          <span class="env-dot"></span>
+          <div class="environment-copy">
+            <strong>生产环境 · 华东双活</strong>
+            <span>核心身份链路正常</span>
+          </div>
+          <span class="env-code">生产</span>
+        </div>
+        <div class="posture-card">
+          <div class="posture-head">
+            <span>零信任基线</span>
+            <span class="badge badge-success">已启用</span>
+          </div>
+          <dl class="posture-list">
+            <div><dt>会话空闲超时</dt><dd id="posture-idle">30 分钟</dd></div>
+            <div><dt>高风险操作</dt><dd>二次 MFA</dd></div>
+            <div><dt>审计留存</dt><dd>180 天</dd></div>
+          </dl>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-body">
+
+      <main class="main" id="main-content">
+        <section class="view is-active" id="view-overview" data-view-panel="overview" aria-labelledby="overview-title">
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">身份运营 · 2026.12.16</p>
+              <h1 id="overview-title" tabindex="-1">统一身份态势</h1>
+              <p class="lede">一个入口管理行员身份、应用接入与临时授权。今日有 2 项安全事件需要复核。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-secondary" type="button" data-view="audit">
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-activity"></use></svg>
+                查看审计
+              </button>
+              <button class="btn btn-primary" type="button" data-open-app-dialog>
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-plus"></use></svg>
+                新增应用接入
+              </button>
+            </div>
+          </div>
+
+          <div class="context-banner">
+            <span class="status-dot status-dot-success"></span>
+            <p><strong>核心身份链路正常。</strong> 6 个系统完成接入，1 个系统握手延迟，未影响登录。</p>
+            <button class="text-link banner-link" type="button" data-view="sso">查看接入状态 <svg class="od-icon" style="--od-icon-size:14px" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
+          </div>
+
+          <div class="metric-grid">
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-label">已接入系统</span>
+                <span class="metric-icon"><svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-layers"></use></svg></span>
+              </div>
+              <div class="metric-value" id="metric-systems">6</div>
+              <p class="metric-note" id="metric-systems-note">全部通过 OIDC / OAuth2 接入</p>
+            </article>
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-label">活跃会话</span>
+                <span class="metric-icon"><svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+              </div>
+              <div class="metric-value" id="metric-sessions">326</div>
+              <p class="metric-note" id="metric-sessions-note"><strong>2</strong> 个会话有待复核标记</p>
+            </article>
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-label">待审批授权</span>
+                <span class="metric-icon"><svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-clock"></use></svg></span>
+              </div>
+              <div class="metric-value" id="metric-pending">2</div>
+              <p class="metric-note">临时权限均带自动回收时间</p>
+            </article>
+            <article class="metric-card">
+              <div class="metric-top">
+                <span class="metric-label">今日异常登录</span>
+                <span class="metric-icon metric-icon-warning"><svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-warning"></use></svg></span>
+              </div>
+              <div class="metric-value" id="metric-alerts">2</div>
+              <p class="metric-note">异地登录 1 · 新设备登录 1</p>
+            </article>
+          </div>
+
+          <div class="dashboard-grid">
+            <section class="panel span-7" aria-labelledby="overview-systems-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">单点登录</p>
+                  <h2 id="overview-systems-title">已接入系统</h2>
+                </div>
+                <button class="text-btn" type="button" data-view="sso">管理接入</button>
+              </div>
+              <div class="system-compact" id="overview-systems"></div>
+            </section>
+
+            <section class="panel span-5" aria-labelledby="overview-todos-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">今日</p>
+                  <h2 id="overview-todos-title">安全待办</h2>
+                </div>
+                <span class="count-badge" id="todo-count">4</span>
+              </div>
+              <div class="todo-list" id="overview-todos"></div>
+            </section>
+
+            <section class="panel span-7" aria-labelledby="auth-chart-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">认证请求量</p>
+                  <h2 id="auth-chart-title">最近 7 天认证请求</h2>
+                </div>
+                <span class="chart-legend"><span class="legend-swatch"></span>认证请求</span>
+              </div>
+              <div class="chart-shell">
+                <figure class="auth-chart-wrap">
+                  <svg class="auth-chart" viewBox="0 0 520 196" role="img" aria-labelledby="auth-chart-svg-title auth-chart-svg-desc">
+                    <title id="auth-chart-svg-title">最近七天认证请求量</title>
+                    <desc id="auth-chart-svg-desc">周四 96 次，周五 112 次，周六 104 次，周日 138 次，周一 126 次，周二 152 次，今天 148 次。</desc>
+                    <g aria-hidden="true">
+                      <line x1="20" y1="30" x2="500" y2="30" class="chart-grid"/>
+                      <line x1="20" y1="95" x2="500" y2="95" class="chart-grid"/>
+                      <line x1="20" y1="160" x2="500" y2="160" class="chart-axis"/>
+                      <rect x="38" y="82" width="34" height="78" rx="2" class="chart-bar"/>
+                      <rect x="105" y="69" width="34" height="91" rx="2" class="chart-bar"/>
+                      <rect x="172" y="76" width="34" height="84" rx="2" class="chart-bar"/>
+                      <rect x="239" y="48" width="34" height="112" rx="2" class="chart-bar"/>
+                      <rect x="306" y="58" width="34" height="102" rx="2" class="chart-bar"/>
+                      <rect x="373" y="37" width="34" height="123" rx="2" class="chart-bar"/>
+                      <rect x="440" y="40" width="34" height="120" rx="2" class="chart-bar chart-bar-today"/>
+                      <text x="55" y="182" text-anchor="middle" class="chart-label">周四</text>
+                      <text x="122" y="182" text-anchor="middle" class="chart-label">周五</text>
+                      <text x="189" y="182" text-anchor="middle" class="chart-label">周六</text>
+                      <text x="256" y="182" text-anchor="middle" class="chart-label">周日</text>
+                      <text x="323" y="182" text-anchor="middle" class="chart-label">周一</text>
+                      <text x="390" y="182" text-anchor="middle" class="chart-label">周二</text>
+                      <text x="457" y="182" text-anchor="middle" class="chart-label chart-label-today">今天</text>
+                    </g>
+                  </svg>
+                </figure>
+                <div class="chart-stats">
+                  <div class="chart-stat"><span>7 日总量</span><strong>876 <small>次</small></strong></div>
+                  <div class="chart-stat"><span>日均</span><strong>125 <small>次</small></strong></div>
+                  <div class="chart-stat"><span>峰值</span><strong>152 <small>次</small></strong></div>
+                  <p class="chart-note">数据为演示样本，刷新不改变当前视图。</p>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel span-5" aria-labelledby="overview-sessions-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">会话监测</p>
+                  <h2 id="overview-sessions-title">高风险会话</h2>
+                </div>
+                <button class="text-btn" type="button" data-view="audit">全部会话</button>
+              </div>
+              <div class="risk-list" id="overview-sessions"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="view" id="view-sso" data-view-panel="sso" aria-labelledby="sso-title" hidden>
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">多因素认证 · 会话治理</p>
+              <h1 id="sso-title" tabindex="-1">MFA 与会话策略</h1>
+              <p class="lede">集中管理 MFA 强度、登录入口与会话超时策略。所有认证均通过短期令牌签发。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-secondary" type="button" id="copy-sso-endpoint">
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-copy"></use></svg>
+                复制 SSO 地址
+              </button>
+            </div>
+          </div>
+
+          <div class="content-grid">
+            <section class="panel login-panel" aria-labelledby="login-demo-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">登录演练</p>
+                  <h2 id="login-demo-title">登录入口演练</h2>
+                </div>
+                <span class="badge badge-success"><span class="badge-dot"></span>主链路正常</span>
+              </div>
+
+              <div class="login-window">
+                <div class="window-bar">
+                  <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span class="window-url">sso.bank.internal</span>
+                  <span class="window-tls"><svg class="od-icon" style="--od-icon-size:12px" aria-hidden="true"><use href="#i-lock"></use></svg>TLS 1.3</span>
+                </div>
+                <div class="login-window-body">
+                  <div class="login-brand">
+                    <svg class="brand-glyph brand-glyph-sm" viewBox="0 0 32 32" aria-hidden="true">
+                      <rect x="1" y="1" width="30" height="30" rx="0" fill="#111111"/>
+                      <path d="M8 23.5 13.5 8.5h5L24 23.5h-3.7l-1-3.1h-6.6l-1 3.1H8Z" fill="#FFFFFF"/>
+                      <path d="M14.4 17.4h3.2L16 13.1l-1.6 4.3Z" fill="#DC4446"/>
+                    </svg>
+                    <span>Bank AAM 统一身份</span>
+                  </div>
+
+                  <ol class="stepper" id="sso-stepper" aria-label="登录进度">
+                    <li class="stepper-item is-current" data-step="1"><span>1</span><em>身份凭证</em></li>
+                    <li class="stepper-item" data-step="2"><span>2</span><em>MFA 校验</em></li>
+                    <li class="stepper-item" data-step="3"><span>3</span><em>会话建立</em></li>
+                  </ol>
+
+                  <form class="sso-step" id="credential-form" data-step="1" novalidate>
+                    <div class="sso-step-head">
+                      <h3>登录统一身份中心</h3>
+                      <p>使用行员账号进入受控工作区，设备与位置将参与风险判断。</p>
+                    </div>
+                    <label class="field">
+                      <span>工号 / 企业邮箱</span>
+                      <input class="input" id="login-id" name="login-id" type="text" value="SEC-0088" autocomplete="username">
+                    </label>
+                    <label class="field">
+                      <span>统一身份密码</span>
+                      <input class="input" id="login-password" name="login-password" type="password" autocomplete="current-password" placeholder="输入任意演示密码">
+                    </label>
+                    <p class="field-error" id="credential-error" hidden></p>
+                    <button class="btn btn-primary btn-block" type="submit" id="credential-submit">继续 · 验证 MFA</button>
+                    <p class="demo-note">登录演练，不会建立真实银行会话，也不会保存输入内容。</p>
+                  </form>
+
+                  <form class="sso-step" id="mfa-form" data-step="2" novalidate hidden>
+                    <div class="sso-step-head">
+                      <h3>完成多因素校验</h3>
+                      <p>动态口令已发送至受信设备。演示环境可输入任意 6 位数字。</p>
+                    </div>
+                    <label class="field">
+                      <span>6 位动态口令</span>
+                      <input class="input otp-input" id="mfa-code" name="mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000">
+                    </label>
+                    <p class="field-error" id="mfa-error" hidden></p>
+                    <div class="otp-meta">
+                      <span>方式：动态口令 · 设备指纹</span>
+                      <button class="text-btn" type="button" id="mfa-resend">重新发送</button>
+                    </div>
+                    <button class="btn btn-primary btn-block" type="submit" id="mfa-submit">完成认证</button>
+                    <button class="btn btn-ghost btn-block" type="button" id="mfa-back">返回上一步</button>
+                  </form>
+
+                  <div class="sso-step sso-success" data-step="3" hidden>
+                    <span class="success-mark"><svg class="od-icon" style="--od-icon-size:24px" aria-hidden="true"><use href="#i-check"></use></svg></span>
+                    <div class="sso-step-head sso-success-head">
+                      <h3>认证通过</h3>
+                      <p>短期令牌已签发，可安全跳转至已授权系统。</p>
+                    </div>
+                    <dl class="session-mini">
+                      <div><dt>行员身份</dt><dd>张工 · SEC-0088</dd></div>
+                      <div><dt>认证强度</dt><dd>ACR 2 · MFA</dd></div>
+                      <div><dt>令牌有效期</dt><dd>15 分钟</dd></div>
+                    </dl>
+                    <button class="btn btn-secondary btn-block" type="button" id="login-reset">重新演练</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div class="content-stack">
+              <section class="panel" aria-labelledby="mfa-policy-title">
+                <div class="panel-head">
+                  <div>
+                    <p class="panel-kicker">MFA 策略</p>
+                    <h2 id="mfa-policy-title">多因素策略</h2>
+                  </div>
+                  <span class="badge badge-neutral">变更即时生效</span>
+                </div>
+                <div class="setting-list">
+                  <div class="setting-row">
+                    <div class="setting-copy">
+                      <span class="setting-title" id="policy-mfa-label">强制多因素认证</span>
+                      <span class="setting-desc">所有行员进入高权限系统必须完成 MFA。</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="policy-mfa" role="switch" aria-labelledby="policy-mfa-label" checked>
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="setting-row">
+                    <div class="setting-copy">
+                      <span class="setting-title" id="policy-location-label">异地登录二次校验</span>
+                      <span class="setting-desc">非常用城市或不可信 IP 触发额外校验。</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="policy-location" role="switch" aria-labelledby="policy-location-label" checked>
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="setting-row">
+                    <div class="setting-copy">
+                      <span class="setting-title" id="policy-device-label">信任设备 7 天</span>
+                      <span class="setting-desc">受信设备可减少重复口令校验。</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="policy-device" role="switch" aria-labelledby="policy-device-label">
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                </div>
+                <p class="policy-summary" id="policy-summary">当前策略：所有行员强制 MFA；异地登录无豁免；受信设备不自动续期。</p>
+              </section>
+
+              <section class="panel" aria-labelledby="sso-endpoint-title">
+                <div class="panel-head">
+                  <div>
+                    <p class="panel-kicker">SSO 地址</p>
+                    <h2 id="sso-endpoint-title">入口与会话</h2>
+                  </div>
+                </div>
+                <div class="endpoint-box">
+                  <span class="endpoint-label">统一登录地址</span>
+                  <div class="endpoint-row">
+                    <code>https://sso.bank.internal/login</code>
+                    <button class="icon-btn icon-btn-sm" type="button" aria-label="复制统一登录地址" data-copy="https://sso.bank.internal/login" data-copy-label="SSO 地址">
+                      <svg class="od-icon" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-copy"></use></svg>
+                    </button>
+                  </div>
+                </div>
+                <dl class="detail-list compact">
+                  <div><dt>访问令牌</dt><dd id="detail-access-ttl">15 分钟</dd></div>
+                  <div><dt>刷新令牌</dt><dd id="detail-refresh-ttl">8 小时</dd></div>
+                  <div><dt>空闲超时</dt><dd id="detail-idle-timeout">30 分钟</dd></div>
+                  <div><dt>单点注销</dt><dd>全部下游系统</dd></div>
+                </dl>
+              </section>
+
+              <section class="panel" aria-labelledby="session-policy-title">
+                <div class="panel-head">
+                  <div>
+                    <p class="panel-kicker">会话策略</p>
+                    <h2 id="session-policy-title">令牌与会话超时</h2>
+                  </div>
+                  <span class="badge badge-neutral">保存后生效</span>
+                </div>
+                <div class="setting-list">
+                  <label class="setting-row">
+                    <span class="setting-copy">
+                      <span class="setting-title">访问令牌 TTL</span>
+                      <span class="setting-desc">短期令牌的最长有效期，建议不超过 15 分钟。</span>
+                    </span>
+                    <span class="policy-input-wrap">
+                      <input class="input policy-input" id="policy-access-ttl" type="number" min="5" max="60" value="15">
+                      <span>分钟</span>
+                    </span>
+                  </label>
+                  <label class="setting-row">
+                    <span class="setting-copy">
+                      <span class="setting-title">刷新令牌 TTL</span>
+                      <span class="setting-desc">连续无操作后刷新令牌的保留时长。</span>
+                    </span>
+                    <span class="policy-input-wrap">
+                      <input class="input policy-input" id="policy-refresh-ttl" type="number" min="1" max="24" value="8">
+                      <span>小时</span>
+                    </span>
+                  </label>
+                  <label class="setting-row">
+                    <span class="setting-copy">
+                      <span class="setting-title">空闲会话超时</span>
+                      <span class="setting-desc">超过该时长未操作将自动注销并回收令牌。</span>
+                    </span>
+                    <span class="policy-input-wrap">
+                      <input class="input policy-input" id="policy-idle-timeout" type="number" min="5" max="120" value="30">
+                      <span>分钟</span>
+                    </span>
+                  </label>
+                </div>
+                <div class="panel-foot policy-foot">
+                  <span class="field-hint">策略变更会写入审计日志，并对新会话立即生效。</span>
+                  <button class="btn btn-primary btn-sm" type="button" id="save-session-policy">保存会话策略</button>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <section class="panel panel-spaced" aria-labelledby="integrated-systems-title">
+            <div class="panel-head">
+              <div>
+                  <p class="panel-kicker">已接入应用</p>
+                <h2 id="integrated-systems-title">已接入子系统</h2>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" id="test-all-systems">
+                <svg class="od-icon" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                测试全部连接
+              </button>
+            </div>
+            <div class="integration-grid" id="integrated-systems"></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-apps" data-view-panel="apps" aria-labelledby="apps-title" hidden>
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">应用接入 · OIDC / OAuth2</p>
+              <h1 id="apps-title" tabindex="-1">应用接入管理</h1>
+              <p class="lede">管理 Client、回调地址、PKCE 与角色映射。密钥只在配置时可见，轮换后立即失效。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-primary" type="button" data-open-app-dialog>
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-plus"></use></svg>
+                新增应用
+              </button>
+            </div>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-cell"><span class="stat-label">应用总数</span><strong class="stat-value" id="app-total">6</strong><span class="stat-note">已登记 Client</span></div>
+            <div class="stat-cell"><span class="stat-label">启用 PKCE</span><strong class="stat-value" id="app-pkce-stat">4</strong><span class="stat-note">推荐用于公开客户端</span></div>
+            <div class="stat-cell"><span class="stat-label">OAuth2 应用</span><strong class="stat-value" id="app-oauth">2</strong><span class="stat-note">设备码与后端通道</span></div>
+            <div class="stat-cell"><span class="stat-label">已停用</span><strong class="stat-value" id="app-disabled">0</strong><span class="stat-note">密钥不可再签发令牌</span></div>
+          </div>
+
+          <section class="panel client-detail" id="client-detail-panel" aria-labelledby="client-detail-title">
+            <div class="panel-head client-detail-head">
+              <div>
+                <p class="panel-kicker">当前应用 · SSO / OIDC 配置</p>
+                <h2 id="client-detail-title" tabindex="-1">研发交付中心</h2>
+                <p class="panel-subtitle" id="client-detail-subtitle">交付流水线与制品仓库 · OIDC</p>
+              </div>
+              <div class="client-detail-actions">
+                <button class="btn btn-secondary btn-sm" type="button" id="detail-rotate-secret">轮换密钥</button>
+                <button class="btn btn-primary btn-sm" type="button" id="detail-save-client">保存配置</button>
+              </div>
+            </div>
+            <div id="client-detail-body"></div>
+          </section>
+
+          <section class="panel" aria-labelledby="app-list-title">
+            <div class="panel-head">
+              <div>
+                  <p class="panel-kicker">应用台账</p>
+                <h2 id="app-list-title">OIDC / OAuth2 应用</h2>
+              </div>
+              <span class="panel-meta">最近更新 12 月 16 日 11:42</span>
+            </div>
+            <div class="table-toolbar">
+              <div class="toolbar-fields">
+                <label class="toolbar-field">
+                  <span>检索应用</span>
+                  <div class="search-input-wrap">
+                    <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-search"></use></svg>
+                    <input class="input search-input" id="app-search" type="search" placeholder="名称或 Client ID">
+                  </div>
+                </label>
+                <label class="toolbar-field">
+                  <span>状态</span>
+                  <select class="select" id="app-status-filter">
+                    <option value="all">全部状态</option>
+                    <option value="active">已启用</option>
+                    <option value="disabled">已停用</option>
+                  </select>
+                </label>
+              </div>
+              <span class="toolbar-result" id="app-result-count">6 个应用</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table app-table">
+                <thead>
+                  <tr>
+                    <th scope="col">应用</th>
+                    <th scope="col">Client ID</th>
+                    <th scope="col">协议</th>
+                    <th scope="col">PKCE</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">更新</th>
+                    <th scope="col"><span class="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody id="apps-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <section class="view" id="view-keys" data-view-panel="keys" aria-labelledby="keys-title" hidden>
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">密钥治理 · 证书生命周期</p>
+              <h1 id="keys-title" tabindex="-1">密钥与证书</h1>
+              <p class="lede">集中查看 Client Secret 轮换时间、签名证书到期状态，并签发或吊销短期测试令牌。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-secondary" type="button" id="issue-test-token">签发测试令牌</button>
+              <button class="btn btn-secondary" type="button" id="revoke-test-token">吊销测试令牌</button>
+            </div>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-cell"><span class="stat-label">客户端密钥</span><strong class="stat-value" id="keys-total">6</strong><span class="stat-note">已登记 Client Secret</span></div>
+            <div class="stat-cell"><span class="stat-label">90 天内到期</span><strong class="stat-value" id="keys-expiring">2</strong><span class="stat-note">签名证书需续期</span></div>
+            <div class="stat-cell"><span class="stat-label">证书总数</span><strong class="stat-value" id="keys-certificates">6</strong><span class="stat-note">含测试与生产证书</span></div>
+            <div class="stat-cell"><span class="stat-label">待轮换密钥</span><strong class="stat-value" id="keys-rotating">1</strong><span class="stat-note">超过 180 天未轮换</span></div>
+          </div>
+
+          <section class="panel" aria-labelledby="keys-panel-title">
+            <div class="panel-head">
+              <div>
+                <p class="panel-kicker">密钥台账</p>
+                <h2 id="keys-panel-title">客户端密钥与签名证书</h2>
+              </div>
+              <span class="panel-meta" id="keys-panel-meta">6 个客户端</span>
+            </div>
+            <div class="token-panel" id="token-panel" hidden>
+              <div class="token-copy">
+                <span class="token-label">临时测试令牌</span>
+                <code id="test-token-value"></code>
+              </div>
+              <div class="token-actions">
+                <span class="badge badge-warning">15 分钟有效</span>
+                <button class="btn btn-secondary btn-sm" type="button" id="copy-test-token">复制令牌</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table keys-table">
+                <thead>
+                  <tr>
+                    <th scope="col">应用</th>
+                    <th scope="col">Client ID</th>
+                    <th scope="col">环境</th>
+                    <th scope="col">Secret 更新</th>
+                    <th scope="col">证书到期</th>
+                    <th scope="col">状态</th>
+                    <th scope="col"><span class="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody id="keys-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <section class="view" id="view-directory" data-view-panel="directory" aria-labelledby="directory-title" hidden>
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">行员目录 · AAM SUBJECT</p>
+              <h1 id="directory-title" tabindex="-1">组织架构与行员目录</h1>
+              <p class="lede">按部门、工号与域白名单核验行员身份，并跟踪 aam_subject 绑定状态。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-secondary" type="button" id="sync-directory">
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                同步目录
+              </button>
+            </div>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-cell"><span class="stat-label">目录行员</span><strong class="stat-value" id="directory-total">12</strong><span class="stat-note">当前演示目录</span></div>
+            <div class="stat-cell"><span class="stat-label">已绑定</span><strong class="stat-value" id="directory-bound">8</strong><span class="stat-note">aam_subject 正常</span></div>
+            <div class="stat-cell"><span class="stat-label">待绑定</span><strong class="stat-value" id="directory-pending">2</strong><span class="stat-note">等待身份同步</span></div>
+            <div class="stat-cell"><span class="stat-label">绑定异常</span><strong class="stat-value" id="directory-error">2</strong><span class="stat-note">需人工核验</span></div>
+          </div>
+
+          <div class="directory-layout">
+            <aside class="panel org-panel" aria-labelledby="org-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">组织架构</p>
+                  <h2 id="org-title">部门树</h2>
+                </div>
+              </div>
+              <button class="org-all is-active" type="button" data-dept="all" aria-pressed="true">
+                <span>全部行员</span>
+                <span class="org-count" id="org-all-count">12</span>
+              </button>
+              <div class="dept-tree" id="dept-tree"></div>
+              <div class="domain-block">
+                <span class="domain-title">邮箱域白名单</span>
+                <div class="domain-chips">
+                  <span class="domain-chip">@bank.com.cn</span>
+                  <span class="domain-chip">@fintech.bank.com.cn</span>
+                </div>
+                <p>白名单外的邮箱域不会自动写入行员目录。</p>
+              </div>
+            </aside>
+
+            <section class="panel directory-panel" aria-labelledby="people-list-title">
+              <div class="panel-head">
+                <div>
+                  <p class="panel-kicker">行员目录</p>
+                  <h2 id="people-list-title">行员目录</h2>
+                </div>
+                <span class="panel-meta" id="people-count">12 位行员</span>
+              </div>
+              <div class="table-toolbar">
+                <div class="toolbar-fields">
+                  <label class="toolbar-field toolbar-field-grow">
+                    <span>搜索行员</span>
+                    <div class="search-input-wrap">
+                      <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-search"></use></svg>
+                      <input class="input search-input" id="people-search" type="search" placeholder="姓名、工号或邮箱">
+                    </div>
+                  </label>
+                  <label class="toolbar-field">
+                    <span>绑定状态</span>
+                    <select class="select" id="binding-filter">
+                      <option value="all">全部状态</option>
+                      <option value="bound">已绑定</option>
+                      <option value="pending">待绑定</option>
+                      <option value="error">绑定异常</option>
+                    </select>
+                  </label>
+                </div>
+                <span class="toolbar-result" id="people-result-count">12 人</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table directory-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">行员</th>
+                      <th scope="col">部门</th>
+                      <th scope="col">岗位</th>
+                      <th scope="col">企业邮箱</th>
+                      <th scope="col">aam_subject</th>
+                      <th scope="col"><span class="sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="people-table-body"></tbody>
+                </table>
+              </div>
+              <div class="empty-state" id="people-empty" hidden>
+                <span class="empty-mark"><svg class="od-icon" style="--od-icon-size:22px" aria-hidden="true"><use href="#i-search"></use></svg></span>
+                <h3>没有匹配的行员</h3>
+                <p>调整部门、绑定状态或搜索关键词后再试。</p>
+                <button class="btn btn-secondary btn-sm" type="button" id="reset-people-filter">清除筛选</button>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section class="view" id="view-access" data-view-panel="access" aria-labelledby="access-title" hidden>
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">RBAC · 临时授权</p>
+              <h1 id="access-title" tabindex="-1">权限矩阵与临时审批</h1>
+              <p class="lede">Dev、QA、Ops 三权分立。临时权限带明确到期时间，审批通过后自动纳入回收队列。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-primary" type="button" id="new-request-btn">
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-plus"></use></svg>
+                申请临时权限
+              </button>
+            </div>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-cell"><span class="stat-label">基础角色</span><strong class="stat-value">3</strong><span class="stat-note">Dev / QA / Ops</span></div>
+            <div class="stat-cell"><span class="stat-label">待审批</span><strong class="stat-value" id="request-pending-count">2</strong><span class="stat-note">超过 30 分钟需升级</span></div>
+            <div class="stat-cell"><span class="stat-label">生效中</span><strong class="stat-value" id="request-active-count">1</strong><span class="stat-note">到期自动回收</span></div>
+            <div class="stat-cell"><span class="stat-label">越权告警</span><strong class="stat-value">0</strong><span class="stat-note">当前无未授权访问</span></div>
+          </div>
+
+          <div class="role-grid">
+            <article class="role-card">
+              <span class="role-code">DEV</span>
+              <h2>研发工程师</h2>
+              <p>构建、联调与开发环境部署，不触及生产变更。</p>
+              <ul class="plain-list">
+                <li>代码仓库读写</li>
+                <li>开发环境部署</li>
+                <li>制品库拉取</li>
+                <li>测试数据申请</li>
+              </ul>
+              <p class="role-limit">互斥：生产变更执行</p>
+            </article>
+            <article class="role-card">
+              <span class="role-code role-code-qa">QA</span>
+              <h2>质量保障</h2>
+              <p>验证、门禁与发布阻断，不直接操作生产资源。</p>
+              <ul class="plain-list">
+                <li>预发布环境部署</li>
+                <li>质量门禁配置</li>
+                <li>测试数据读取</li>
+                <li>发布阻断审批</li>
+              </ul>
+              <p class="role-limit">互斥：生产配置写入</p>
+            </article>
+            <article class="role-card">
+              <span class="role-code role-code-ops">OPS</span>
+              <h2>运维工程师</h2>
+              <p>生产只读、变更执行与告警处置，需双人复核高风险操作。</p>
+              <ul class="plain-list">
+                <li>生产只读</li>
+                <li>生产变更执行</li>
+                <li>告警处置</li>
+                <li>密钥轮换</li>
+              </ul>
+              <p class="role-limit">互斥：代码仓库写入</p>
+            </article>
+          </div>
+
+          <section class="panel panel-spaced" aria-labelledby="matrix-title">
+            <div class="panel-head">
+              <div>
+                <p class="panel-kicker">RBAC 权限矩阵</p>
+                <h2 id="matrix-title">子系统资源域权限矩阵</h2>
+              </div>
+              <div class="matrix-actions">
+                <span class="panel-meta">策略版本 2026.12</span>
+                <button class="btn btn-primary btn-sm" type="button" id="matrix-save">保存矩阵</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table matrix-table">
+                <caption class="sr-only">按资源域与角色编辑权限，保存后写入审计日志。</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">资源域</th>
+                    <th scope="col">Dev</th>
+                    <th scope="col">QA</th>
+                    <th scope="col">Ops</th>
+                  </tr>
+                </thead>
+                <tbody id="matrix-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel panel-spaced" aria-labelledby="requests-title">
+            <div class="panel-head">
+              <div>
+                  <p class="panel-kicker">临时权限申请</p>
+                <h2 id="requests-title">临时权限队列</h2>
+              </div>
+              <div class="tab-list" role="tablist" aria-label="临时权限状态">
+                <button class="tab-button is-active" type="button" role="tab" aria-selected="true" data-request-tab="pending">待审批</button>
+                <button class="tab-button" type="button" role="tab" aria-selected="false" data-request-tab="active">生效中</button>
+                <button class="tab-button" type="button" role="tab" aria-selected="false" data-request-tab="all">全部</button>
+              </div>
+            </div>
+            <div class="request-list" id="request-list"></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-audit" data-view-panel="audit" aria-labelledby="audit-title" hidden>
+          <div class="page-heading">
+            <div class="page-heading-copy">
+              <p class="eyebrow">登录审计 · 会话管控</p>
+              <h1 id="audit-title" tabindex="-1">登录审计与会话吊销</h1>
+              <p class="lede">实时查看在线会话、异常登录与登录审计事件。高危会话可在二次确认后立即吊销。</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-secondary" type="button" id="refresh-audit">
+                <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                刷新数据
+              </button>
+              <button class="btn btn-secondary" type="button" data-view="access">
+                查看审批队列
+              </button>
+            </div>
+          </div>
+
+          <div class="alert-list" id="alert-list">
+            <article class="alert-card alert-high">
+              <span class="alert-icon"><svg class="od-icon" style="--od-icon-size:19px" aria-hidden="true"><use href="#i-warning"></use></svg></span>
+              <div class="alert-copy">
+                <div class="alert-title-row"><h2>异地登录待复核</h2><span class="badge badge-danger">高风险</span></div>
+                <p>苏棠（运维中心）于 11:38 从新加坡登录，前一登录地为上海，间隔 46 分钟。</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" data-session-jump="s4">定位会话</button>
+            </article>
+            <article class="alert-card alert-medium">
+              <span class="alert-icon"><svg class="od-icon" style="--od-icon-size:19px" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+              <div class="alert-copy">
+                <div class="alert-title-row"><h2>新设备登录</h2><span class="badge badge-warning">中风险</span></div>
+                <p>唐可（质量保障部）首次使用新的 macOS 设备，已完成 MFA，但尚未完成设备核验。</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" data-session-jump="s6">定位会话</button>
+            </article>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-cell"><span class="stat-label">在线会话</span><strong class="stat-value" id="audit-active-count">326</strong><span class="stat-note" id="audit-session-note">含演示会话 6 个</span></div>
+            <div class="stat-cell"><span class="stat-label">高风险会话</span><strong class="stat-value" id="audit-risk-count">1</strong><span class="stat-note">需立即复核</span></div>
+            <div class="stat-cell"><span class="stat-label">今日吊销</span><strong class="stat-value" id="audit-revoked-count">0</strong><span class="stat-note">强制下线记录</span></div>
+            <div class="stat-cell"><span class="stat-label">审计留存</span><strong class="stat-value">180<small> 天</small></strong><span class="stat-note">策略基线</span></div>
+          </div>
+
+          <section class="panel" aria-labelledby="audit-panel-title">
+            <div class="panel-head audit-panel-head">
+              <div>
+                  <p class="panel-kicker">实时管控</p>
+                <h2 id="audit-panel-title">会话与事件</h2>
+              </div>
+              <div class="tab-list" role="tablist" aria-label="审计视图">
+                <button class="tab-button is-active" type="button" role="tab" aria-selected="true" data-session-tab="sessions">在线会话</button>
+                <button class="tab-button" type="button" role="tab" aria-selected="false" data-session-tab="logs">审计日志</button>
+              </div>
+            </div>
+
+            <div id="session-panel" role="tabpanel" aria-label="在线会话">
+              <div class="table-toolbar">
+                <div class="toolbar-fields">
+                  <label class="toolbar-field toolbar-field-grow">
+                    <span>搜索会话</span>
+                    <div class="search-input-wrap">
+                      <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-search"></use></svg>
+                      <input class="input search-input" id="session-search" type="search" placeholder="行员、IP 或设备">
+                    </div>
+                  </label>
+                  <label class="toolbar-field">
+                    <span>风险等级</span>
+                    <select class="select" id="risk-filter">
+                      <option value="all">全部风险</option>
+                      <option value="high">高风险</option>
+                      <option value="medium">中风险</option>
+                      <option value="low">正常 / 受信</option>
+                    </select>
+                  </label>
+                </div>
+                <span class="toolbar-result" id="session-result-count">6 个会话 · 12:42 更新</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table session-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">行员</th>
+                      <th scope="col">位置 / IP</th>
+                      <th scope="col">设备</th>
+                      <th scope="col">登录时间</th>
+                      <th scope="col">风险</th>
+                      <th scope="col"><span class="sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="sessions-table-body"></tbody>
+                </table>
+              </div>
+              <div class="empty-state" id="sessions-empty" hidden>
+                <span class="empty-mark"><svg class="od-icon" style="--od-icon-size:22px" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+                <h3>没有匹配的在线会话</h3>
+                <p>尝试清除筛选，或查看全部风险等级。</p>
+                <button class="btn btn-secondary btn-sm" type="button" id="reset-session-filter">清除筛选</button>
+              </div>
+            </div>
+
+            <div id="logs-panel" role="tabpanel" aria-label="审计日志" hidden>
+              <div class="table-toolbar">
+                <div class="toolbar-fields">
+                  <label class="toolbar-field toolbar-field-grow">
+                    <span>检索审计日志</span>
+                    <div class="search-input-wrap">
+                      <svg class="od-icon" style="--od-icon-size:16px" aria-hidden="true"><use href="#i-search"></use></svg>
+                      <input class="input search-input" id="log-search" type="search" placeholder="操作人、事件或资源">
+                    </div>
+                  </label>
+                </div>
+                <span class="toolbar-result" id="log-result-count">10 条事件</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table log-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">时间</th>
+                      <th scope="col">操作人</th>
+                      <th scope="col">事件</th>
+                      <th scope="col">资源</th>
+                      <th scope="col">结果</th>
+                      <th scope="col">来源 IP</th>
+                    </tr>
+                  </thead>
+                  <tbody id="logs-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <dialog class="modal modal-lg" id="app-dialog" aria-labelledby="app-dialog-title">
+    <form class="modal-shell" id="app-form" novalidate>
+      <header class="modal-head">
+        <div>
+          <p class="modal-kicker">OIDC 客户端</p>
+          <h2 id="app-dialog-title">新增应用接入</h2>
+          <p class="modal-subtitle" id="app-dialog-subtitle">创建新的 Client，并配置回调、PKCE 与角色映射。</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog aria-label="关闭应用配置">
+          <svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <div class="form-alert" id="app-form-alert" hidden></div>
+
+        <div class="form-section">
+          <div class="form-section-head">
+            <div>
+                  <p class="panel-kicker">身份配置</p>
+              <h3>应用身份</h3>
+            </div>
+            <label class="switch switch-inline">
+              <input type="checkbox" id="app-enabled" role="switch" aria-label="启用该应用">
+              <span class="switch-track"></span>
+              <span class="switch-text">启用应用</span>
+            </label>
+          </div>
+          <div class="form-grid">
+            <label class="field span-2">
+              <span>应用名称 <em class="required-mark">必填</em></span>
+              <input class="input" id="app-name" name="app-name" type="text" autocomplete="off" placeholder="例如：研发交付平台">
+              <span class="field-error" id="app-name-error" hidden></span>
+            </label>
+            <label class="field">
+              <span>Client ID</span>
+              <div class="input-action-group">
+                <input class="input mono" id="app-client-id" name="app-client-id" type="text" readonly>
+                <button class="input-action" type="button" aria-label="复制 Client ID" id="copy-client-id">
+                  <svg class="od-icon" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-copy"></use></svg>
+                </button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Client Secret</span>
+              <div class="input-action-group">
+                <input class="input mono" id="app-client-secret" name="app-client-secret" type="password" readonly>
+                <button class="input-action" type="button" aria-label="显示或隐藏 Client Secret" id="toggle-secret">
+                  <svg class="od-icon" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-eye"></use></svg>
+                </button>
+                <button class="input-action" type="button" aria-label="复制 Client Secret" id="copy-secret">
+                  <svg class="od-icon" style="--od-icon-size:15px" aria-hidden="true"><use href="#i-copy"></use></svg>
+                </button>
+              </div>
+              <span class="field-hint">保存后仍可在此查看；轮换会使旧密钥立即失效。</span>
+            </label>
+            <div class="span-2 secret-actions">
+              <button class="text-btn" type="button" id="rotate-secret">
+                <svg class="od-icon" style="--od-icon-size:14px" aria-hidden="true"><use href="#i-rotate"></use></svg>
+                轮换 Client Secret
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-section">
+          <div class="form-section-head">
+            <div>
+                  <p class="panel-kicker">协议配置</p>
+              <h3>回调与协议</h3>
+            </div>
+          </div>
+          <div class="form-grid">
+            <label class="field span-2">
+              <span>Redirect URI <em class="required-mark">必填</em></span>
+              <textarea class="textarea" id="app-redirects" name="app-redirects" rows="3" placeholder="https://delivery.bank.internal/oauth/callback"></textarea>
+              <span class="field-hint">每行一个完整 HTTPS 地址，不支持通配符与明文 HTTP。</span>
+              <span class="field-error" id="app-redirects-error" hidden></span>
+            </label>
+            <label class="field">
+              <span>授权模式</span>
+              <select class="select" id="app-protocol">
+                <option value="OIDC">OIDC · OpenID Connect</option>
+                <option value="OAuth2">OAuth2 · 授权码</option>
+              </select>
+            </label>
+            <div class="field">
+              <span>PKCE</span>
+              <div class="setting-inline">
+                <label class="switch">
+                  <input type="checkbox" id="app-pkce" role="switch" aria-labelledby="app-pkce-label">
+                  <span class="switch-track"></span>
+                </label>
+                <span id="app-pkce-label">要求 code_challenge</span>
+              </div>
+              <span class="field-hint">公开客户端与单页应用必须启用。</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-section">
+          <div class="form-section-head">
+            <div>
+                  <p class="panel-kicker">授权配置</p>
+              <h3>Scope 与角色映射</h3>
+            </div>
+          </div>
+          <fieldset class="scope-set" id="scope-set">
+            <legend>授权 Scope</legend>
+            <label class="check-chip"><input type="checkbox" value="openid" checked><span>openid</span></label>
+            <label class="check-chip"><input type="checkbox" value="profile" checked><span>profile</span></label>
+            <label class="check-chip"><input type="checkbox" value="email" checked><span>email</span></label>
+            <label class="check-chip"><input type="checkbox" value="aam.roles"><span>aam.roles</span></label>
+            <label class="check-chip"><input type="checkbox" value="aam.audit"><span>aam.audit</span></label>
+            <label class="check-chip"><input type="checkbox" value="offline_access"><span>offline_access</span></label>
+          </fieldset>
+          <p class="field-error" id="app-scope-error" hidden></p>
+
+          <div class="role-map-head">
+            <div>
+              <span class="setting-title">AAM 组 → 应用角色</span>
+              <p class="field-hint">未映射的组不会获得下游系统角色。</p>
+            </div>
+            <button class="text-btn" type="button" id="add-role-map">
+              <svg class="od-icon" style="--od-icon-size:14px" aria-hidden="true"><use href="#i-plus"></use></svg>
+              添加映射
+            </button>
+          </div>
+          <div class="role-map-list" id="role-map-list"></div>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button class="btn btn-secondary" type="button" data-close-dialog>取消</button>
+        <button class="btn btn-primary" type="submit" id="app-save">保存配置</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal modal-md" id="employee-dialog" aria-labelledby="employee-dialog-title">
+    <div class="modal-shell">
+      <header class="modal-head">
+        <div>
+          <p class="modal-kicker">行员身份</p>
+          <h2 id="employee-dialog-title">行员身份详情</h2>
+          <p class="modal-subtitle" id="employee-dialog-subtitle">目录账号与 aam_subject 绑定信息。</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog aria-label="关闭行员详情">
+          <svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body" id="employee-dialog-body"></div>
+      <footer class="modal-foot">
+        <button class="btn btn-secondary" type="button" data-close-dialog>关闭</button>
+        <button class="btn btn-primary" type="button" id="sync-subject" hidden>立即同步 aam_subject</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog class="modal modal-md" id="access-dialog" aria-labelledby="access-dialog-title">
+    <form class="modal-shell" id="access-form" novalidate>
+      <header class="modal-head">
+        <div>
+          <p class="modal-kicker">临时权限</p>
+          <h2 id="access-dialog-title">申请临时权限</h2>
+          <p class="modal-subtitle">提交后进入审批队列，批准时开始计时并在到期后自动回收。</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog aria-label="关闭权限申请">
+          <svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <div class="form-alert" id="access-form-alert" hidden></div>
+        <div class="form-grid">
+          <label class="field">
+            <span>申请行员</span>
+            <select class="select" id="request-employee"></select>
+          </label>
+          <label class="field">
+            <span>目标角色</span>
+            <select class="select" id="request-role">
+              <option value="Dev">Dev · 研发工程师</option>
+              <option value="QA">QA · 质量保障</option>
+              <option value="Ops">Ops · 运维工程师</option>
+            </select>
+          </label>
+          <label class="field span-2">
+            <span>权限范围 <em class="required-mark">必填</em></span>
+            <select class="select" id="request-scope">
+              <option value="">选择需要的最小权限</option>
+              <option value="生产日志只读">生产日志只读</option>
+              <option value="预发布环境部署">预发布环境部署</option>
+              <option value="生产变更执行">生产变更执行</option>
+              <option value="制品库发布">制品库发布</option>
+            </select>
+            <span class="field-error" id="request-scope-error" hidden></span>
+          </label>
+          <label class="field">
+            <span>生效时长</span>
+            <select class="select" id="request-duration">
+              <option value="2">2 小时</option>
+              <option value="4" selected>4 小时</option>
+              <option value="8">8 小时</option>
+              <option value="24">24 小时</option>
+              <option value="72">72 小时</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>关联工单</span>
+            <input class="input" id="request-ticket" type="text" placeholder="例如：OPS-2026-1842">
+          </label>
+          <label class="field span-2">
+            <span>申请理由 <em class="required-mark">必填</em></span>
+            <textarea class="textarea" id="request-reason" rows="4" placeholder="说明业务场景、变更范围与所需时间"></textarea>
+            <span class="field-error" id="request-reason-error" hidden></span>
+          </label>
+        </div>
+        <div class="policy-note">
+          <svg class="od-icon" style="--od-icon-size:17px" aria-hidden="true"><use href="#i-shield"></use></svg>
+          <p><strong>审批规则：</strong>临时权限不可续期；批准后到期自动回收。生产变更仍需双人复核。</p>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button class="btn btn-secondary" type="button" data-close-dialog>取消</button>
+        <button class="btn btn-primary" type="submit" id="access-submit">提交审批</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog class="modal modal-sm" id="revoke-dialog" aria-labelledby="revoke-dialog-title">
+    <div class="modal-shell">
+      <header class="modal-head">
+        <div>
+          <p class="modal-kicker" id="revoke-dialog-kicker">强制下线</p>
+          <h2 id="revoke-dialog-title">强制下线会话</h2>
+          <p class="modal-subtitle" id="revoke-dialog-subtitle">该操作会立即吊销当前会话及关联的短期令牌。</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-dialog aria-label="关闭确认对话框">
+          <svg class="od-icon" style="--od-icon-size:18px" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <div class="danger-note">
+          <svg class="od-icon" style="--od-icon-size:19px" aria-hidden="true"><use href="#i-warning"></use></svg>
+          <div>
+            <strong id="revoke-user-line">确认强制下线该会话？</strong>
+            <p id="revoke-detail-line">下游系统将无法继续使用现有令牌，行员需要重新完成 MFA。</p>
+          </div>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button class="btn btn-secondary" type="button" data-close-dialog>取消</button>
+        <button class="btn btn-danger" type="button" id="confirm-revoke">确认强制下线</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

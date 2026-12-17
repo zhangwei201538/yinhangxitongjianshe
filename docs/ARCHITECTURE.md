@@ -1,6 +1,6 @@
 # AETHER-OPS 架构设计文档
 
-> 版本 2.6 ｜ 面向开发者、SRE、安全评审
+> 版本 3.0（应用版本 3.0.0）｜ 面向开发者、SRE、安全评审
 
 ## 1. 目标与范围
 
@@ -12,6 +12,9 @@
 | 批量运维 | `api/batch.py`, `services/batch_service.py`, `tasks/` | 并发下发，Celery 或线程池执行 |
 | Web SSH + 审计 | `api/ssh.py`, `services/ssh_service.py`, `api/audit.py` | xterm.js 真终端（本机 PTY / Paramiko / 模拟），全量指令审计 |
 | 认证与账号 | `api/auth.py`, `api/users.py`, `core/security.py`, `core/token_service.py` | 短期 access + 旋转 refresh、RBAC、吊销、用户生命周期 |
+| 上传存储 | `api/packages.py`, `api/apps.py` | `OPS_UPLOAD_DIR` 持久化根、临时文件原子落位、相对文件名、旧绝对路径兼容 |
+| 可视化流水线与研发交付 | `api/pipelines.py`, `services/visual_pipeline_service.py`, `api/variables.py`, `api/registries.py` | 点击编排、变量/冻结包、三环境镜像晋级；`live` 默认由全局开关拒绝 |
+| Harbor/OCI 真实晋级 | `services/registry_service.py` | Registry v2 跨库复制，白名单/TLS/凭据隔离、digest 校验、索引递归与失败流水 |
 
 ## 2. 逻辑架构
 
@@ -20,7 +23,7 @@ flowchart LR
   subgraph Client["浏览器"]
     SPA["Vue 3 + TS SPA<br/>Vite build /static"]
   end
-  subgraph Edge["FastAPI API 进程（无状态，可多副本）"]
+  subgraph Edge["FastAPI API 进程（有本地卷与后台线程约束）"]
     R["REST / WebSocket"]
     SEC["Auth + RBAC + CSP/HSTS"]
     SVC["业务 Services"]
@@ -33,6 +36,8 @@ flowchart LR
   subgraph Infra
     PG[("PostgreSQL / SQLite")]
     RD[("Redis：票据/限流/吊销/refresh")]
+    UP[("uploads 卷<br/>packages / architecture")]
+    HARBOR["Harbor / OCI Registry v2<br/>dev / preprod / prod"]
     PROM["Prometheus（Bearer）"]
   end
   HOST["被管主机 / 本机 PTY"]
@@ -41,11 +46,14 @@ flowchart LR
   R --> SEC --> SVC
   SVC --> PG
   SVC --> RD
+  SVC --> UP
+  SVC -->|"仅 REGISTRY_MODE=harbor<br/>HTTPS + 白名单 + 独立凭据"| HARBOR
   SCH --> PG
   SCH -->|"采集/告警/日志"| SVC
   SVC -->|"dispatch"| RD --> CEL
   SVC -->|"Redis 不可用"| TP
   CEL --> HOST
+  CEL --> UP
   TP --> HOST
   SVC -->|"Paramiko / PTY"| HOST
   PROM -->|"GET /metrics + Bearer"| R
@@ -80,7 +88,7 @@ erDiagram
   SERVER_ASSET ||--o{ BATCH_JOB_RESULT : target
 ```
 
-共 10 张表（`backend/models/models.py`）。外键使用 `CASCADE`（指标、批量结果）或 `SET NULL`（日志、告警事件）。时间列统一存 naive UTC；JSON 字段以 `Text` 存储，迁移与 DDL 均可在 SQLite/PostgreSQL 上编译（测试覆盖 PostgreSQL 方言建表检查）。
+共 10 张基础运维表（`backend/models/models.py`），并新增 `backend/models/bank_platform.py` 的应用治理、变量、流水线、镜像晋级、协作、Wiki、公告与软件制品表。外键使用 `CASCADE`（指标、批量结果）或 `SET NULL`（日志、告警事件）。时间列统一存 naive UTC；JSON 字段以 `Text` 存储，迁移与 DDL 均可在 SQLite/PostgreSQL 上编译（测试覆盖 PostgreSQL 方言建表检查）。
 
 **中性默认值**：`ServerAsset` 的 `group_name` 默认 `未分组`，`region`/`os_info` 默认空字符串，`cpu_cores`/`memory_gb`/`disk_gb` 默认 0；`User` 的 `full_name`/`email` 默认空字符串。未填写的硬件信息在前端显示为 “—”，不再携带演示语义。**已有数据不做迁移、不改写**：该变更仅影响之后新插入的行（数据库列级默认值未修改，历史行保持原值）。password/key 资产 SSH 采集成功时，仅在对应字段为空/0 的情况下回填 `os_info`（`/etc/os-release` 的 `PRETTY_NAME` + `uname -m`）、`cpu_cores`（nproc）、`memory_gb`（MemTotal）、`disk_gb`（根分区总量），不覆盖人工填写的值。演示模式的资产种子数据显式传入原有分组/地域/操作系统/硬件数值，展示效果不变。
 
@@ -139,6 +147,50 @@ erDiagram
 ### 5.8 列表分页/排序
 `/audit/logs`、`/cmdb/assets`、`/alerts/events` 在未传 `page`/`page_size` 时保持原有扁平列表；传入后返回 `{items, page, page_size, total}`。排序字段使用白名单映射，未知字段回退默认，杜绝注入。审计 CSV 导出忽略分页参数并流式输出当前筛选的全部记录。
 
+### 5.9 上传存储数据流与旧路径兼容
+- **运行时根目录**：`settings.UPLOAD_DIR`（`OPS_UPLOAD_DIR`）是上传卷根，本地默认 `data/uploads`；Compose 默认 `/app/data/uploads`，命名卷 `uploads` 同时挂载到 `aether-api`、`celery-worker`、`scheduler`。`upload_storage.upload_root(subdir)` 在每次调用时派生 `<UPLOAD_DIR>/packages`（软件包/升级包直传）与 `<UPLOAD_DIR>/architecture`（应用架构图），不在导入时固化根路径，因而运维改挂载前缀、测试 monkeypatch 都能即时生效。
+- **软件包写入**：`POST /api/v1/packages/upload` 仅接受管理员直传，最大 500MB。API 以 `uuid4().hex + "_" + sanitize(filename)` 生成新文件名，新数据库记录的 `file_path` 只保存该相对文件名。`UploadFile.file` 的 `seek/read`、分块 SHA-256、写盘由 Starlette `run_in_threadpool` 交给工作线程（不阻塞 asyncio 事件循环）；`stream_file_to_storage` 先写同目录的隐藏 `.part` 临时文件（`atomic_temp_path` 为 `.<dest>.<uuid>.part`），边读边算 SHA-256，任何一块使总字节超过 500MB 立即抛 `UploadTooLargeError`，读到 EOF 为零字节抛 `UploadEmptyError`；只有非空且不超限才 `flush` 后 `os.replace(temp, dest)` 原子发布。异常路径清理 `.part`，目标文件不会半成品出现。API 将超限映射为 HTTP 413、空文件为 HTTP 400。数据库 `commit` 失败时回滚并删除刚 `os.replace` 的新文件；提交成功后才写上传审计。大文件仍走既有 NAS/内网 URL 登记模式。
+- **架构图写入**：`POST /api/v1/apps/{id}/architecture/image` 校验 PNG/SVG/JPG 扩展名、非空、≤10MB 后生成 `app_<app_id>_<uuid><ext>`；同步写盘 `write_bytes_atomic` 同样经 `run_in_threadpool` 执行，使用独立 `.part` 文件与 `os.replace`。新记录的 `architecture_image_path` 只保存相对文件名；数据库提交失败时回滚并删除新文件。下载响应沿用存储名，SVG 响应附加 `Content-Security-Policy: sandbox`。
+- **读取与安全解析**：`resolve_stored_file(file_ref, root)` 只返回当前根内存在的普通文件；空值、NUL、路径穿越、带盘符或以 `/`/`\` 开头的根外绝对引用均不直接打开。对旧绝对路径分两步：① 记录路径 `resolve()` 后仍位于当前 root 内且文件存在，则直接服务（兼容通过符号链接/原挂载路径仍有效的部署）；② 否则如果路径分段仍符合旧布局 `.../<root 名即 packages 或 architecture>/<basename>`，只取经过 `_is_safe_basename` 校验的 basename，到 `<当前 root>/<basename>` 解析，且再次确认解析结果未逃逸 root。典型旧绝对路径（无论 POSIX 还是 Windows 形式）在整体搬迁上传卷后无需改库即可命中同名文件；其它根外绝对路径或缺失文件由下载端点返回 404。
+- **测试与环境隔离**：`tests/conftest.py` 的 autouse fixture 在每个测试前把 `settings.UPLOAD_DIR` 指向 `tmp_path/uploads`，结束后恢复；API 读取时动态派生根，所以测试不会接触真实上传目录，也无需重导入模块。
+- **运维一致性**：数据库只保存引用与元数据，文件在卷中；两者不是同一事务。备份/恢复必须成对、先停写并保留文件名；残留 `.part` 不属于任何已提交记录，可在确认无在途上传后清理。详见 [运维手册](OPERATIONS.md)。
+
+### 5.10 Live 流水线门禁
+`settings.PIPELINE_LIVE_ENABLED`（`OPS_PIPELINE_LIVE_ENABLED`）默认 `false`，用严格布尔解析：仅大小写不敏感的 `true`/`false` 能覆盖默认值，其它值（含空白以外的拼写）回退 `false`，避免误开。
+- **写入门禁**：`api/pipelines.py` 的 `_validate_execution_mode` 对 `simulation|live` 做白名单校验（非法值 400）；当值为 `live` 且 `settings.PIPELINE_LIVE_ENABLED=false` 时在写库前返回 403，创建与更新流水线均调用该函数。
+- **触发门禁**：`trigger_pipeline_run` 在创建 `PipelineRun` 前再次检查 `pipeline.execution_mode == "live"` 且开关关闭则返回 403，覆盖历史 live 定义与并发修改；`simulation` 创建、更新、触发不受影响可用。
+- **共享配置**：Compose 将 `OPS_PIPELINE_LIVE_ENABLED` 与上传根、Harbor 配置一起透传给 API、Celery Worker、Scheduler，任一进程派生配置一致。开启 `live` 只是放宽平台门禁，不代表平台自动具备对应外部集群/仓库条件；生产仍需按环境配置与审批链核验。
+
+### 5.11 Harbor / OCI Registry v2 真实适配器
+`services/registry_service.py` 按当前 `settings.REGISTRY_MODE` 选择适配器：`simulation`（默认）始终返回 `SimulationRegistryAdapter`，不发起网络请求并原样保持 digest；`harbor` 返回 `HarborRegistryAdapter`，**绝不静默降级**为 `sim://` 或模拟成功。除启动配置快照外，适配器选择、主机白名单、CA 与凭据均在调用时读取/校验 `settings` 当前值（测试可动态 monkeypatch）。
+
+#### 5.11.1 入口校验、凭据隔离与传输安全
+- **凭据按环境隔离**：`Settings.REGISTRY_CREDENTIALS` 按 `dev`/`preprod`/`prod` 分别读取 `OPS_REGISTRY_<ENV>_USER|PASSWORD`。晋级链固定 `dev → preprod`、`preprod → prod`；源端只使用源环境凭据和仓库端点，目标端只使用目标环境凭据和端点，两个 `_RegistryClient` 各持有独立凭据槽。代码不比较两端凭据字符串是否相同，部署必须为三库配置独立账号。缺用户名或密码、环境标识非法时明确返回 400。入口 `get_registry_adapter` 保留两参签名，晋级上下文绑定源/目标环境后从 `Settings.REGISTRY_CREDENTIALS` 取凭据。
+- **URL/主机白名单**：源/目标仓库基地址仅允许 `http`/`https`；明文 `http` 只允许 `localhost`、`127.0.0.0/8`、`::1` 等回环地址的本地测试，且仍必须显式在白名单内，其它主机必须 HTTPS。禁止 URL userinfo（`user:pass@host`）、主机百分号转义、控制字符、空白/反斜杠、基地址 query/fragment；仓库路径段与镜像名/标签/`sha256:<64hex>` digest 均按白名单正则校验。`REGISTRY_ALLOWED_HOSTS` 每项是 `host` 或 `host:port`：不带端口的主机名条目匹配该 host 的任意端口；空白名单以 400 拒绝所有真实仓库请求（fail closed）。
+- **逐请求复验**：不仅是源/目标基地址，每次 HTTP 请求的绝对 URL、目标返回的上传 `Location`（相对路径按目标 origin `urljoin` 解析，绝对地址保留原值）与 Bearer challenge 的 `realm` 都重新执行 scheme/userinfo/白名单校验；校验失败的 `Location`/realm 不会被访问。`Location` 的相对/绝对形态都被接受，但必须落在白名单目标内。目标跨源上传 Location 默认匿名请求，只有受信 challenge 才换取凭据。
+- **认证协商**：初始请求只对与当前环境端点同源的 registry 预置 Basic；收到 `401` 时解析 `WWW-Authenticate`（Bearer 优先，其次 Basic）。Bearer 挑战的 realm 通过校验后，用**该客户端所属环境**的用户名/密码向 realm 请求 token（GET，仅接受 HTTP 200，限制响应 1MB，校验 JSON `token`/`access_token` 且不得含空白/换行），随后以 `Authorization: Bearer <token>` 重试；按 scope 缓存 token，Bearer 被拒时强制刷新，最多有限次认证重试。Basic 挑战只对当前环境同源端点重试，其它来源直接认证失败；未知认证方式明确失败，未经校验的 realm/Location 不会收到凭据。HTTP 客户端装载 `ProxyHandler({})` 禁用环境代理，`_NoRedirectHandler.redirect_request` 返回 `None`，3xx（包括令牌服务与仓库）一律拒绝自动跟随并作为错误处理。
+- **TLS/CA**：HTTPS 使用 `ssl.create_default_context(cafile=REGISTRY_CA_FILE)`（配置了路径时）或系统信任库，并显式固定 `check_hostname=True`、`verify_mode=ssl.CERT_REQUIRED`。CA 文件不存在、不是文件、解析无效或上下文创建失败时明确报错（HTTP 502），不提供 `verify=False` 或跳过主机名校验的开关。纯 `http`（仅回环）请求不构建 TLS 上下文。任一 registry 端点为 HTTPS 时，适配器构造即验证 CA，保证配置错误在发起仓库网络请求前暴露。
+
+#### 5.11.2 Manifest 拉取与 Blob 复制
+- **Manifest 拉取**：源端 `GET <source_origin>/v2/<source_repo>/manifests/<digest>`，`Accept` 同时包含 Docker v2 manifest、Docker manifest list v2、OCI image manifest、OCI image index。响应只接受 HTTP 200，读取上限 8MB；对**原始响应 bytes** 本地计算 SHA-256，必须严格等于请求的 `image_digest`（规范化小写 `sha256:`），不等则 502 中止且不会向目标推送任何内容。解析 UTF-8 JSON；`Content-Type` 为空时回退声明的 `mediaType`，再回退 Docker manifest 类型并原样保留供推送。
+- **Blob mount 优先**：对普通 manifest 的 `config` 与 `layers`（按 digest 去重），先向目标 `POST <target_origin>/v2/<target_repo>/blobs/uploads/?mount=<digest>&from=<source_repo>`。HTTP 201 视为 mount 成功；若返回了 `Docker-Content-Digest` 必须匹配期望 digest。网络类失败直接终止该 blobs 步骤（不把无状态码/重定向掩盖为 mount 不支持）；规范允许的其它非 2xx（如 202、权限或仓库不支持 mount）回退到普通复制。
+- **流式回退复制**：回退时源端 `GET <source_origin>/v2/<source_repo>/blobs/<digest>`，分块（1MB）流式读入 `tempfile.SpooledTemporaryFile(max_size=8MB)`：不超过阈值驻留内存，超过自动落临时盘，不会把最大层整块载入内存。读的同时累计 SHA-256；读完必须严格等于 descriptor digest，否则 502 中止且不上传目标。之后在目标端 `POST /v2/<target_repo>/blobs/uploads/` 开启上传会话（200/202 时取 `Location`，经目标 origin 解析与白名单复验；201 可视为已完成）：
+  1. **Monolithic PUT**：在 `Location` 上保留原查询参数并设置/替换 `digest`，携带完整流与 `Content-Length` 发送 PUT；200/201 成功，响应 `Docker-Content-Digest` 若存在必须匹配。
+  2. **202 二次定稿**：若 monolithic PUT 返回 202，则按响应 `Location`（缺省复用上传 URL）再次解析、校验并附加 digest，发送零长度空 PUT 完成定稿，期望 200/201 并校验可选 digest 头。
+  3. **405 回退 PATCH+PUT**：若 monolithic PUT 被 405 拒绝，先 `PATCH Location` 流式发送完整内容（接受 200/202/204，取新 `Location`），再以零长度 `PUT` 定稿，期望 200/201 并校验可选 digest 头。
+  其它状态码、缺失/非法 `Location`、目标 digest 头不匹配均明确失败。
+
+#### 5.11.3 Manifest 索引递归与推送
+- **类型分类**：普通 manifest 读取 `config` 与 `layers` 的 descriptor digest；索引类型（声明/响应头为 Docker manifest list v2 或 OCI image index，或带有 `manifests` 列表）读取每个子 descriptor 的 digest 并校验格式。未知/缺失必要字段的媒体类型明确 502，不猜测复制。
+- **递归顺序**：`_prepare_node` 以 `(digest, depth, ancestors)` 遍历：先检查环（当前 digest 已在祖先链即 502）与深度（根 depth=0，超过 `MAX_INDEX_DEPTH=5` 即 502，实际允许最多 5 层子嵌套）。拉取并本地校验每个节点的原始 bytes；普通 manifest 先复制其全部 config/layers blobs 后才返回；索引先递归准备每个子节点，子节点及其 blobs 全部就绪后按**子 digest** `PUT .../manifests/<child_digest>`（子内容保留其 `Content-Type`），已推子集合防重复推送。全部子节点完成后才返回索引本身。
+- **顶层推送**：最后把顶层节点的**源原始 bytes** 与 `Content-Type` 以目标 tag `PUT <target_origin>/v2/<target_repo>/manifests/<tag>`；普通单 manifest 或索引均不重写/重序列化 JSON。目标只接受 200/201；若响应带 `Docker-Content-Digest` 必须等于期望 digest（源端本地校验是硬门槛，不依赖该响应头）。`copy_manifest` 重新核对传入的源/目标仓库与适配器初始化端点一致，成功返回原始 digest。推 manifest 后不回读目标校验，信任 2xx 与可选 digest 头。
+
+#### 5.11.4 失败晋级落库与查询
+- `promote_image` 在调用适配器之前先做既有前置校验（晋级环境顺序、可选 `expected_digest`、生产必须带本应用已测试签核且完整的冻结 `ReleaseBundle` 且 digest 与源镜像一致）；**这些前置校验失败保持既有行为，不写晋级流水**。
+- 进入适配器选择/复制阶段后，快照 `source_image_id`、`app_id`、`source_env`、`target_env`、`image_digest`、`image_name/tag`、`bundle_id`（仅 prod 记录）、操作人与时间。若 `get_registry_adapter` 或 `copy_manifest` 抛任何异常：先 `db.rollback()` 清除部分状态，再新增 `ImagePromotion(status="failed", target_image_id=None, ...)`，`mode` 为已选适配器模式（显式 harbor 时即使构造前失败也记 `harbor`），提交后再向调用方抛错。失败**不会创建目标 `ImageRecord`**。`HTTPException` 保留适配器已脱敏的状态码与 detail；非 `HTTPException` 统一包装为 HTTP 502，detail 只带异常类型名，不回显可能含凭据/认证头/CA 细节的异常文本。
+- 只有 `copy_manifest` 成功返回 digest 后，才在同一数据库事务中新增目标 `ImageRecord`（含 `source_image_id`）与 `ImagePromotion(status="success", target_image_id=目标记录)` 并提交。历史失败记录不会自动删除；重新尝试会产生新的流水。具备该应用查看权限的用户可通过 `GET /api/v1/registries/promotions?app_id=<id>` 查询成功与失败流水（按时间/id 倒序）。`POST /api/v1/registries/promote` 成功后写 `REGISTRY` 审计。
+- **非事务性边界**：Registry 本身不支持跨库事务。适配器在中途失败时，目标库可能已经残留成功复制的 blobs、子 manifest 或未定稿上传会话，但平台不会产生成功流水或目标 `ImageRecord`；重试依赖 Registry 的幂等能力（同 digest blob/manifest 可复用），残留需按 Harbor 运维流程清理。实现没有回滚已复制远端对象的操作。
+
 ## 6. 安全设计
 
 ### 6.1 认证与 RBAC
@@ -164,9 +216,15 @@ erDiagram
 |---|---|---|
 | 单机 | uvicorn（`OPS_RUN_COLLECTOR=true`）+ SQLite + 线程池 | 开发/演示 |
 | Compose | API + Worker + Scheduler + PostgreSQL + Redis + Prometheus | 测试/小规模生产 |
-| 生产 | 多副本无状态 API + Redis + PostgreSQL + 独立 Scheduler + 反代 TLS | 按 §6 设置密钥、CORS、Metrics Token |
+| 生产 | 统一入口反代 + API/Worker（有状态约束）+ Redis + PostgreSQL + 独立 Scheduler + 持久上传卷 + Prometheus | 按 §6 设置密钥、CORS、Metrics Token；多副本需外部共享上传卷 |
 
-Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 PostgreSQL URL、`OPS_SECRET_KEY`、`OPS_DATA_KEY`；Scheduler 是唯一采集者；Prometheus 从 `OPS_METRICS_TOKEN` 生成 `/tmp/metrics_token` 后抓取。镜像多阶段构建、非 root（uid 10001）、`HEALTHCHECK` 探 `/health/ready`。
+Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 PostgreSQL URL、`OPS_SECRET_KEY`、`OPS_DATA_KEY`；Scheduler 是唯一采集者；Prometheus 从 `OPS_METRICS_TOKEN` 生成 `/tmp/metrics_token` 后抓取。`uploads` 命名卷挂到 API/Worker/Scheduler 的 `/app/data/uploads`。API/Worker/Scheduler 三个服务接收相同的 `OPS_UPLOAD_DIR`、`OPS_PIPELINE_LIVE_ENABLED`、`OPS_REGISTRY_MODE`、三库独立 `OPS_REGISTRY_<ENV>_USER|PASSWORD`、`OPS_REGISTRY_ALLOWED_HOSTS` 与 `OPS_REGISTRY_CA_FILE`（CA 文件本身需由部署额外只读挂载到三容器的同一路径）。
+
+**多副本限制**：v3 使用本地磁盘上传（API/服务后台线程按 `UPLOAD_DIR` 落盘）和进程内状态/线程池执行，API 已不再是无限横向扩展的无状态服务。多副本部署必须把同一持久化 `uploads` 卷挂到每个 API/Worker/Scheduler 实例，确保请求路由到可见该卷的实例；单实例本地目录不能满足跨实例上传/下载。线程池后台任务（`batch_service` 与视觉流水线后台任务）在进程内运行，实例重启/多副本时由任务状态或调度器恢复边界管理，不能依赖单机线程池跨主机共享。Redis 负责共享票据、限流、吊销和实时日志；Redis 不可用会降级内存状态。
+
+镜像由 `deploy/Dockerfile` 三阶段构建：Node 22 构建前端产物（`npm run build` 含 vue-tsc），Python 3.11 slim 构建 wheels 并安装运行时依赖，最终以非 root `aether`（uid 10001）运行，内置 `HEALTHCHECK` 每 30s 用 Python 标准库 GET `http://127.0.0.1:8000/health/ready`（超时 5s，start-period 20s，3 次重试），启动 uvicorn 默认端口 8000 并只信任 `OPS_FORWARDED_ALLOW_IPS` 代理头。Compose 健康检查：API 同为上述就绪探针（Compose 显式声明间隔 30s/超时 5s/start 20s/重试 3）；PostgreSQL `pg_isready`；Redis 密码 `ping` 返回 PONG；Celery Worker 在容器内用 `celery inspect --timeout 5 --destination celery@$HOSTNAME ping` 检查控制通道应答（5s 超时、不依赖 HTTP）；Scheduler 由 `deploy/schedule_healthcheck.py` 同时检查 `/proc/1` 仍是运行 `python -m backend.scheduler` 且非僵尸的进程，以及 `/tmp/aether-scheduler-heartbeat` 心跳文件新鲜度（每轮采集/广播后由 scheduler 写入），可捕捉进程存活但事件循环卡死；Prometheus 以 `wget` 访问 `/-/ready`。
+
+工程门禁由 `pyproject.toml`、`requirements-dev.txt` 与 `.github/workflows/ci.yml` 固化：Ruff 选择 `E/F/I/B/UP`，line-length 120（少量框架/迁移规则及精确 per-file ignores 处理历史遗留）；mypy 当前门禁仅 `backend/core/config.py`（无参数 `mypy` 即校验该清单）；`mypy backend` 全树仍有约 800 处历史告警，根因是 `backend/models/**` 使用旧式 `Column(...)` 声明，mypy 把 ORM 属性当作 `Column[T]` 而非标量，需先迁移到 `Mapped[...]` 再扩大门禁；pytest 默认 `tests`。CI Backend 在 Python 3.11/3.12 矩阵上运行 Ruff、mypy、SQLite pytest，PostgreSQL 16 服务独立作业运行 `tests/test_migrations.py` 与登录冒烟；CI Frontend 在 Node 22 上运行 type-check、`npm test` 与 `npm run build`。PyYAML 只在开发依赖中供 compose/工作流测试使用。
 
 ## 8. 可观测性自身
 - `/health` 存活；`/health/ready` 校验数据库，失败 503。
@@ -192,6 +250,14 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_TOKEN_EXPIRE_MINUTES` | 720 | 旧版默认 TTL（兼容保留） |
 | `OPS_REDIS_URL` | 空 | 共享状态；**多 Worker 必填** |
 | `OPS_RUN_COLLECTOR` | false | 当前进程是否运行采集/告警循环 |
+| `OPS_UPLOAD_DIR` | `data/uploads` | 上传根（`settings.UPLOAD_DIR`）；其下派生 `packages/` 与 `architecture/`。Compose 默认 `/app/data/uploads`，三个应用服务共享 `uploads` 卷；相对路径 `expanduser()` 不要求预先存在 |
+| `OPS_PIPELINE_LIVE_ENABLED` | false | 可视化流水线 `live` 模式总开关；严格 `true`/`false` 解析，其它值回退默认。关闭时 API/服务对创建、更新、触发 `live` 返回 403；配置透传到 API/Worker/Scheduler，`simulation` 不受影响 |
+| `OPS_REGISTRY_MODE` | `simulation` | `simulation` 不联网并保持 digest；`harbor` 调用真实 Registry v2 且不静默降级。值先 `strip().lower()`，非 `simulation`/`harbor` 回退 `simulation` 并输出启动告警（原值保留在 `REGISTRY_MODE_RAW`） |
+| `OPS_REGISTRY_DEV_USER` / `OPS_REGISTRY_DEV_PASSWORD` | 空 / 空 | dev 源库独立凭据，写入 `REGISTRY_CREDENTIALS["dev"]`，不兼容旧 `OPS_HARBOR_*` |
+| `OPS_REGISTRY_PREPROD_USER` / `OPS_REGISTRY_PREPROD_PASSWORD` | 空 / 空 | preprod 库独立凭据，写入 `REGISTRY_CREDENTIALS["preprod"]` |
+| `OPS_REGISTRY_PROD_USER` / `OPS_REGISTRY_PROD_PASSWORD` | 空 / 空 | prod 目标库独立凭据，写入 `REGISTRY_CREDENTIALS["prod"]`，不复用低环境账号 |
+| `OPS_REGISTRY_ALLOWED_HOSTS` | 空 | 逗号分隔 `host`/`host:port` 白名单，配置属性 `REGISTRY_ALLOWED_HOSTS`；空表 fail closed 并返回 400，`harbor` 模式空表会启动告警。每次请求、上传 Location、Bearer realm 重新校验；不带端口项匹配该 host 的任意端口 |
+| `OPS_REGISTRY_CA_FILE` | 空（系统信任库） | HTTPS 自定义 PEM CA 路径，配置属性 `REGISTRY_CA_FILE`；缺失/无效时 harbor HTTPS 明确 502，不关闭校验；纯回环 HTTP 不构建 TLS；harbor 模式路径不存在会启动告警 |
 | `OPS_METRICS_TOKEN` | 空 | Prometheus 抓取令牌；空则 /metrics 全拒绝 |
 | `OPS_SSH_HOST_KEY_POLICY` | tofu | SSH 主机密钥策略：tofu 首次信任并持久化；strict 仅接受 known_hosts 已有主机；非法值回退 tofu 并告警。aether-api（Web SSH）与 celery-worker（批量 SSH）必须一致 |
 | `OPS_KNOWN_HOSTS_FILE` | `data/known_hosts` | known_hosts 文件路径（非 22 端口使用 `[host]:port`）；建议纳入备份。容器内默认 `/app/data/known_hosts`，不挂卷则容器重建后丢失 |
@@ -222,10 +288,15 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 
 Compose 中 scheduler 服务显式接收 `OPS_COLLECT_INTERVAL`、`OPS_MAX_METRIC_POINTS`、`OPS_MAX_LOG_ENTRIES`、`OPS_AUDIT_RETENTION_DAYS`、`OPS_RETENTION_EVERY_TICKS` 与 `OPS_DEMO_MODE`；aether-api 与 celery-worker 都接收 `OPS_SSH_HOST_KEY_POLICY`。known_hosts 默认 `/app/data/known_hosts`，容器重建会丢失；需要持久化时按 compose 中的注释挂卷：tofu 需可写，strict 建议预先导入指纹后只读挂载。
 
+Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、流水线 live、Registry/Harbor 配置并挂载 `uploads:/app/data/uploads`；`OPS_REGISTRY_CA_FILE` 指向的是**容器内**文件路径，仓库 Compose 不自动挂载 CA，启用时需把 CA 以只读方式挂到三个容器。正式变量名统一为 `OPS_REGISTRY_*`，旧的 `OPS_HARBOR_*` 读取已移除。
+
 ## 10. 已知风险与路线图
 
 | 优先级 | 项 | 说明 |
 |---|---|---|
+| P0 | 上传文件存储 | 本地磁盘依赖持久卷；跨实例必须共享卷，备份须与数据库成对一致，否则出现 404/孤儿文件/版本错配 |
+| P0 | 镜像库凭据 | 三环境独立凭据、白名单、TLS CA 与失败审计是 Harbor 真实模式的前置条件；任何配置错误显式拒绝而非降级模拟 |
+| P1 | 演练数据标识 | 演示数据与生产数据共用表；演示模式/种子需严格隔离，生产库中的历史演示记录只告警并人工处置 |
 | P0 | `local` 执行面 | 本机 PTY/批量等同于主机 RCE；默认关闭，开启后仅 admin，启动会输出 `[SECURITY]` 告警；生产保持 false |
 | P1 | 内存状态降级 | 未配置 Redis 时多 Worker 下票据/限流/吊销不一致；启动有告警，生产必须 Redis |
 | P1 | 自实现 JWT | 建议迁移 PyJWT + 非对称签名/密钥轮换（KMS/Vault） |
@@ -233,5 +304,9 @@ Compose 中 scheduler 服务显式接收 `OPS_COLLECT_INTERVAL`、`OPS_MAX_METRI
 | P2 | 命令防护范围 | 仅批量任务且基于正则；Web SSH 原始流不拦截，靠 RBAC 与审计 |
 | P2 | 告警降采样 | 规则已支持 `for_seconds` 持续时长防抖；仍可按需补充长窗口降采样聚合 |
 | P2 | CSS 内联 | CSP 为 ECharts/Vue 内联样式保留 `style-src 'unsafe-inline'`；目标迁移 nonce/hash |
+| P1 | Harbor 无跨库事务 | 失败时目标可能残留已复制 blobs、子 manifest 或未定稿上传会话；无成功流水、无目标 `ImageRecord`，重试利用 Registry 幂等并人工清理残留 |
+| P1 | Harbor 校验与网络边界 | 推 manifest 后不回读目标，只信 2xx 与可选 `Docker-Content-Digest`；未做 DNS 固定，安全边界依赖主机白名单、每次 URL 复验、禁用代理、不跟随重定向与强 TLS 校验。临时目录（`SpooledTemporaryFile` >8MB 落盘）需能容纳最大单层 blob |
+| P1 | 上传卷与数据库一致性 | 文件与 DB 非同一事务；卷丢失/回退或 DB 回退不同步会导致 404 或孤儿文件，必须成对备份恢复并保留文件名；旧绝对路径回退仅支持 `.../<root 名>/<basename>` 且 basename 安全唯一 |
+| P2 | Live 开关仅平台门禁 | `OPS_PIPELINE_LIVE_ENABLED=true` 只解除平台对 live 流水线的拒绝，不代表已配置外部集群/审批或通过真实部署验收；按环境逐步启用 |
 
-已完成：前端 Vite/TS/Router/Pinia/Tailwind/xterm 工程化、tooltip XSS 修复、演示模式开关、共享状态、独立 scheduler、PostgreSQL/Redis 部署、/metrics 鉴权、CSP/HSTS、刷新令牌与吊销、分页排序、弹窗可访问性、时区本地化、固定口令账号消除（启动时轮换/禁用且幂等）、WebSocket 会话级主动断开与跨 Worker 撤销。
+已完成：前端 Vite/TS/Router/Pinia/Tailwind/xterm 工程化、tooltip XSS 修复、演示模式开关、共享状态、独立 scheduler、PostgreSQL/Redis 部署、/metrics 鉴权、CSP/HSTS、刷新令牌与吊销、分页排序、弹窗可访问性、时区本地化、固定口令账号消除（启动时轮换/禁用且幂等）、WebSocket 会话级主动断开与跨 Worker 撤销；v3.0 完成上传根可配置与线程池原子写入/旧绝对路径兼容、live 流水线默认门禁、Harbor/OCI v2 真实适配与安全前置、失败晋级流水脱敏落库，以及 Ruff/mypy/pytest/CI PostgreSQL 工程门禁。

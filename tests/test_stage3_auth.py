@@ -22,15 +22,17 @@ def _cookie_value(response) -> str:
     return match.group(1)
 
 
-def test_login_sets_httpony_strict_cookie_and_no_refresh_in_body():
+def test_login_sets_httponly_lax_root_cookie_and_no_refresh_in_body():
     with TestClient(app) as client:
         response = _login(client)
         assert "refresh_token" not in response.json()
         assert "aether_ops_refresh" not in response.text
         set_cookie = response.headers.get("set-cookie", "").lower()
         assert "httponly" in set_cookie
-        assert "samesite=strict" in set_cookie
-        assert "path=/api/v1/auth" in set_cookie
+        # 独立子系统共用的刷新 Cookie 约定：HttpOnly + SameSite=Lax + Path=/（HTTPS 时加 Secure）。
+        assert "samesite=lax" in set_cookie
+        assert "path=/;" in set_cookie or set_cookie.endswith("path=/")
+        assert "path=/api/v1/auth" not in set_cookie
         assert _cookie_value(response)
 
 

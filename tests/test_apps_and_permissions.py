@@ -138,7 +138,7 @@ def test_permission_request_approval_grants_access_and_respects_expiry():
 
     suffix = uuid.uuid4().hex[:6]
     dev_username = f"dev_alice_{suffix}"
-    dev_user = _create_user(dev_username, "Pass1234!", role="viewer")
+    dev_user = _create_user(dev_username, "Pass1234!", role="operator")
 
     with TestClient(app) as client:
         admin_headers = _login(client, "admin", "admin123")
@@ -334,7 +334,7 @@ def test_expired_prod_permission_not_resurrected_by_dev_approval():
 
     suffix = uuid.uuid4().hex[:6]
     ops_username = f"ops_bob_{suffix}"
-    ops_user = _create_user(ops_username, "Pass1234!", role="viewer")
+    ops_user = _create_user(ops_username, "Pass1234!", role="operator")
 
     with TestClient(app) as client:
         admin_headers = _login(client, "admin", "admin123")

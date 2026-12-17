@@ -11,6 +11,7 @@ import {
 } from '@/api/bankPlatform'
 
 export type BankTheme = 'light' | 'dark'
+export type BankEnvScope = 'all' | BankEnv
 
 const THEME_STORAGE_KEY = 'bank-ops-theme'
 const ENV_STORAGE_KEY = 'bank-ops-selected-env'
@@ -26,14 +27,14 @@ function readStoredTheme(): BankTheme {
   return 'light'
 }
 
-function readStoredEnv(): BankEnv {
+function readStoredEnv(): BankEnvScope {
   try {
     const raw = localStorage.getItem(ENV_STORAGE_KEY)
-    if (raw === 'dev' || raw === 'preprod' || raw === 'prod') return raw
+    if (raw === 'all' || raw === 'dev' || raw === 'preprod' || raw === 'prod') return raw
   } catch {
     // Ignore storage read failure.
   }
-  return 'prod'
+  return 'all'
 }
 
 function readStoredAppId(): number | null {
@@ -60,7 +61,7 @@ function applyThemeToDocument(next: BankTheme): void {
 
 export const useAppContextStore = defineStore('appContext', () => {
   const selectedAppId = ref<number | null>(readStoredAppId())
-  const selectedEnv = ref<BankEnv>(readStoredEnv())
+  const selectedEnv = ref<BankEnvScope>(readStoredEnv())
   const authorizedApps = ref<BankApplication[]>([])
   const unreadCount = ref(0)
   const notifications = ref<NotificationItem[]>([])
@@ -84,7 +85,7 @@ export const useAppContextStore = defineStore('appContext', () => {
     }
   }
 
-  function setEnv(env: BankEnv): void {
+  function setEnv(env: BankEnvScope): void {
     selectedEnv.value = env
     try {
       localStorage.setItem(ENV_STORAGE_KEY, env)
@@ -163,6 +164,7 @@ export const useAppContextStore = defineStore('appContext', () => {
 
   function reset(): void {
     selectApp(null)
+    setEnv('all')
     authorizedApps.value = []
     unreadCount.value = 0
     notifications.value = []

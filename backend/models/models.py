@@ -13,12 +13,15 @@ class User(Base):
     username = Column(String(64), unique=True, index=True, nullable=False)
     password_hash = Column(String(256), nullable=False)
     full_name = Column(String(128), default="")
-    role = Column(String(32), default="admin")  # admin / operator / viewer
+    role = Column(String(32), default="viewer")  # admin / operator / viewer
     email = Column(String(128), default="")
     is_active = Column(Boolean, default=True)
     # AAM/OIDC subject. Local accounts keep this NULL; AAM accounts are linked by
     # immutable subject rather than by a mutable username or email claim.
     aam_subject = Column(String(255), unique=True, nullable=True, index=True)
+    # Incremented on password reset/change, disable/enable and role change; embedded in JWTs
+    # and WS tickets so every previously minted credential is rejected immediately.
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime, default=utc_now)
     last_login_at = Column(DateTime, nullable=True)
 
@@ -34,6 +37,8 @@ class ServerAsset(Base):
     auth_type = Column(String(32), default="simulated")  # local / password / key / simulated
     ssh_password = Column(EncryptedText, default="")
     ssh_key = Column(EncryptedText, default="")
+    # SHA256:... fingerprint explicitly confirmed by an admin; empty means connections are refused.
+    ssh_host_key_fingerprint = Column(String(128), nullable=False, default="", server_default="")
     # 中性默认值：未填写的硬件信息保持“未知”，由前端显示为 “—”，
     # SSH 采集成功后可自动回填（只回填空值/0，不覆盖人工填写）。
     group_name = Column(String(64), index=True, default="未分组")
@@ -188,4 +193,6 @@ class AuditLog(Base):
     detail = Column(Text, default="")
     client_ip = Column(String(64), default="127.0.0.1")
     status = Column(String(16), default="success")  # success / failed
+    # The application an entry concerns, when there is one; lets audit logs be filtered per app.
+    app_id = Column(Integer, ForeignKey("applications.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=utc_now, index=True)

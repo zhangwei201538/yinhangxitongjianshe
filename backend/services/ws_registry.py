@@ -32,6 +32,7 @@ class WSConnection:
     pv: str
     websocket: WebSocket
     loop: asyncio.AbstractEventLoop
+    token_version: int = 0
     asset_id: Optional[int] = None
     asset_auth_type: Optional[str] = None
     closing: bool = False

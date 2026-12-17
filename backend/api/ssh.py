@@ -28,7 +28,7 @@ def _authorize_terminal(ticket: str | None, asset_id: int, client_ip: str):
     """
     db = SessionLocal()
     try:
-        identity = consume_ws_ticket(ticket, db)
+        identity = consume_ws_ticket(ticket, db, purpose="ssh", asset_id=int(asset_id))
         if not identity:
             return None, None, "invalid_ticket"
         username = identity.username

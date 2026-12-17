@@ -72,39 +72,44 @@ def test_scheduler_receives_collector_and_retention_tuning():
         "OPS_MAX_LOG_ENTRIES": "2000",
         "OPS_AUDIT_RETENTION_DAYS": "180",
         "OPS_RETENTION_EVERY_TICKS": "60",
-        "OPS_DEMO_MODE": "false",
+        "OPS_SEED_DEMO": "false",
     }
     for key, default in expected.items():
         assert env[key] == f"${{{key}:-{default}}}"
 
 
-def test_celery_worker_receives_demo_mode_like_api_and_scheduler():
+def test_celery_worker_receives_seed_demo_like_api_and_scheduler():
     services = _compose()["services"]
     for name in ("aether-api", "celery-worker", "scheduler"):
-        assert services[name]["environment"]["OPS_DEMO_MODE"] == "${OPS_DEMO_MODE:-false}"
+        assert services[name]["environment"]["OPS_SEED_DEMO"] == "${OPS_SEED_DEMO:-false}"
 
 
-def test_api_and_worker_share_ssh_host_key_policy():
+def test_api_and_worker_share_production_environment():
     services = _compose()["services"]
-    expected = "${OPS_SSH_HOST_KEY_POLICY:-tofu}"
-    assert services["aether-api"]["environment"]["OPS_SSH_HOST_KEY_POLICY"] == expected
-    assert services["celery-worker"]["environment"]["OPS_SSH_HOST_KEY_POLICY"] == expected
+    expected = "${OPS_ENV:-production}"
+    assert services["aether-api"]["environment"]["OPS_ENV"] == expected
+    assert services["celery-worker"]["environment"]["OPS_ENV"] == expected
+    assert services["scheduler"]["environment"]["OPS_ENV"] == expected
+    for name in ("aether-api", "celery-worker", "scheduler"):
+        assert "OPS_SSH_HOST_KEY_POLICY" not in services[name]["environment"]
 
 
-def test_env_example_documents_retention_and_host_key_policy():
+def test_env_example_documents_retention_and_security_defaults():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "OPS_RETENTION_EVERY_TICKS=60" in text
-    assert "OPS_SSH_HOST_KEY_POLICY=tofu" in text
-    assert "tofu" in text and "strict" in text
+    assert "OPS_ENV=production" in text
+    assert "OPS_SEED_DEMO=false" in text
+    assert "OPS_SSH_HOST_KEY_POLICY" not in text
+    assert "OPS_WEBHOOK_ALLOWED_HOSTS=" in text
+    assert "OPS_SMTP_ALLOWED_HOSTS=" in text
     # The collector tuning comment must reflect that compose forwards the values.
     assert "docker-compose passes these to the scheduler service" in text
 
 
-def test_compose_documents_known_hosts_persistence():
+def test_compose_documents_asset_scoped_host_key_storage():
     text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "known_hosts" in text
-    # Persistence must be documented as an opt-in comment, not an enabled mount.
-    assert "Do not enable unless the host file exists" in text
+    assert "fingerprint" in text.lower() and "database" in text.lower()
+    assert "/app/data/known_hosts" not in text
 
 
 def test_dockerignore_excludes_secrets_and_build_inputs():

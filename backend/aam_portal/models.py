@@ -1,0 +1,144 @@
+"""SQLAlchemy models for the standalone AAM Unified Identity & Authentication Center."""
+from __future__ import annotations
+
+from sqlalchemy import Boolean, Column, DateTime, Integer, JSON, String, Text
+
+from backend.core.database import Base
+from backend.core.time_utils import utc_now
+
+
+class AamOidcClient(Base):
+    """Registered OIDC / OAuth2 relying-party subsystem."""
+
+    __tablename__ = "aam_oidc_clients"
+
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(String(96), unique=True, nullable=False, index=True)
+    client_name = Column(String(128), nullable=False)
+    app_code = Column(String(64), nullable=False, default="")
+    client_secret_hash = Column(String(255), nullable=False)
+    redirect_uris = Column(JSON, nullable=False, default=list)
+    grant_types = Column(JSON, nullable=False, default=lambda: ["authorization_code", "refresh_token"])
+    scopes = Column(String(255), nullable=False, default="openid profile email roles")
+    require_pkce = Column(Boolean, nullable=False, default=True)
+    token_auth_method = Column(String(32), nullable=False, default="client_secret_basic")
+    token_ttl_minutes = Column(Integer, nullable=False, default=30)
+    owner = Column(String(64), nullable=False, default="安全运营部")
+    status = Column(String(24), nullable=False, default="active")
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class AamRbacMatrix(Base):
+    """Role-based permission matrix per subsystem / role."""
+
+    __tablename__ = "aam_rbac_matrix"
+
+    id = Column(Integer, primary_key=True, index=True)
+    role_code = Column(String(48), nullable=False, index=True)
+    role_name = Column(String(96), nullable=False)
+    app_code = Column(String(64), nullable=False, default="global", index=True)
+    permissions = Column(JSON, nullable=False, default=list)
+    sod_conflicts = Column(JSON, nullable=False, default=list)
+    description = Column(String(255), nullable=False, default="")
+    updated_by = Column(String(64), nullable=False, default="sec_admin")
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class AamPolicyConfig(Base):
+    """Global MFA and session security policy."""
+
+    __tablename__ = "aam_policy_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    policy_key = Column(String(64), unique=True, nullable=False, default="default")
+    mfa_required = Column(Boolean, nullable=False, default=True)
+    mfa_methods = Column(JSON, nullable=False, default=lambda: ["totp", "usb_key"])
+    pkce_s256_required = Column(Boolean, nullable=False, default=True)
+    session_timeout_minutes = Column(Integer, nullable=False, default=30)
+    idle_lock_minutes = Column(Integer, nullable=False, default=15)
+    max_concurrent_sessions = Column(Integer, nullable=False, default=3)
+    password_rotation_days = Column(Integer, nullable=False, default=90)
+    updated_by = Column(String(64), nullable=False, default="sec_admin")
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class AamSigningKey(Base):
+    """RSA signing keys for RS256 ID tokens and JWKS publication."""
+
+    __tablename__ = "aam_signing_keys"
+
+    id = Column(Integer, primary_key=True, index=True)
+    kid = Column(String(64), unique=True, nullable=False, index=True)
+    algorithm = Column(String(16), nullable=False, default="RS256")
+    public_jwk = Column(JSON, nullable=False)
+    private_pem_encrypted = Column(Text, nullable=False)
+    fingerprint_sha256 = Column(String(64), nullable=False)
+    status = Column(String(24), nullable=False, default="active")  # active | retired
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    rotated_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+
+
+class AamAuthCode(Base):
+    """Single-use OAuth2 / OIDC authorization code with PKCE challenge."""
+
+    __tablename__ = "aam_auth_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(128), unique=True, nullable=False, index=True)
+    client_id = Column(String(96), nullable=False, index=True)
+    redirect_uri = Column(String(512), nullable=False)
+    subject = Column(String(128), nullable=False)
+    username = Column(String(64), nullable=False)
+    display_name = Column(String(128), nullable=False)
+    email = Column(String(128), nullable=False)
+    role = Column(String(32), nullable=False, default="viewer")
+    groups = Column(JSON, nullable=False, default=list)
+    scope = Column(String(255), nullable=False, default="openid profile email")
+    nonce = Column(String(128), nullable=True)
+    code_challenge = Column(String(128), nullable=True)
+    code_challenge_method = Column(String(16), nullable=True)
+    consumed = Column(Boolean, nullable=False, default=False)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+
+
+class AamSession(Base):
+    """Active / revoked AAM SSO sessions."""
+
+    __tablename__ = "aam_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(String(64), unique=True, nullable=False, index=True)
+    subject = Column(String(128), nullable=False, index=True)
+    username = Column(String(64), nullable=False)
+    display_name = Column(String(128), nullable=False)
+    role = Column(String(32), nullable=False, default="viewer")
+    client_id = Column(String(96), nullable=False, default="aam-portal")
+    ip_address = Column(String(64), nullable=False, default="127.0.0.1")
+    user_agent = Column(String(255), nullable=False, default="BankBrowser/1.0")
+    mfa_verified = Column(Boolean, nullable=False, default=True)
+    status = Column(String(24), nullable=False, default="active")  # active | revoked
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(String(64), nullable=True)
+
+
+class AamAuditLog(Base):
+    """Tamper-evident hash-chained login and identity audit log."""
+
+    __tablename__ = "aam_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(48), nullable=False, index=True)
+    actor = Column(String(64), nullable=False)
+    subject = Column(String(128), nullable=False, default="")
+    client_id = Column(String(96), nullable=False, default="")
+    ip_address = Column(String(64), nullable=False, default="127.0.0.1")
+    status = Column(String(24), nullable=False, default="success")  # success | blocked | failed
+    detail = Column(Text, nullable=False, default="")
+    prev_hash = Column(String(64), nullable=False, default="0" * 64)
+    entry_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now)

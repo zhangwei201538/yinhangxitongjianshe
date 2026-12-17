@@ -7,6 +7,7 @@ import { useAuthStore } from './stores/auth'
 import { useUiStore } from './stores/ui'
 import { prefetchBundles } from './utils/prefetch'
 import './styles/main.css'
+import './styles/bank-ops.css'
 
 const app = createApp(App)
 app.use(createPinia())
@@ -15,6 +16,7 @@ const auth = useAuthStore()
 const ui = useUiStore()
 
 setAuthExpiredHandler(() => {
+  if (!auth.isAuthenticated) return
   auth.clearSession()
   ui.notify('登录状态已失效，请重新登录', 'error')
   const current = router.currentRoute.value

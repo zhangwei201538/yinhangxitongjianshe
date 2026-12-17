@@ -16,13 +16,15 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.database import SessionLocal
+from backend.core.redaction import redact_sensitive_text
 from backend.core.time_utils import utc_now
 from backend.models.models import BatchJob, BatchJobResult, ServerAsset
 from backend.services.audit_service import record_audit
 from backend.services.ssh_hostkeys import (
+    SSHHostKeyError,
     create_ssh_client,
     fingerprint,
-    record_host_key_learned,
+    record_host_key_error,
     record_host_key_mismatch,
 )
 from backend.services.ssh_service import SSHCommandTimeout, exec_command_bounded, load_ssh_private_key
@@ -247,7 +249,7 @@ def _execute_paramiko_ssh(
         client = create_ssh_client(
             asset.ip,
             asset.port,
-            on_learned=lambda key: record_host_key_learned(operator, asset.ip, asset.port, key),
+            expected_fingerprint=getattr(asset, "ssh_host_key_fingerprint", ""),
         )
     except Exception as exc:
         return 255, "", f"SSH 主机密钥配置加载失败 ({asset.ip}:{asset.port}): {exc}"
@@ -261,15 +263,26 @@ def _execute_paramiko_ssh(
             "allow_agent": False,
             "look_for_keys": False,
         }
-        if asset.auth_type == "key" and asset.ssh_key:
+        if asset.auth_type == "key":
+            if not asset.ssh_key:
+                return 255, "", "SSH key 资产未配置私钥，拒绝连接"
             connect_kwargs["pkey"] = load_ssh_private_key(asset.ssh_key)
+        elif asset.auth_type == "password":
+            if not asset.ssh_password:
+                return 255, "", "SSH password 资产未配置密码，拒绝连接"
+            connect_kwargs["password"] = asset.ssh_password
         else:
-            connect_kwargs["password"] = asset.ssh_password or ""
+            return 255, "", f"不支持的远程认证类型: {asset.auth_type}"
 
         client.connect(**connect_kwargs)
-        return exec_command_bounded(client, command, timeout)
+        code, stdout, stderr = exec_command_bounded(client, command, timeout)
+        return code, redact_sensitive_text(stdout), redact_sensitive_text(stderr)
     except SSHCommandTimeout:
         return 124, "", f"命令执行超时 (>{timeout}s)"
+    except SSHHostKeyError as exc:
+        record_host_key_error(operator, asset.ip, asset.port, exc)
+        prefix = "SSH 主机密钥未确认" if exc.reason == "unknown" else "SSH 主机密钥不匹配"
+        return 255, "", f"{prefix}，已拒绝连接 ({asset.ip}:{asset.port})"
     except paramiko.BadHostKeyException as exc:
         record_host_key_mismatch(operator, asset.ip, asset.port, exc.expected_key, exc.key)
         return 255, "", (
@@ -277,11 +290,9 @@ def _execute_paramiko_ssh(
             f"期望指纹={fingerprint(exc.expected_key)}; 实际指纹={fingerprint(exc.key)})"
         )
     except paramiko.SSHException as exc:
-        if settings.SSH_HOST_KEY_POLICY == "strict" and "not found in known_hosts" in str(exc):
-            return 255, "", f"未知主机（strict 模式），已拒绝连接 ({asset.ip}:{asset.port})"
-        return 255, "", f"SSH 连接/执行失败 ({asset.ip}:{asset.port}): {exc}"
+        return 255, "", redact_sensitive_text(f"SSH 连接/执行失败 ({asset.ip}:{asset.port}): {exc}")
     except Exception as exc:
-        return 255, "", f"SSH 连接/执行失败 ({asset.ip}:{asset.port}): {exc}"
+        return 255, "", redact_sensitive_text(f"SSH 连接/执行失败 ({asset.ip}:{asset.port}): {exc}")
     finally:
         client.close()
 
@@ -357,8 +368,8 @@ def _run_on_single_asset(asset_snapshot: Dict, command: str, operator: str = "sy
         "ip": a.ip,
         "status": "success" if code == 0 else "failed",
         "exit_code": code,
-        "stdout": out,
-        "stderr": err,
+        "stdout": redact_sensitive_text(out),
+        "stderr": redact_sensitive_text(err),
         "duration_ms": duration_ms,
     }
 
@@ -373,6 +384,7 @@ def _asset_snapshot(asset: ServerAsset) -> Dict:
         "auth_type": asset.auth_type,
         "ssh_password": asset.ssh_password,
         "ssh_key": asset.ssh_key,
+        "ssh_host_key_fingerprint": getattr(asset, "ssh_host_key_fingerprint", "") or "",
         "status": asset.status,
         "cpu_usage": asset.cpu_usage,
         "mem_usage": asset.mem_usage,
@@ -385,14 +397,22 @@ def _asset_snapshot(asset: ServerAsset) -> Dict:
 
 
 def _load_job_context(job_id: int) -> Optional[Dict]:
-    """Short session: read job + assets, mark running, commit, then close."""
+    """Short session: atomically claim pending->running, read job + assets, then close."""
     db: Session = SessionLocal()
     try:
+        claimed = (
+            db.query(BatchJob)
+            .filter(BatchJob.id == job_id, BatchJob.status == "pending")
+            .update({BatchJob.status: "running"}, synchronize_session=False)
+        )
+        db.commit()
+        if not claimed:
+            logger.info("批量任务已被抢占或非 pending 状态，跳过重复执行 job_id=%s", job_id)
+            return None
+
         job = db.query(BatchJob).filter(BatchJob.id == job_id).first()
         if not job:
             return None
-        job.status = "running"
-        db.commit()
 
         target_ids = json.loads(job.target_asset_ids or "[]")
         assets = db.query(ServerAsset).filter(ServerAsset.id.in_(target_ids)).all()
@@ -430,7 +450,7 @@ def _execute_on_hosts(snapshots: List[Dict], command: str, operator: str = "syst
                     "status": "failed",
                     "exit_code": 255,
                     "stdout": "",
-                    "stderr": f"主机执行异常: {exc}"[:4000],
+                    "stderr": redact_sensitive_text(f"主机执行异常: {exc}")[:4000],
                     "duration_ms": 0,
                 }
             )

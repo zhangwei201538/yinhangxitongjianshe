@@ -4,18 +4,18 @@
 
 **Goal:** 将 `ops_control_center`、`ai_release_audit_system_py312` 与 `Boke` 融合成一套单一底座（FastAPI + Vue 3）、前端经 OpenDesign 本地 MCP 统一重塑的银行内部研发、测试、部署、监控与运维一体化平台（一期完整可用闭环）。
 
-**Architecture:** 以 `e:\ops_control_center\ops_control_center` 为唯一代码底座，通过 SQLAlchemy 模型与幂等迁移扩展应用档案、应用级 RBAC/权限申请、三维分层变量（含 `.xlsx` 导入导出）、三环境镜像晋级、测试文档二次比对冻结包、傻瓜式可视化流水线、告警 `@` 协同、独立业务 Wiki 与软件/升级包制品库；前端先由 OpenDesign 本地 MCP 产出统一金融控制台设计系统与核心原型，再重构为「左侧应用菜单 + 上方功能菜单 + 右上角头像权限申请 + CMDB 内新增应用」的统一 Vue 3 应用。
+**Architecture:** 以仓库根目录（AETHER-OPS v3.0）为唯一代码底座，通过 SQLAlchemy 模型与幂等迁移扩展应用档案、应用级 RBAC/权限申请、三维分层变量（含 `.xlsx` 导入导出）、三环境镜像晋级、测试文档二次比对冻结包、傻瓜式可视化流水线、告警 `@` 协同、独立业务 Wiki 与软件/升级包制品库；前端先由 OpenDesign 本地 MCP 产出统一金融控制台设计系统与核心原型，再重构为「左侧应用菜单 + 上方功能菜单 + 右上角头像权限申请 + CMDB 内新增应用」的统一 Vue 3 应用。
 
-**Tech Stack:** Python 3.12, FastAPI, SQLAlchemy 2, Pydantic v2, Celery, Redis, openpyxl, pytest; Vue 3, TypeScript, Vite, Tailwind CSS 3, Pinia, ECharts, Vitest; OpenDesign Local MCP.
+**Tech Stack:** Python 3.11, FastAPI, SQLAlchemy 2, Pydantic v2, Celery, Redis, openpyxl, pytest; Vue 3, TypeScript, Vite, Tailwind CSS 3, Pinia, ECharts, Vitest; OpenDesign Local MCP.
 
-**Spec:** [2026-12-16-bank-unified-ops-platform-design.md](file:///e:/ops_control_center/ops_control_center/docs/superpowers/specs/2026-12-16-bank-unified-ops-platform-design.md)
+**Spec:** [2026-12-16-bank-unified-ops-platform-design.md](../specs/2026-12-16-bank-unified-ops-platform-design.md)
 
 **Repository:** https://github.com/zhangwei201538/yinhangxitongjianshe.git
 
 ## Global Constraints
 
 - 内网离线可用：前端构建期打包所有静态资源，严禁引入外部 CDN 样式/字体/脚本。
-- 唯一底座：所有新能力落地到 `e:\ops_control_center\ops_control_center`，严禁 iframe 拼装 `Boke` 或保留重复入口。
+- 唯一底座：所有新能力落地到 `仓库根目录`，严禁 iframe 拼装 `Boke` 或保留重复入口。
 - 导航与入口位置锁定：**左侧应用菜单**（仅展示「全局视角」与当前用户已授权应用）、**上方功能菜单**（8 大功能域）、**新增应用**位于「基础设施 → CMDB」、**权限申请**位于「右上角用户头像下拉菜单」。
 - 四角色职责分离（SoD）：应用级角色（`dev` / `qa` / `ops` / `viewer`）由 `app_permissions` 权威管理，另设全局 `admin`；同一发布单的开发提交人、测试二次比对签核人、生产审批发布人不得为同一用户。
 - 三环境镜像隔离：`dev` / `preprod` / `prod` 独立配置，严禁手工直推 `prod`；流水线按 `SHA256 Digest` 晋级并随生产带出不可篡改冻结包（必须包含：**变量修改手册**、**本次改造内容**、**对应程序版本包介质**）。
@@ -45,10 +45,10 @@
 ### Task 1: OpenDesign 本地 MCP 银行级统一前端设计系统与核心页面原型
 
 **Files:**
-- Create: `e:\ops_control_center\ops_control_center\docs\UI_DESIGN_V3.md`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\styles\tokens.css`
-- Modify: `e:\ops_control_center\ops_control_center\frontend\src\styles\main.css`
-- Modify: `e:\ops_control_center\ops_control_center\frontend\tailwind.config.js`
+- Create: `docs/UI_DESIGN_V3.md`
+- Create: `frontend/src\styles\tokens.css`
+- Modify: `frontend/src\styles\main.css`
+- Modify: `frontend/tailwind.config.js`
 
 **Interfaces:**
 - Consumes: `docs/superpowers/specs/2026-12-16-bank-unified-ops-platform-design.md`
@@ -65,7 +65,7 @@
   从 OpenDesign 项目中提取确定的色板、圆角、字号、边框与间距 Token，写入 `frontend/src/styles/tokens.css`（定义 `[data-theme="light"]` 默认与 `[data-theme="dark"]` 值班模式），在 `frontend/src/styles/main.css` 引入并同步更新 `frontend/tailwind.config.js`，同时在 `docs/UI_DESIGN_V3.md` 记录设计规范与组件用法。
 
 - [ ] **Step 3: 验证前端构建无样式/类型回归**
-  Run: `cd e:\ops_control_center\ops_control_center\frontend; npm run build`
+  Run: `cd frontend && npm run build`
   Expected: `vite build` 退出码 0，无 CSS/TS 错误。
 
 - [ ] **Step 4: Commit**
@@ -79,12 +79,12 @@
 ### Task 2: 应用档案（CMDB 纳管）、应用级 RBAC 与右上角权限申请审批
 
 **Files:**
-- Create: `e:\ops_control_center\ops_control_center\backend\models\bank_platform.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\core\migrations.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\apps.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\permissions.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\main.py`
-- Test: `e:\ops_control_center\ops_control_center\tests\test_apps_and_permissions.py`
+- Create: `backend/models\bank_platform.py`
+- Modify: `backend/core\migrations.py`
+- Create: `backend/api\apps.py`
+- Create: `backend/api\permissions.py`
+- Modify: `backend/main.py`
+- Test: `tests/test_apps_and_permissions.py`
 
 **Interfaces:**
 - Consumes: `backend/core/database.py` (`Base`, `get_db`), `backend/core/security.py` (`get_current_user`, `require_admin`), `backend/models/models.py` (`User`, `Server`, `AuditLog`)
@@ -101,7 +101,7 @@
   - `test_app_architecture_diagram_and_announcement`：保存 Mermaid 架构图与系统预计更新时间公告，断言读取一致。
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_apps_and_permissions.py -v`
+  Run: `python -m pytest tests/test_apps_and_permissions.py -v`
   Expected: FAIL (`ModuleNotFoundError` / 404).
 
 - [ ] **Step 3: Implement ORM models, idempotent migrations, and `/api/v1/apps` + `/api/v1/permissions`**
@@ -111,7 +111,7 @@
   - 在 `backend/api/apps.py` 实现应用 CRUD、关联服务器、架构图上传（校验 PNG/SVG/JPG 与大小上限）/Mermaid 保存、应用公告 CRUD，并在 `backend/main.py` 注册路由。
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_apps_and_permissions.py -v`
+  Run: `python -m pytest tests/test_apps_and_permissions.py -v`
   Expected: 4 PASSED.
 
 - [ ] **Step 5: Commit**
@@ -125,12 +125,12 @@
 ### Task 3: 分层分级变量管理与 Excel 导入导出
 
 **Files:**
-- Modify: `e:\ops_control_center\ops_control_center\requirements.txt`（追加 `openpyxl>=3.1.0`）
-- Modify: `e:\ops_control_center\ops_control_center\backend\models\bank_platform.py`（增加 `AppVariable`, `VariableImportLog`）
-- Create: `e:\ops_control_center\ops_control_center\backend\services\variable_service.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\variables.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\main.py`
-- Test: `e:\ops_control_center\ops_control_center\tests\test_variables_excel.py`
+- Modify: `requirements.txt`（追加 `openpyxl>=3.1.0`）
+- Modify: `backend/models\bank_platform.py`（增加 `AppVariable`, `VariableImportLog`）
+- Create: `backend/services\variable_service.py`
+- Create: `backend/api\variables.py`
+- Modify: `backend/main.py`
+- Test: `tests/test_variables_excel.py`
 
 **Interfaces:**
 - Consumes: `Application`, `AppServer`, `require_app_role`, `backend/core/crypto.py` (`encrypt_value`, `decrypt_value`)
@@ -147,7 +147,7 @@
   - `test_dev_cannot_directly_edit_prod_env_variable`：验证 `dev` 角色只能维护 `dev` 环境变量或 `version` 版本变量，直接修改 `prod` 环境变量返回 `403`。
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_variables_excel.py -v`
+  Run: `python -m pytest tests/test_variables_excel.py -v`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `variable_service.py` and `/api/v1/variables`**
@@ -156,7 +156,7 @@
   - 实现 `.xlsx` 模板生成、筛选导出、两阶段导入（预检 token + 事务提交 + `VariableImportLog` 审计）。
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_variables_excel.py -v`
+  Run: `python -m pytest tests/test_variables_excel.py -v`
   Expected: 4 PASSED.
 
 - [ ] **Step 5: Commit**
@@ -170,12 +170,12 @@
 ### Task 4: 三环境镜像仓库晋级、测试文档二次比对签核与冻结发布包
 
 **Files:**
-- Modify: `e:\ops_control_center\ops_control_center\backend\models\bank_platform.py`（增加 `ImageRecord`, `ImagePromotion`, `ReleaseBundle`）
-- Create: `e:\ops_control_center\ops_control_center\backend\services\registry_service.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\services\release_bundle_service.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\registries.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\main.py`
-- Test: `e:\ops_control_center\ops_control_center\tests\test_registries_and_bundles.py`
+- Modify: `backend/models\bank_platform.py`（增加 `ImageRecord`, `ImagePromotion`, `ReleaseBundle`）
+- Create: `backend/services\registry_service.py`
+- Create: `backend/services\release_bundle_service.py`
+- Create: `backend/api\registries.py`
+- Modify: `backend/main.py`
+- Test: `tests/test_registries_and_bundles.py`
 
 **Interfaces:**
 - Consumes: `Application`, `AppServer`, `build_variable_change_manual`, `backend/release_audit/auditor.py`
@@ -192,7 +192,7 @@
   - `test_qa_secondary_diff_and_frozen_bundle_contains_three_mandatory_sections`：测试角色基于平台内「分层变量库 + CMDB 资产」执行文档二次比对并签核，断言生成的 `ReleaseBundle` 不可篡改且必须包含：`variable_manual`（变量修改手册）、`change_content`（本次改造内容）、`artifact_media`（对应程序版本包介质含镜像 Digest/安装包 SHA256）。
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_registries_and_bundles.py -v`
+  Run: `python -m pytest tests/test_registries_and_bundles.py -v`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `registry_service.py`, `release_bundle_service.py`, and `/api/v1/registries`**
@@ -201,7 +201,7 @@
   - 实现 `freeze_release_bundle`（自动组装变量修改手册、本次改造内容、程序版本包介质并计算整包 `bundle_sha256`）。
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_registries_and_bundles.py -v`
+  Run: `python -m pytest tests/test_registries_and_bundles.py -v`
   Expected: 3 PASSED.
 
 - [ ] **Step 5: Commit**
@@ -215,11 +215,11 @@
 ### Task 5: 傻瓜式可视化流水线编排与执行引擎（含 SoD 与模拟演练模式）
 
 **Files:**
-- Modify: `e:\ops_control_center\ops_control_center\backend\models\bank_platform.py`（增加 `VisualPipeline`, `PipelineRun`, `PipelineStepRun`）
-- Create: `e:\ops_control_center\ops_control_center\backend\services\visual_pipeline_service.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\pipelines.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\main.py`
-- Test: `e:\ops_control_center\ops_control_center\tests\test_visual_pipelines.py`
+- Modify: `backend/models\bank_platform.py`（增加 `VisualPipeline`, `PipelineRun`, `PipelineStepRun`）
+- Create: `backend/services\visual_pipeline_service.py`
+- Create: `backend/api\pipelines.py`
+- Modify: `backend/main.py`
+- Test: `tests/test_visual_pipelines.py`
 
 **Interfaces:**
 - Consumes: `promote_image`, `run_qa_secondary_diff`, `freeze_release_bundle`, `resolve_effective_variables`, `backend/services/batch_service.py`（现有 Celery/SSH 批量执行）, `AppAnnouncement`
@@ -233,7 +233,7 @@
   - `test_sod_blocks_same_user_from_dev_qa_ops_same_release`（Review Focus #2）：同一用户（即使具多角色或 `admin`）在自己提交的发布单上尝试点击测试签核或生产审批，断言返回 `403` 且提示职责分离阻断。
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_visual_pipelines.py -v`
+  Run: `python -m pytest tests/test_visual_pipelines.py -v`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `visual_pipeline_service.py` and `/api/v1/pipelines`**
@@ -241,7 +241,7 @@
   - 实现门禁状态机（`waiting_qa`, `waiting_approval`, `running`, `succeeded`, `failed`, `rolled_back`）与严格同单 SoD 校验；真实部署复用 Celery/SSH 与标准 K8s/Harbor API，未配置集群时自动走 `simulation` 模式。
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_visual_pipelines.py -v`
+  Run: `python -m pytest tests/test_visual_pipelines.py -v`
   Expected: 2 PASSED.
 
 - [ ] **Step 5: Commit**
@@ -255,14 +255,14 @@
 ### Task 6: 监控告警 `@` 协同、独立业务 Wiki、软件与升级包制品库及银行基线种子数据
 
 **Files:**
-- Modify: `e:\ops_control_center\ops_control_center\backend\models\bank_platform.py`（增加 `AlertCollaboration`, `CollaborationComment`, `Notification`, `WikiPage`, `SoftwarePackage`, `SoftwareDownload`）
-- Create: `e:\ops_control_center\ops_control_center\backend\api\collaborations.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\wiki.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\api\packages.py`
-- Create: `e:\ops_control_center\ops_control_center\backend\services\bank_seed_service.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\services\seed_service.py`
-- Modify: `e:\ops_control_center\ops_control_center\backend\main.py`
-- Test: `e:\ops_control_center\ops_control_center\tests\test_collab_wiki_packages.py`
+- Modify: `backend/models\bank_platform.py`（增加 `AlertCollaboration`, `CollaborationComment`, `Notification`, `WikiPage`, `SoftwarePackage`, `SoftwareDownload`）
+- Create: `backend/api\collaborations.py`
+- Create: `backend/api\wiki.py`
+- Create: `backend/api\packages.py`
+- Create: `backend/services\bank_seed_service.py`
+- Modify: `backend/services\seed_service.py`
+- Modify: `backend/main.py`
+- Test: `tests/test_collab_wiki_packages.py`
 
 **Interfaces:**
 - Consumes: `Application`, `AlertEvent`, `require_app_role`, `AuditLog`
@@ -278,7 +278,7 @@
   - `test_software_package_dual_mode_and_download_audit`（Review Focus #5）：管理员直传小文件自动计算 SHA256 + 登记大文件内网 URL；拒绝 `javascript:` 非法 URL；超 500MB 上传校验返回 `413`；普通用户下载后断言 `software_downloads` 记录审计日志。
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_collab_wiki_packages.py -v`
+  Run: `python -m pytest tests/test_collab_wiki_packages.py -v`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement APIs and `bank_seed_service.py`**
@@ -288,7 +288,7 @@
   - 实现 `bank_seed_service.py` 并在演示/初始化时加载银行预置软件基线与示例应用数据。
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests/test_collab_wiki_packages.py -v`
+  Run: `python -m pytest tests/test_collab_wiki_packages.py -v`
   Expected: 2 PASSED.
 
 - [ ] **Step 5: Commit**
@@ -302,12 +302,12 @@
 ### Task 7: 统一前端壳层重构（左侧应用菜单 + 上方 8 大功能菜单 + 右上角头像权限申请）
 
 **Files:**
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\stores\appContext.ts`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\api\bankPlatform.ts`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\components\PermissionRequestModal.vue`
-- Modify: `e:\ops_control_center\ops_control_center\frontend\src\layouts\AppLayout.vue`
-- Modify: `e:\ops_control_center\ops_control_center\frontend\src\router\index.ts`
-- Test: `e:\ops_control_center\ops_control_center\frontend\tests\layout-navigation.test.ts`
+- Create: `frontend/src\stores\appContext.ts`
+- Create: `frontend/src\api\bankPlatform.ts`
+- Create: `frontend/src\components\PermissionRequestModal.vue`
+- Modify: `frontend/src\layouts\AppLayout.vue`
+- Modify: `frontend/src\router\index.ts`
+- Test: `frontend/tests/layout-navigation.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1 Design Tokens (`tokens.css`), Task 2 `/api/v1/apps` & `/api/v1/permissions`, Task 6 `/api/v1/notifications`
@@ -322,14 +322,14 @@
   - 点击右上角用户头像，断言下拉菜单展示「申请应用权限」「我的权限申请」，点击可打开 `PermissionRequestModal.vue`。
 
 - [ ] **Step 2: Run test to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center\frontend; npm test -- tests/layout-navigation.test.ts`
+  Run: `cd frontend && npm test -- tests/layout-navigation.test.ts`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `appContext.ts`, `bankPlatform.ts`, `PermissionRequestModal.vue`, `AppLayout.vue`, and updated `router/index.ts`**
   严格按照 Task 1 OpenDesign 规范实现双层导航壳层、浅/深主题切换、右上角通知 `@` 徽标与头像权限申请弹窗，并将旧 16 页路由映射到新 8 大功能域路由。
 
 - [ ] **Step 4: Run test and type-check**
-  Run: `cd e:\ops_control_center\ops_control_center\frontend; npm run type-check && npm test -- tests/layout-navigation.test.ts`
+  Run: `cd frontend && npm run type-check && npm test -- tests/layout-navigation.test.ts`
   Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -343,13 +343,13 @@
 ### Task 8: 核心业务域前端落地（应用中心、CMDB 新增应用、研发发布/分层变量 Excel/可视化流水线、镜像仓库）
 
 **Files:**
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\AppCenterView.vue`
-- Modify: `e:\ops_control_center\ops_control_center\frontend\src\views\CmdbView.vue`（增加「+ 新增应用」向导并合并原 `ReleaseAssetsView`）
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\DevReleaseHubView.vue`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\components\VariableManagerPanel.vue`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\components\VisualPipelineBuilder.vue`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\ImageRegistryView.vue`
-- Test: `e:\ops_control_center\ops_control_center\frontend\tests\dev-release-hub.test.ts`
+- Create: `frontend/src\views\AppCenterView.vue`
+- Modify: `frontend/src\views\CmdbView.vue`（增加「+ 新增应用」向导并合并原 `ReleaseAssetsView`）
+- Create: `frontend/src\views\DevReleaseHubView.vue`
+- Create: `frontend/src\components\VariableManagerPanel.vue`
+- Create: `frontend/src\components\VisualPipelineBuilder.vue`
+- Create: `frontend/src\views\ImageRegistryView.vue`
+- Test: `frontend/tests/dev-release-hub.test.ts`
 
 **Interfaces:**
 - Consumes: `useAppContextStore()`, `bankPlatform.ts`, Tasks 2–5 APIs
@@ -362,14 +362,14 @@
   - `CmdbView`：验证「+ 新增应用」弹窗提交后触发 `appContextStore.refreshApps()`。
 
 - [ ] **Step 2: Run test to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center\frontend; npm test -- tests/dev-release-hub.test.ts`
+  Run: `cd frontend && npm test -- tests/dev-release-hub.test.ts`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement all 6 views/components**
   对照 Task 1 OpenDesign 设计稿实现 `AppCenterView.vue`、`CmdbView.vue` 新增应用向导、`DevReleaseHubView.vue`（集成旧 `ReleaseAuditResult.vue` 展示 AI 审核、测试二次比对与冻结包三大件：变量修改手册 / 本次改造内容 / 程序版本包介质）、`VariableManagerPanel.vue`、`VisualPipelineBuilder.vue` 与 `ImageRegistryView.vue`。
 
 - [ ] **Step 4: Run test and type-check**
-  Run: `cd e:\ops_control_center\ops_control_center\frontend; npm run type-check && npm test -- tests/dev-release-hub.test.ts`
+  Run: `cd frontend; npm run type-check && npm test -- tests/dev-release-hub.test.ts`
   Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -383,12 +383,12 @@
 ### Task 9: 协同运维与知识制品前端落地及全量回归验证
 
 **Files:**
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\MonitorCollabView.vue`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\WikiView.vue`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\SoftwarePackagesView.vue`
-- Create: `e:\ops_control_center\ops_control_center\frontend\src\views\GovernanceView.vue`
-- Modify: `e:\ops_control_center\ops_control_center\frontend\src\views\DashboardView.vue`
-- Test: `e:\ops_control_center\ops_control_center\frontend\tests\collab-wiki-packages.test.ts`
+- Create: `frontend/src\views\MonitorCollabView.vue`
+- Create: `frontend/src\views\WikiView.vue`
+- Create: `frontend/src\views\SoftwarePackagesView.vue`
+- Create: `frontend/src\views\GovernanceView.vue`
+- Modify: `frontend/src\views\DashboardView.vue`
+- Test: `frontend/tests/collab-wiki-packages.test.ts`
 
 **Interfaces:**
 - Consumes: `useAppContextStore()`, `bankPlatform.ts`, Tasks 2 & 6 APIs
@@ -401,7 +401,7 @@
   - `SoftwarePackagesView`：验证按分类筛选（开发工具 / 数据库 / 服务器中间件升级包）、展示 SHA256 与管理员双模式入库表单。
 
 - [ ] **Step 2: Run test to verify failure**
-  Run: `cd e:\ops_control_center\ops_control_center\frontend; npm test -- tests/collab-wiki-packages.test.ts`
+  Run: `cd frontend; npm test -- tests/collab-wiki-packages.test.ts`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `MonitorCollabView.vue`, `WikiView.vue`, `SoftwarePackagesView.vue`, `GovernanceView.vue`, and upgrade `DashboardView.vue`**
@@ -410,8 +410,8 @@
 - [ ] **Step 4: Run full backend + frontend regression gates**
   Run:
   ```powershell
-  cd e:\ops_control_center\ops_control_center; .venv\Scripts\python.exe -m pytest tests -q
-  cd e:\ops_control_center\ops_control_center\frontend; npm run type-check; npm test; npm run build
+  python -m pytest tests -q
+  cd frontend; npm run type-check; npm test; npm run build
   ```
   Expected: 后端全部 `pytest` 用例 PASS；前端 `vue-tsc`、`vitest`、`vite build` 全部退出码 0。
 

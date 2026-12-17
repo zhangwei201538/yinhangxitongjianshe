@@ -22,8 +22,11 @@ def _headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _ticket(client: TestClient, token: str) -> str:
-    response = client.post("/api/v1/auth/ws-ticket", headers=_headers(token))
+def _ticket(client: TestClient, token: str, purpose: str = "ssh", asset_id=None) -> str:
+    payload = {"purpose": purpose}
+    if asset_id is not None:
+        payload["asset_id"] = asset_id
+    response = client.post("/api/v1/auth/ws-ticket", headers=_headers(token), json=payload)
     assert response.status_code == 200, response.text
     return response.json()["ticket"]
 
@@ -72,7 +75,7 @@ def test_logout_closes_ssh_ws_and_blocks_further_commands():
     with TestClient(app) as client:
         admin_token = _login(client)
         sim_id = _sim_asset_id(client, admin_token)
-        ticket = _ticket(client, admin_token)
+        ticket = _ticket(client, admin_token, asset_id=sim_id)
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             banner = ws.receive_text()
@@ -101,7 +104,7 @@ def test_disabling_user_closes_ssh_ws():
         username, user_id = _create_user(client, admin_token, "operator", "Str0ng-pass1")
         user_token = _login(client, username, "Str0ng-pass1")
         sim_id = _sim_asset_id(client, admin_token)
-        ticket = _ticket(client, user_token)
+        ticket = _ticket(client, user_token, asset_id=sim_id)
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             assert "AETHER-OPS WEB SSH TERMINAL" in ws.receive_text()
@@ -120,7 +123,7 @@ def test_password_change_closes_ssh_ws():
         username, _ = _create_user(client, admin_token, "operator", "Str0ng-pass1")
         user_token = _login(client, username, "Str0ng-pass1")
         sim_id = _sim_asset_id(client, admin_token)
-        ticket = _ticket(client, user_token)
+        ticket = _ticket(client, user_token, asset_id=sim_id)
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             assert "AETHER-OPS WEB SSH TERMINAL" in ws.receive_text()
@@ -141,7 +144,7 @@ def test_role_downgrade_closes_ssh_ws():
         username, user_id = _create_user(client, admin_token, "operator", "Str0ng-pass1")
         user_token = _login(client, username, "Str0ng-pass1")
         sim_id = _sim_asset_id(client, admin_token)
-        ticket = _ticket(client, user_token)
+        ticket = _ticket(client, user_token, asset_id=sim_id)
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             assert "AETHER-OPS WEB SSH TERMINAL" in ws.receive_text()
@@ -157,7 +160,7 @@ def test_role_downgrade_closes_ssh_ws():
 def test_logout_closes_log_stream_ws():
     with TestClient(app) as client:
         admin_token = _login(client)
-        ticket = _ticket(client, admin_token)
+        ticket = _ticket(client, admin_token, purpose="logs")
 
         with client.websocket_connect(f"/api/v1/observability/ws/logs?ticket={ticket}") as ws:
             logout = client.post("/api/v1/auth/logout", headers=_headers(admin_token))
@@ -172,7 +175,7 @@ def test_disabling_user_closes_log_stream_ws():
         admin_token = _login(client)
         username, user_id = _create_user(client, admin_token, "operator", "Str0ng-pass1")
         user_token = _login(client, username, "Str0ng-pass1")
-        ticket = _ticket(client, user_token)
+        ticket = _ticket(client, user_token, purpose="logs")
 
         with client.websocket_connect(f"/api/v1/observability/ws/logs?ticket={ticket}") as ws:
             disabled = client.put(
@@ -191,7 +194,7 @@ def test_epoch_bump_from_another_worker_blocks_next_message():
         username, _ = _create_user(client, admin_token, "operator", "Str0ng-pass1")
         user_token = _login(client, username, "Str0ng-pass1")
         sim_id = _sim_asset_id(client, admin_token)
-        ticket = _ticket(client, user_token)
+        ticket = _ticket(client, user_token, asset_id=sim_id)
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             assert "AETHER-OPS WEB SSH TERMINAL" in ws.receive_text()
@@ -211,7 +214,7 @@ def test_periodic_revalidation_closes_out_of_band_disabled_user(monkeypatch):
         username, _ = _create_user(client, admin_token, "operator", "Str0ng-pass1")
         user_token = _login(client, username, "Str0ng-pass1")
         sim_id = _sim_asset_id(client, admin_token)
-        ticket = _ticket(client, user_token)
+        ticket = _ticket(client, user_token, asset_id=sim_id)
 
         with client.websocket_connect(f"/ws/ssh/{sim_id}?ticket={ticket}") as ws:
             assert "AETHER-OPS WEB SSH TERMINAL" in ws.receive_text()

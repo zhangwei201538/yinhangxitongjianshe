@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-16
 - **状态**：待评审确认
-- **基座仓库**：`e:\ops_control_center\ops_control_center`（AETHER-OPS v2.6）
+- **基座仓库**：当前仓库（AETHER-OPS v3.0）
 - **远端代码仓库**：https://github.com/zhangwei201538/yinhangxitongjianshe.git
 - **融合来源**：
   1. `ops_control_center`（FastAPI + SQLAlchemy + Celery + Vue 3 / Vite / Tailwind / Pinia / ECharts）

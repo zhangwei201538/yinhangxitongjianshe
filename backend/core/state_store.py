@@ -95,6 +95,13 @@ class MemoryStateStore:
             self._windows.pop(key, None)
             return existed
 
+    def pop(self, key: str) -> Optional[str]:
+        """Atomically read and remove one value (used for single-use WS tickets)."""
+        with self._lock:
+            value = self._prune_value(key)
+            self._values.pop(key, None)
+            return value
+
     def _prune_window(self, key: str, window_seconds: int) -> List[float]:
         now = time.time()
         items = [timestamp for timestamp in self._windows.get(key, []) if now - timestamp < window_seconds]
@@ -198,6 +205,18 @@ class RedisStateStore:
 
     def delete(self, key: str) -> bool:
         return bool(self._run("delete", key))
+
+    def pop(self, key: str) -> Optional[str]:
+        """Atomically GET+DEL. Falls back to a Lua script when GETDEL is unavailable."""
+        try:
+            value = self._client.getdel(key)
+            return value
+        except AttributeError:
+            script = "local v=redis.call('GET',KEYS[1]); if v then redis.call('DEL',KEYS[1]) end; return v"
+            return self._run("eval", script, 1, key)
+        except self._redis_errors as exc:
+            self._degrade("pop", exc)
+            return self._fallback.pop(key)
 
     def increment_window(self, key: str, window_seconds: int) -> int:
         now = time.time()

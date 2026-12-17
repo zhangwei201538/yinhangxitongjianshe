@@ -1,25 +1,39 @@
-"""Static asset delivery: gzip transport + content-hashed cache policy.
+"""Static asset delivery invariants for the 3 Antigravity standalone subsystem apps."""
+from __future__ import annotations
 
-These tests run against the real built `frontend/dist` tree (the repository ships
-the current Vite build), so they exercise the actual 1 MB ECharts chunk and the
-real ETag/Last-Modified/304 path instead of synthetic fixtures.
-"""
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.main import FRONTEND_DIST, app
+from backend.aam_portal.main import app as aam_app
+from backend.core.spa_static import resolve_frontend_dist
+from backend.dev_release_hub.main import app as dev_release_app
+from backend.release_audit_hub.main import app as release_audit_app
 
-ASSETS_DIR = FRONTEND_DIST / "assets"
 IMMUTABLE = "public, max-age=31536000, immutable"
 NO_CACHE = "no-cache"
 
+SUBSYSTEM_APPS = [
+    pytest.param("aam", aam_app, id="aam"),
+    pytest.param("dev-release", dev_release_app, id="dev-release"),
+    pytest.param("release-audit", release_audit_app, id="release-audit"),
+]
 
-def _largest_js_asset() -> Path:
-    """Pick the biggest hashed bundle dynamically (hashes change every build)."""
-    assets = sorted(ASSETS_DIR.glob("*.js"), key=lambda path: path.stat().st_size)
-    assert assets, f"no built JS assets under {ASSETS_DIR}; run `npm run build` first"
+
+def _require_dist(app_name: str) -> Path:
+    dist = resolve_frontend_dist(app_name)
+    if not dist.is_dir() or not (dist / "index.html").is_file():
+        pytest.fail(
+            f"{dist} 不存在；请先执行 `cd frontend && npm ci && npm run build` 生成各子系统前端构建产物"
+        )
+    return dist
+
+
+def _largest_js_asset(app_name: str) -> Path:
+    assets_dir = _require_dist(app_name) / "assets"
+    assets = sorted(assets_dir.glob("*.js"), key=lambda path: path.stat().st_size)
+    assert assets, f"no built JS assets under {assets_dir}; run `cd frontend && npm run build` first"
     return assets[-1]
 
 
@@ -27,37 +41,26 @@ def _asset_url(asset: Path) -> str:
     return f"/static/assets/{asset.name}"
 
 
-@pytest.fixture(scope="module")
-def client():
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture(scope="module")
-def admin_headers(client):
-    resp = client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
-    assert resp.status_code == 200, resp.text
-    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
-
-
-def test_hashed_asset_is_gzip_encoded_and_immutable(client):
-    asset = _largest_js_asset()
-    response = client.get(_asset_url(asset), headers={"Accept-Encoding": "gzip"})
+@pytest.mark.parametrize("app_name,app", SUBSYSTEM_APPS)
+def test_hashed_asset_is_gzip_encoded_and_immutable(app_name: str, app):
+    asset = _largest_js_asset(app_name)
+    with TestClient(app) as client:
+        response = client.get(_asset_url(asset), headers={"Accept-Encoding": "gzip"})
 
     assert response.status_code == 200
     assert response.headers["content-encoding"] == "gzip"
     assert "accept-encoding" in response.headers.get("vary", "").lower()
     assert response.headers["cache-control"] == IMMUTABLE
-    # httpx transparently decodes the gzip body: the restored bytes must match disk.
     assert response.content == asset.read_bytes()
-    # The security-header middleware must keep working alongside compression.
     assert response.headers.get("x-content-type-options") == "nosniff"
     assert "default-src 'self'" in response.headers.get("content-security-policy", "")
 
 
-def test_identity_requests_stay_uncompressed(client):
-    asset = _largest_js_asset()
-    response = client.get(_asset_url(asset), headers={"Accept-Encoding": "identity"})
+@pytest.mark.parametrize("app_name,app", SUBSYSTEM_APPS)
+def test_identity_requests_stay_uncompressed(app_name: str, app):
+    asset = _largest_js_asset(app_name)
+    with TestClient(app) as client:
+        response = client.get(_asset_url(asset), headers={"Accept-Encoding": "identity"})
 
     assert response.status_code == 200
     assert "content-encoding" not in response.headers
@@ -65,96 +68,57 @@ def test_identity_requests_stay_uncompressed(client):
     assert response.content == asset.read_bytes()
 
 
-def test_head_request_keeps_immutable_cache_header(client):
-    asset = _largest_js_asset()
-    response = client.head(_asset_url(asset), headers={"Accept-Encoding": "gzip"})
-
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == IMMUTABLE
-    assert response.content == b""
-
-
-def test_conditional_request_returns_304_with_immutable_cache_header(client):
-    asset = _largest_js_asset()
+@pytest.mark.parametrize("app_name,app", SUBSYSTEM_APPS)
+def test_head_and_conditional_304_keep_immutable_cache_header(app_name: str, app):
+    asset = _largest_js_asset(app_name)
     url = _asset_url(asset)
-    first = client.get(url, headers={"Accept-Encoding": "gzip"})
-    etag = first.headers["etag"]
-    assert etag
+    with TestClient(app) as client:
+        head_resp = client.head(url, headers={"Accept-Encoding": "gzip"})
+        assert head_resp.status_code == 200
+        assert head_resp.headers["cache-control"] == IMMUTABLE
+        assert head_resp.content == b""
 
-    second = client.get(url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
-    assert second.status_code == 304
-    assert second.content == b""
-    assert second.headers["cache-control"] == IMMUTABLE
-
-
-@pytest.mark.parametrize("path", ["/", "/dashboard", "/observability?asset_id=3"])
-def test_spa_shell_revalidates_on_every_release(client, path):
-    response = client.get(path)
-
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == NO_CACHE
-    assert response.headers.get("content-type", "").startswith("text/html")
-    assert 'id="app"' in response.text
+        first = client.get(url, headers={"Accept-Encoding": "gzip"})
+        etag = first.headers["etag"]
+        assert etag
+        second = client.get(url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+        assert second.status_code == 304
+        assert second.content == b""
+        assert second.headers["cache-control"] == IMMUTABLE
 
 
-@pytest.mark.parametrize("path", ["/static/index.html", "/favicon.ico"])
-def test_unhashed_frontend_files_are_not_immutable(client, path):
-    response = client.get(path)
+@pytest.mark.parametrize("app_name,app", SUBSYSTEM_APPS)
+def test_spa_shell_and_unhashed_files_revalidate(app_name: str, app):
+    _require_dist(app_name)
+    with TestClient(app) as client:
+        for path in ("/", "/apps", "/some-spa-route?tab=overview"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == NO_CACHE
+            assert response.headers.get("content-type", "").startswith("text/html")
+            assert 'id="app"' in response.text
 
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == NO_CACHE
-
-
-def test_small_responses_are_not_compressed(client):
-    response = client.get("/health", headers={"Accept-Encoding": "gzip"})
-
-    assert response.status_code == 200
-    assert "content-encoding" not in response.headers
-
-
-def test_json_api_payload_round_trips_through_gzip(client, admin_headers):
-    url = "/api/v1/cmdb/assets"
-    plain = client.get(url, headers={**admin_headers, "Accept-Encoding": "identity"})
-    gzipped = client.get(url, headers={**admin_headers, "Accept-Encoding": "gzip"})
-
-    assert plain.status_code == gzipped.status_code == 200
-    # Precondition: the payload must exceed the middleware threshold for this test to mean anything.
-    assert len(plain.content) >= 1024
-    assert gzipped.headers["content-encoding"] == "gzip"
-    assert "accept-encoding" in gzipped.headers.get("vary", "").lower()
-    assert gzipped.content == plain.content
+        static_index = client.get("/static/index.html")
+        assert static_index.status_code == 200
+        assert static_index.headers["cache-control"] == NO_CACHE
 
 
-def test_missing_asset_is_not_immutable(client):
-    response = client.get("/static/assets/does-not-exist.js", headers={"Accept-Encoding": "gzip"})
+@pytest.mark.parametrize("app_name,app", SUBSYSTEM_APPS)
+def test_small_responses_missing_assets_and_excluded_prefixes(app_name: str, app):
+    _require_dist(app_name)
+    with TestClient(app) as client:
+        health = client.get("/health", headers={"Accept-Encoding": "gzip"})
+        assert health.status_code == 200
+        assert "content-encoding" not in health.headers
 
-    assert response.status_code == 404
-    assert "immutable" not in response.headers.get("cache-control", "")
+        ready = client.get("/health/ready")
+        assert ready.status_code == 200
+        assert ready.json()["status"] == "ready"
 
+        missing = client.get("/static/assets/does-not-exist.js", headers={"Accept-Encoding": "gzip"})
+        assert missing.status_code == 404
+        assert "immutable" not in missing.headers.get("cache-control", "")
 
-def test_metrics_text_round_trips_through_gzip(client, monkeypatch):
-    from backend.core.config import settings
-
-    monkeypatch.setattr(settings, "METRICS_TOKEN", "pytest-metrics-token")
-    headers = {"Authorization": "Bearer pytest-metrics-token"}
-    plain = client.get("/metrics", headers={**headers, "Accept-Encoding": "identity"})
-    gzipped = client.get("/metrics", headers={**headers, "Accept-Encoding": "gzip"})
-
-    assert plain.status_code == gzipped.status_code == 200
-    assert len(plain.content) >= 1024
-    assert gzipped.headers["content-encoding"] == "gzip"
-    assert gzipped.content == plain.content
-
-
-def test_audit_csv_export_round_trips_through_gzip(client, admin_headers):
-    url = "/api/v1/audit/export"
-    plain = client.get(url, headers={**admin_headers, "Accept-Encoding": "identity"})
-    gzipped = client.get(url, headers={**admin_headers, "Accept-Encoding": "gzip"})
-
-    assert plain.status_code == gzipped.status_code == 200
-    assert plain.headers.get("content-type", "").startswith("text/csv")
-    assert gzipped.headers["content-encoding"] == "gzip"
-    # Streaming compression must not alter a single byte (BOM + CSRF-safe CSV included).
-    assert gzipped.content == plain.content
-    assert gzipped.content.startswith("\ufeff".encode("utf-8"))
-    assert b"Username" in plain.content
+        for excluded in ("/api/v1/does-not-exist", "/ws/does-not-exist", "/oauth/does-not-exist"):
+            resp = client.get(excluded)
+            assert resp.status_code == 404

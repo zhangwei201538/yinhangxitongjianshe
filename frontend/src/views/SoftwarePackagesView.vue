@@ -326,7 +326,7 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
           @click="openAddModal"
         >
           <Plus class="h-3.5 w-3.5" />
-          <span>+ 登记/上传软件包</span>
+          <span>登记/上传软件包</span>
         </button>
       </template>
     </PageHeader>

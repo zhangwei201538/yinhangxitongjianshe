@@ -127,7 +127,14 @@ def _resolve_host_addresses(hostname: str, port: int) -> List[str]:
     return [str(info[4][0]) for info in infos]
 
 
-def _is_prohibited_address(raw: str) -> bool:
+_ALWAYS_BLOCKED_ADDRESSES = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+}
+
+
+def _is_prohibited_address(raw: str, *, allow_private: bool = False) -> bool:
     """Reject any address that is not a globally routable public address.
 
     `is_global` covers loopback/private/link-local/reserved/unspecified as well
@@ -140,12 +147,58 @@ def _is_prohibited_address(raw: str) -> bool:
     address = ipaddress.ip_address(raw)
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
+    # Link-local/metadata/multicast/unspecified/reserved are never valid outbound targets,
+    # even for explicitly allowlisted enterprise hosts.
+    if (
+        address in _ALWAYS_BLOCKED_ADDRESSES
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address.is_reserved
+    ):
+        return True
+    if allow_private:
+        # Exact allowlist match: enterprise private/loopback destinations are permitted,
+        # while the always-blocked classes above remain forbidden.
+        return False
     if isinstance(address, ipaddress.IPv4Address):
         # Version-independent CGNAT guard (older Python releases disagree on
         # whether 100.64.0.0/10 counts as global).
         if address in ipaddress.ip_network("100.64.0.0/10"):
             return True
-    return bool(address.is_multicast or not address.is_global)
+    return bool(not address.is_global)
+
+
+def _host_port_in_allowlist(hostname: str, port: int, entries: Sequence[str]) -> bool:
+    """Match exact host entries (optionally ``host:port``) from an explicit allowlist."""
+    target_host = (hostname or "").strip().strip("[]").lower()
+    if not target_host:
+        return False
+    try:
+        target_port = int(port)
+    except (TypeError, ValueError):
+        return False
+    for raw in entries or ():
+        entry = str(raw).strip().lower()
+        if not entry:
+            continue
+        entry_host = entry
+        entry_port: Optional[int] = None
+        if entry.startswith("["):
+            end = entry.find("]")
+            if end > 0:
+                entry_host = entry[1:end]
+                rest = entry[end + 1 :]
+                if rest.startswith(":") and rest[1:].isdigit():
+                    entry_port = int(rest[1:])
+        elif entry.count(":") == 1:
+            maybe_host, maybe_port = entry.rsplit(":", 1)
+            if maybe_port.isdigit():
+                entry_host, entry_port = maybe_host, int(maybe_port)
+        entry_host = entry_host.strip("[]")
+        if target_host == entry_host and (entry_port is None or entry_port == target_port):
+            return True
+    return False
 
 
 def _order_addresses(addresses: Sequence[str]) -> List[str]:
@@ -170,7 +223,7 @@ def _order_addresses(addresses: Sequence[str]) -> List[str]:
 
 
 def _validate_public_target(
-    hostname: str, port: int, kind: str
+    hostname: str, port: int, kind: str, *, allow_private: bool = False
 ) -> Tuple[bool, str, Optional[List[str]]]:
     """SSRF guard: the target must resolve exclusively to public addresses.
 
@@ -191,11 +244,11 @@ def _validate_public_target(
         return False, f"{kind} 目标无法解析（仅允许公网地址）", None
     for raw in addresses:
         try:
-            prohibited = _is_prohibited_address(raw)
+            prohibited = _is_prohibited_address(raw, allow_private=allow_private)
         except ValueError:
             prohibited = True
         if prohibited:
-            return False, f"{kind} 目标地址不允许（仅允许公网地址）", None
+            return False, f"{kind} 目标地址不允许（仅允许公网地址或显式 allowlist 的内网目标）", None
     ordered = _order_addresses(addresses)
     if not ordered:
         return False, f"{kind} 目标无法解析（仅允许公网地址）", None
@@ -215,9 +268,17 @@ def _validate_webhook_url(url: str) -> Tuple[bool, str, Optional[Tuple[str, str,
         port = parsed.port or (443 if scheme == "https" else 80)
     except ValueError:
         return False, "Webhook URL 格式无效", None
-    if scheme not in ("http", "https"):
-        return False, "Webhook URL 仅支持 http/https 协议", None
-    ok, reason, ips = _validate_public_target(hostname, port, "Webhook")
+    scheme_allowed = scheme == "https" or (
+        scheme == "http"
+        and settings.ALLOW_INSECURE_WEBHOOK_DEV
+        and not settings.is_production()
+    )
+    if not scheme_allowed:
+        return False, "Webhook URL 仅支持 https 协议（本地开发例外需显式开启开关）", None
+    allowlisted = _host_port_in_allowlist(hostname, port, settings.WEBHOOK_ALLOWED_HOSTS)
+    ok, reason, ips = _validate_public_target(
+        hostname, port, "Webhook", allow_private=allowlisted
+    )
     if not ok or not ips:
         return False, reason, None
     return True, "", (scheme, hostname, port, ips)
@@ -237,6 +298,22 @@ def _pinned_url(url: str, scheme: str, ip: str, port: int) -> str:
         userinfo = parsed.netloc.rsplit("@", 1)[0] + "@"
     netloc = userinfo + (host_literal if port == default_port else f"{host_literal}:{port}")
     return urlunparse(parsed._replace(netloc=netloc, fragment=""))
+
+
+class ResponseTooLargeError(RuntimeError):
+    """Webhook response exceeded the configured byte budget."""
+
+
+class _BoundedResponse:
+    def __init__(self, status_code: int, content: bytes, headers=None) -> None:
+        self.status_code = status_code
+        self.content = content
+        self.headers = headers or {}
+
+    def json(self):
+        import json as _json
+
+        return _json.loads(self.content.decode("utf-8", errors="replace"))
 
 
 def _post_json_pinned(
@@ -264,15 +341,40 @@ def _post_json_pinned(
     host_header = host_literal if port == default_port else f"{host_literal}:{port}"
     extensions = {"sni_hostname": hostname} if scheme == "https" else {}
     last_exc: Optional[Exception] = None
+    max_bytes = max(1, int(settings.WEBHOOK_MAX_RESPONSE_BYTES))
+    timeout = float(max(1, int(settings.WEBHOOK_TIMEOUT_SECONDS)))
     for candidate in (ip, *fallback_ips):
         try:
-            with httpx.Client(timeout=5.0, follow_redirects=False, trust_env=False) as client:
-                return client.post(
-                    _pinned_url(url, scheme, candidate, port),
+            with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                pinned = _pinned_url(url, scheme, candidate, port)
+                # The real client streams the response so an oversized body is never buffered
+                # unbounded in memory. Lightweight test doubles may only implement post().
+                if hasattr(client, "stream") and hasattr(client, "_transport"):
+                    with client.stream(
+                        "POST",
+                        pinned,
+                        json=payload,
+                        headers={"Host": host_header},
+                        extensions=extensions,
+                    ) as response:
+                        chunks = bytearray()
+                        for chunk in response.iter_bytes():
+                            chunks.extend(chunk)
+                            if len(chunks) > max_bytes:
+                                raise ResponseTooLargeError("webhook response exceeded size limit")
+                        return _BoundedResponse(
+                            response.status_code, bytes(chunks), getattr(response, "headers", {})
+                        )
+                response = client.post(
+                    pinned,
                     json=payload,
                     headers={"Host": host_header},
                     extensions=extensions,
                 )
+                content = getattr(response, "content", None)
+                if content is not None and len(content) > max_bytes:
+                    raise ResponseTooLargeError("webhook response exceeded size limit")
+                return response
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             # Only failures before an HTTP exchange may be retried on another
             # validated IP; a ReadTimeout means the peer may already have the
@@ -357,6 +459,32 @@ def _enabled_rule_channels(db: Session, rule: AlertRule) -> List[NotificationCha
     )
 
 
+def _notify_with_retry(fn, *, max_attempts: int = 2, retry_delay: float = 0.1) -> Tuple[bool, str]:
+    """Run a channel send with bounded retry for transient connect/5xx failures."""
+    last_info = ""
+    for attempt in range(max_attempts):
+        try:
+            ok, info = fn()
+        except (httpx.ConnectError, httpx.ConnectTimeout, OSError, smtplib.SMTPException) as exc:
+            last_info = _safe_dispatch_error(exc)
+            if attempt + 1 < max_attempts:
+                time.sleep(retry_delay)
+                continue
+            return False, last_info
+        except Exception as exc:
+            # Never retry ReadTimeout (peer may already have processed POST) or unexpected bugs.
+            return False, _safe_dispatch_error(exc)
+        if ok:
+            return True, info
+        last_info = info
+        # Retry only on transient 5xx responses, not 4xx / API errcode / config / SSRF errors.
+        if info.startswith("HTTP 5") and attempt + 1 < max_attempts:
+            time.sleep(retry_delay)
+            continue
+        return False, info
+    return False, last_info
+
+
 def notify_alert_resolved(
     db: Session,
     event: AlertEvent,
@@ -405,13 +533,13 @@ def notify_alert_resolved(
         summary: List[str] = []
         for channel in _enabled_rule_channels(db, rule):
             try:
-                ok, _info = dispatch_notification(channel, title, message)
-            except Exception:
+                ok, info = dispatch_notification(channel, title, message)
+            except Exception as exc:
                 logger.error(
                     "恢复通知发送异常 channel=%s event=%s", channel.name, event.id, exc_info=True
                 )
-                ok = False
-            summary.append(f"{channel.name}({'OK' if ok else 'FAIL'})")
+                ok, info = False, _safe_dispatch_error(exc)
+            summary.append(f"{channel.name}(OK)" if ok else f"{channel.name}(FAIL)[{info}]")
 
         line = "恢复通知: " + (", ".join(summary) if summary else "无可用渠道（未绑定或已停用）")
         existing = event.dispatch_status or ""
@@ -448,7 +576,7 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
 
     Delivery is only reported as successful when the HTTP response is 2xx (and,
     for robot APIs, `errcode == 0`). Dry-run "success" is strictly limited to
-    OPS_DEMO_MODE; non-demo installs report real configuration or delivery errors.
+    OPS_SEED_DEMO; production/non-demo installs report real configuration or delivery errors.
     """
     try:
         cfg = json.loads(channel.config_json or "{}")
@@ -464,7 +592,7 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
     if ctype not in ("email", *_HTTP_CHANNEL_TYPES):
         return False, f"不支持的通知渠道类型: {ctype}"
 
-    if settings.DEMO_MODE and _is_demo_placeholder(ctype, url, smtp_host):
+    if settings.SEED_DEMO and _is_demo_placeholder(ctype, url, smtp_host):
         if ctype == "email":
             return True, f"[模拟邮件发送成功] {channel.name} -> {cfg.get('recipients', [])}"
         return True, f"[模拟分发成功:{ctype}] {channel.name}"
@@ -476,7 +604,18 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
             smtp_port = int(cfg.get("smtp_port", 465))
         except (TypeError, ValueError):
             return False, "SMTP 端口无效"
-        ok, reason, resolved_ips = _validate_public_target(smtp_host, smtp_port, "SMTP")
+        try:
+            allowed_ports = {int(p) for p in settings.SMTP_ALLOWED_PORTS}
+        except (TypeError, ValueError):
+            allowed_ports = set()
+        if smtp_port not in allowed_ports:
+            return False, "SMTP 端口不在 OPS_SMTP_ALLOWED_PORTS 允许列表"
+        smtp_allowlisted = _host_port_in_allowlist(
+            smtp_host, smtp_port, settings.SMTP_ALLOWED_HOSTS
+        )
+        ok, reason, resolved_ips = _validate_public_target(
+            smtp_host, smtp_port, "SMTP", allow_private=smtp_allowlisted
+        )
         if not ok or not resolved_ips:
             return False, reason
         try:
@@ -491,12 +630,14 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
             if len(resolved_ips) > 1:
                 smtp_target["fallback_ips"] = resolved_ips[1:]
             with _PinnedSMTP_SSL(
-                smtp_host, smtp_port, **smtp_target, timeout=5
+                smtp_host, smtp_port, **smtp_target, timeout=float(max(1, settings.WEBHOOK_TIMEOUT_SECONDS))
             ) as server:
                 if cfg.get("username") and cfg.get("password"):
                     server.login(cfg["username"], cfg["password"])
                 server.sendmail(sender, recipients, msg.as_string())
             return True, "SMTP OK"
+        except (OSError, smtplib.SMTPException) as exc:
+            return False, _safe_dispatch_error(exc)
         except Exception as exc:
             return False, _safe_dispatch_error(exc)
 
@@ -516,40 +657,22 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
         if secret:
             url = _dingtalk_signed_url(url, secret)
         payload = {"msgtype": "markdown", "markdown": {"title": title, "text": f"### {title}\n{message}"}}
-        try:
-            # Redirects are never followed automatically: a 3xx counts as failure,
-            # so a public URL cannot bounce the request to an internal target.
-            resp = _post_json_pinned(
-                url,
-                payload,
-                **pinned_kwargs,
-            )
-            return _interpret_http_response(resp)
-        except Exception as exc:
-            return False, _safe_dispatch_error(exc)
+        # Redirects are never followed automatically: a 3xx counts as failure,
+        # so a public URL cannot bounce the request to an internal target.
+        return _notify_with_retry(
+            lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs))
+        )
 
     if ctype == "wecom":
         payload = {"msgtype": "markdown", "markdown": {"content": f"**{title}**\n{message}"}}
-        try:
-            resp = _post_json_pinned(
-                url,
-                payload,
-                **pinned_kwargs,
-            )
-            return _interpret_http_response(resp)
-        except Exception as exc:
-            return False, _safe_dispatch_error(exc)
+        return _notify_with_retry(
+            lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs))
+        )
 
     payload = {"title": title, "message": message, "timestamp": utc_iso_z(utc_now())}
-    try:
-        resp = _post_json_pinned(
-            url,
-            payload,
-            **pinned_kwargs,
-        )
-        return _interpret_http_response(resp)
-    except Exception as exc:
-        return False, _safe_dispatch_error(exc)
+    return _notify_with_retry(
+        lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs))
+    )
 
 
 def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
@@ -636,14 +759,9 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                     if (now - first_seen).total_seconds() < for_seconds:
                         continue
 
-                # Denoise window check: reuse the preloaded open_events index instead
-                # of issuing one query per (rule, asset).
-                window_start = now - timedelta(seconds=rule.denoise_window_seconds or 180)
-                existing = any(
-                    ev.fired_at is not None and ev.fired_at >= window_start
-                    for ev in open_events.get((rule.id, asset.id), [])
-                )
-                if existing:
+                # State machine: while an event for (rule, asset) is still firing or
+                # acknowledged, never create a duplicate even if denoise_window_seconds expired.
+                if open_events.get((rule.id, asset.id)):
                     continue
 
                 unit = "%" if rule.metric in ("cpu_usage", "mem_usage", "disk_usage") else ""
@@ -669,6 +787,7 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                     fired_at=now,
                 )
                 db.add(event)
+                open_events.setdefault((rule.id, asset.id), []).append(event)
                 rule_events.append(event)
                 pending_triggers.append((event, rule, ch_ids, asset, val))
 
@@ -684,13 +803,13 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                     for cid in ids:
                         ch = channels_map.get(cid)
                         if ch:
-                            ok, _info = dispatch_notification(
+                            ok, info = dispatch_notification(
                                 ch,
                                 f"[{rule_obj.severity.upper()}] {rule_obj.name}",
                                 f"节点: {asset_obj.hostname} ({asset_obj.ip})\n"
                                 f"指标: {rule_obj.metric}={val} (阈值 {rule_obj.operator} {rule_obj.threshold})",
                             )
-                            dispatched_names.append(f"{ch.name}({'OK' if ok else 'FAIL'})")
+                            dispatched_names.append(f"{ch.name}(OK)" if ok else f"{ch.name}(FAIL)[{info}]")
                     event.dispatch_status = "已分发: " + (
                         ", ".join(dispatched_names) if dispatched_names else "仅站内告警"
                     )

@@ -1,36 +1,321 @@
-"""傻瓜式可视化流水线编排与执行引擎（含同单职责分离 SoD 门禁 + 本地模拟演练模式）。"""
+"""傻瓜式可视化流水线编排与执行引擎（含同单职责分离 SoD 门禁 + 本地模拟演练模式）。
+
+步骤的实际执行在 ``backend.services.executors``：引擎只负责排序、门禁与记录，不替任何步骤编造结果。
+"""
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 import json
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from backend.core.config import settings
+from backend.core.database import SessionLocal
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
-    AppAnnouncement,
-    AppServer,
+    AppPermission,
     Application,
     ImageRecord,
+    Notification,
     PipelineRun,
     PipelineStepRun,
     ReleaseBundle,
     VisualPipeline,
 )
-from backend.models.models import ServerAsset, User
-from backend.services.registry_service import promote_image, register_dev_image
+from backend.models.models import User
+from backend.services.audit_service import record_audit
+from backend.services.command_guard import assess_command
+from backend.services.executors import (
+    EXECUTOR_SIMULATION,
+    build_runtime_context,
+    get_executor,
+    not_configured_outcome,
+    safe_json_loads,
+)
+from backend.services.executors.base import manual_output
 from backend.services.release_bundle_service import (
     _redact_secrets_in_text,
     freeze_release_bundle,
+    redact_change_doc,
     run_qa_secondary_diff,
     serialize_release_bundle,
 )
-from backend.services.variable_service import resolve_effective_variables
+
+logger = logging.getLogger("uvicorn.error")
 
 VALID_EXECUTION_MODES = {"simulation", "live"}
+
+# 回滚只对已结束的发布单开放：进行中的发布应先取消，等待门禁的发布应由门禁方处理。
+ROLLBACKABLE_RUN_STATUSES = {"succeeded", "failed"}
+
+# 步骤尚未结束时可能处于的状态；取消或中断时这些步骤会被标记为 skipped。
+UNFINISHED_STEP_STATUSES = {"pending", "waiting", "running"}
+
+# These steps produce the image records a run is built on; without them a run needs an existing one.
+IMAGE_PRODUCING_STEP_TYPES = {"push_dev_image", "promote_image"}
+
+
+def pipeline_live_enabled() -> bool:
+    """Platform switch for real execution. Off by default: a pipeline can only run as a drill."""
+    return bool(getattr(settings, "PIPELINE_LIVE_ENABLED", False))
+
+
+def run_link_path(run_id: int) -> str:
+    return f"/dev-release?tab=pipeline&run={run_id}"
+
+
+def notify_users(
+    db: Session, *, user_ids, title: str, content: str = "", link_path: str, category: str = "pipeline"
+) -> None:
+    """Queue in-app notifications; they are persisted by the caller's next commit."""
+    now = utc_now()
+    for user_id in sorted({uid for uid in user_ids if uid}):
+        db.add(
+            Notification(
+                user_id=user_id,
+                category=category,
+                title=title[:200],
+                content=(content or "")[:1000],
+                link_path=link_path,
+                is_read=False,
+                created_at=now,
+            )
+        )
+
+
+def app_role_member_ids(db: Session, app_id: int, role: str, *, exclude=()) -> List[int]:
+    """Active holders of a role on the application, minus the users in ``exclude``."""
+    now = utc_now()
+    excluded = set(exclude)
+    rows = (
+        db.query(AppPermission.user_id)
+        .filter(
+            AppPermission.app_id == app_id,
+            AppPermission.role == role,
+            AppPermission.is_active == True,  # noqa: E712
+            or_(AppPermission.expires_at.is_(None), AppPermission.expires_at > now),
+        )
+        .distinct()
+        .all()
+    )
+    return [row[0] for row in rows if row[0] is not None and row[0] not in excluded]
+
+
+def _app_code(db: Session, app_id: int) -> str:
+    app_obj = db.query(Application).filter(Application.id == app_id).first()
+    return app_obj.code if app_obj else str(app_id)
+
+
+# ---- 后台执行池 ---------------------------------------------------------------------------------
+# 运行在后台线程里执行：请求只负责创建发布单或处理门禁，然后立即返回。
+# 每一步结束都提交一次，进度与日志因此随时可读，取消也能在步骤之间生效。
+
+_RUN_POOL_LOCK = threading.Lock()
+_RUN_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_RUN_INFLIGHT_LOCK = threading.Lock()
+_RUN_INFLIGHT = 0
+
+
+def run_queue_limit() -> int:
+    """Runs that may wait in the background queue at once; further triggers are refused."""
+    return max(1, int(getattr(settings, "PIPELINE_MAX_QUEUED_RUNS", 20)))
+
+
+def get_inflight_run_count() -> int:
+    with _RUN_INFLIGHT_LOCK:
+        return _RUN_INFLIGHT
+
+
+def reserve_run_slot() -> bool:
+    """Atomically reserve a queue slot; False means the queue is full."""
+    global _RUN_INFLIGHT
+    with _RUN_INFLIGHT_LOCK:
+        if _RUN_INFLIGHT >= run_queue_limit():
+            return False
+        _RUN_INFLIGHT += 1
+        return True
+
+
+def release_run_slot() -> None:
+    global _RUN_INFLIGHT
+    with _RUN_INFLIGHT_LOCK:
+        if _RUN_INFLIGHT > 0:
+            _RUN_INFLIGHT -= 1
+
+
+def _get_run_executor() -> ThreadPoolExecutor:
+    global _RUN_EXECUTOR
+    with _RUN_POOL_LOCK:
+        if _RUN_EXECUTOR is None:
+            _RUN_EXECUTOR = ThreadPoolExecutor(
+                max_workers=max(1, int(getattr(settings, "PIPELINE_MAX_CONCURRENT_RUNS", 4))),
+                thread_name_prefix="pipeline-run",
+            )
+        return _RUN_EXECUTOR
+
+
+def shutdown_pipeline_executor(wait: bool = True) -> None:
+    """Stop accepting runs; used on application shutdown."""
+    global _RUN_EXECUTOR
+    with _RUN_POOL_LOCK:
+        executor = _RUN_EXECUTOR
+        _RUN_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=wait, cancel_futures=False)
+
+
+def dispatch_pipeline_run(run_id: int, actor_id: int, ctx: Optional[dict] = None, *, slot_reserved: bool = False) -> None:
+    """Hand the rest of a run to the background executor.
+
+    The caller must have committed the run (status ``running``) before calling this. A reserved
+    queue slot, if any, is released when the run stops executing.
+    """
+    _get_run_executor().submit(_run_in_background, run_id, actor_id, ctx, slot_reserved)
+
+
+def _run_in_background(run_id: int, actor_id: int, ctx: Optional[dict], slot_reserved: bool) -> None:
+    db: Session = SessionLocal()
+    try:
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
+        if run is None or run.status != "running":
+            return
+        actor_obj = db.query(User).filter(User.id == actor_id).first()
+        pipeline = db.query(VisualPipeline).filter(VisualPipeline.id == run.pipeline_id).first()
+        app_obj = db.query(Application).filter(Application.id == run.app_id).first()
+        if actor_obj is None or pipeline is None or app_obj is None:
+            raise RuntimeError(f"流水线运行缺少关联数据: run_id={run_id}, actor_id={actor_id}, pipeline_id={run.pipeline_id}")
+        if ctx is None:
+            ctx = build_runtime_context(run, app_obj, load_run_steps(db, run.id))
+        _advance_pipeline_steps(db, run=run, pipeline=pipeline, app_obj=app_obj, actor=actor_obj, ctx=ctx)
+    except HTTPException as exc:
+        # A step refused the release; the run is already on record as failed with its reason.
+        logger.warning("流水线运行失败 run_id=%s: %s", run_id, exc.detail)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("流水线后台执行异常 run_id=%s: %s", run_id, exc, exc_info=True)
+        _fail_run_in_fresh_session(run_id, actor_id, exc)
+    finally:
+        db.close()
+        if slot_reserved:
+            release_run_slot()
+
+
+def _fail_run_in_fresh_session(run_id: int, actor_id: int, error: object) -> None:
+    """Last resort when the background executor itself died: the run must not stay ``running``."""
+    db: Session = SessionLocal()
+    try:
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id, PipelineRun.status == "running").first()
+        if run is None:
+            return
+        actor_obj = db.query(User).filter(User.id == actor_id).first()
+        _fail_run(
+            db,
+            run=run,
+            actor_name=actor_obj.username if actor_obj else "system",
+            app_id=run.app_id,
+            step=None,
+            error_line=f"[ERROR] 后台执行异常: {error}",
+        )
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.error("流水线运行失败状态写入失败 run_id=%s", run_id, exc_info=True)
+    finally:
+        db.close()
+
+
+def mark_interrupted_runs(db: Session) -> int:
+    """Fail runs left ``running`` by a stopped process; nothing is executing them any more.
+
+    Assumes one API process (the deployment's default). Runs that are still in flight in another
+    live worker would be cut off, so scale-out behind several workers needs lease-based recovery.
+    """
+    now = utc_now()
+    runs = db.query(PipelineRun).filter(PipelineRun.status == "running").all()
+    for run in runs:
+        run.status = "failed"
+        run.finished_at = now
+        for st in load_run_steps(db, run.id):
+            if st.status == "running":
+                st.status = "failed"
+                st.finished_at = now
+                _append_log(st, "[INTERRUPTED] 服务重启，步骤执行被中断；该步骤的结果未知，按失败处理")
+                out = _safe_json_loads(st.output_json, {})
+                if not isinstance(out, dict):
+                    out = {}
+                out["interrupted"] = True
+                st.output_json = json.dumps(out, ensure_ascii=False)
+            elif st.status in {"pending", "waiting"}:
+                st.status = "skipped"
+                st.finished_at = now
+    db.commit()
+    for run in runs:
+        record_audit(
+            db,
+            username="system",
+            module="PIPELINE",
+            action="pipeline_run_interrupted",
+            target=f"app:{run.app_id}/run:{run.id}",
+            detail="服务重启时该运行仍处于 running，已标记为 failed（步骤结果未知）",
+            status="failed",
+            app_id=run.app_id,
+        )
+        notify_users(
+            db,
+            user_ids=[run.submitted_by],
+            title=f"发布失败：{_app_code(db, run.app_id)} {run.version_ref}",
+            content=f"流水线运行 #{run.id} 因服务重启被中断，已标记为失败；请核实后重新发起",
+            link_path=run_link_path(run.id),
+        )
+    if runs:
+        db.commit()
+    return len(runs)
+
+
+# 步骤配置白名单：只收录引擎真正读取的键。尚未生效的配置项不入表——不提供"看着可配、实际无效"的开关。
+# 接入新的执行器时在这里登记它读取的键，校验、默认值与前端目录都由这一处生成。
+STEP_CONFIG_SCHEMAS: Dict[str, Dict[str, dict]] = {
+    "git_build": {
+        "build_tool": {"type": "enum", "values": ["docker", "tarball"], "default": "docker"},
+        "hotfix": {"type": "bool", "default": False},
+    },
+    "push_dev_image": {
+        "target_env": {"type": "enum", "values": ["dev"], "default": "dev"},
+    },
+    "ai_doc_audit": {
+        "target_env": {"type": "enum", "values": ["dev", "preprod", "prod"], "default": "preprod"},
+    },
+    "promote_image": {
+        "source_env": {"type": "enum", "values": ["dev", "preprod"], "default": "dev"},
+        "target_env": {"type": "enum", "values": ["preprod", "prod"], "default": "preprod"},
+    },
+    "qa_verify_and_freeze": {
+        "target_env": {"type": "enum", "values": ["preprod"], "default": "preprod"},
+    },
+    "ops_approval": {
+        "target_env": {"type": "enum", "values": ["prod"], "default": "prod"},
+    },
+    "paas_or_batch_deploy": {
+        "deploy_mode": {"type": "enum", "values": ["paas_rolling", "batch_ssh"], "default": "paas_rolling"},
+        "target_env": {"type": "enum", "values": ["dev", "preprod", "prod"], "default": "prod"},
+        "hotfix": {"type": "bool", "default": False},
+        # Only a global admin may set or change a deploy command: it runs on real hosts.
+        "deploy_command": {"type": "text", "max_length": 2000, "default": ""},
+        "batch_ratio": {"type": "int", "min_value": 1, "max_value": 100, "default": 100},
+        "health_check_port": {"type": "int", "min_value": 1, "max_value": 65535, "default": None},
+    },
+    "publish_announcement": {
+        "env": {"type": "enum", "values": ["dev", "preprod", "prod"], "default": "prod"},
+        "severity": {"type": "enum", "values": ["info", "warning", "critical"], "default": "info"},
+    },
+}
+
+# 晋级只能逐级进行：目标环境决定唯一合法的来源环境。
+PROMOTION_SOURCE_ENVS = {"preprod": "dev", "prod": "preprod"}
 
 # 可点选积木步骤目录（前端零手写 YAML，直接点选/排序积木块）
 STEP_CATALOG: List[dict] = [
@@ -40,7 +325,6 @@ STEP_CATALOG: List[dict] = [
         "category": "build",
         "role_hint": "dev",
         "description": "拉取 Git 源码并完成容器镜像/程序包构建，生成版本制品摘要。",
-        "default_config": {"build_tool": "docker"},
     },
     {
         "step_type": "push_dev_image",
@@ -48,7 +332,6 @@ STEP_CATALOG: List[dict] = [
         "category": "registry",
         "role_hint": "dev",
         "description": "将构建镜像登记至开发环境 (dev) 镜像仓库并锁定 SHA256 Digest。",
-        "default_config": {"target_env": "dev"},
     },
     {
         "step_type": "ai_doc_audit",
@@ -56,7 +339,6 @@ STEP_CATALOG: List[dict] = [
         "category": "audit",
         "role_hint": "dev",
         "description": "对照平台分层变量与 CMDB 资产对变更文档执行自动预审与风险提示。",
-        "default_config": {"target_env": "preprod"},
     },
     {
         "step_type": "promote_image",
@@ -64,7 +346,6 @@ STEP_CATALOG: List[dict] = [
         "category": "registry",
         "role_hint": "dev/ops",
         "description": "严格保持 SHA256 Digest 不变，按 dev→preprod 或 preprod→prod 晋级镜像。",
-        "default_config": {"source_env": "dev", "target_env": "preprod"},
     },
     {
         "step_type": "qa_verify_and_freeze",
@@ -74,7 +355,6 @@ STEP_CATALOG: List[dict] = [
         "is_gate": True,
         "gate_type": "qa",
         "description": "测试角色执行文档二次比对、签核并冻结不可篡改 ReleaseBundle（强制 SoD）。",
-        "default_config": {"target_env": "preprod"},
     },
     {
         "step_type": "ops_approval",
@@ -84,25 +364,27 @@ STEP_CATALOG: List[dict] = [
         "is_gate": True,
         "gate_type": "ops",
         "description": "运维角色复核冻结发布包并审批生产变更窗口（强制与开发/测试三权分立 SoD）。",
-        "default_config": {"target_env": "prod"},
     },
     {
         "step_type": "paas_or_batch_deploy",
         "label": "PaaS 容器 / 批量主机部署",
         "category": "deploy",
         "role_hint": "ops",
-        "description": "按生效变量与锁定镜像/程序介质执行滚动发布（支持本地模拟演练与 K8s/SSH 真实挂钩）。",
-        "default_config": {"deploy_mode": "paas_rolling", "target_env": "prod"},
+        "description": "按生效变量与锁定镜像/程序介质执行部署；演练模式只演示流程，真实部署取决于平台是否已接入对应执行器。",
     },
     {
         "step_type": "publish_announcement",
         "label": "自动发布应用变更公告",
         "category": "notify",
         "role_hint": "ops",
-        "description": "发布完成后自动在应用工作台生成变更公告并记录发布包与镜像溯源。",
-        "default_config": {"env": "prod", "severity": "info"},
+        "description": "发布完成后自动在应用工作台生成变更公告并记录发布包与镜像溯源；演练运行生成的公告会标明未实际部署。",
     },
 ]
+
+for _item in STEP_CATALOG:
+    _schema = STEP_CONFIG_SCHEMAS[_item["step_type"]]
+    _item["default_config"] = {k: r["default"] for k, r in _schema.items() if r["default"] not in (False, None, "")}
+    _item["config_schema"] = _schema
 
 STEP_CATALOG_MAP: Dict[str, dict] = {item["step_type"]: item for item in STEP_CATALOG}
 
@@ -334,6 +616,84 @@ def list_pipeline_templates() -> dict:
     }
 
 
+def _validate_step_config(step_type: str, raw_cfg: Any, *, where: str) -> dict:
+    """Reject keys the engine does not read and values outside the allowed set; fill in defaults."""
+    schema = STEP_CONFIG_SCHEMAS[step_type]
+    cfg = dict(raw_cfg)
+    unknown = sorted(str(k) for k in cfg if k not in schema)
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"{where} ({step_type}) 含不支持的配置键: {', '.join(unknown)}；"
+                f"允许的键: {', '.join(schema)}"
+            ),
+        )
+    for key, rule in schema.items():
+        if key not in cfg:
+            cfg[key] = rule["default"]
+            continue
+        value = cfg[key]
+        rule_type = rule["type"]
+        if rule_type == "bool":
+            if not isinstance(value, bool):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{where} ({step_type}) 配置 {key} 必须为布尔值",
+                )
+            continue
+        if rule_type == "int":
+            if value is None and rule.get("default", 0) is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or not (
+                rule["min_value"] <= value <= rule["max_value"]
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"{where} ({step_type}) 配置 {key} 必须为 {rule['min_value']} 到 "
+                        f"{rule['max_value']} 之间的整数"
+                    ),
+                )
+            continue
+        if rule_type == "text":
+            if not isinstance(value, str) or len(value) > rule["max_length"]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{where} ({step_type}) 配置 {key} 必须为不超过 {rule['max_length']} 字的文本",
+                )
+            if key == "deploy_command" and value.strip():
+                # A deploy command runs unattended: it cannot be one the batch engine would hold
+                # back for an interactive confirmation, nor one it refuses outright.
+                level, reasons = assess_command(value)
+                if level != "ok":
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"{where} 部署命令不可用：" + "；".join(reasons),
+                    )
+            cfg[key] = value.strip()
+            continue
+        norm = str(value).strip().lower()
+        if norm not in rule["values"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"{where} ({step_type}) 配置 {key} 不支持取值: {value}；"
+                    f"允许值: {', '.join(rule['values'])}"
+                ),
+            )
+        cfg[key] = norm
+    if step_type == "promote_image" and PROMOTION_SOURCE_ENVS.get(cfg["target_env"]) != cfg["source_env"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"{where} 晋级路径不合法: {cfg['source_env']} -> {cfg['target_env']}；"
+                "仅支持 dev -> preprod 或 preprod -> prod"
+            ),
+        )
+    return cfg
+
+
 def validate_and_normalize_stages(stages: Any) -> List[dict]:
     """Validate structured JSON stages/steps definition (no YAML)."""
     if not isinstance(stages, list) or len(stages) == 0:
@@ -368,14 +728,20 @@ def validate_and_normalize_stages(stages: Any) -> List[dict]:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"不支持的积木步骤类型: {step_type}，允许值: {', '.join(sorted(STEP_CATALOG_MAP))}",
                 )
+            where = f"stages[{s_idx}].steps[{st_idx}]"
             step_name = str(step.get("step_name") or STEP_CATALOG_MAP[step_type]["label"]).strip()
-            cfg = step.get("config") if isinstance(step.get("config"), dict) else {}
-            merged_cfg = {**STEP_CATALOG_MAP[step_type].get("default_config", {}), **cfg}
+            raw_cfg = step.get("config")
+            if raw_cfg is not None and not isinstance(raw_cfg, dict):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{where} 的 config 必须为对象",
+                )
+            cfg = _validate_step_config(step_type, raw_cfg or {}, where=where)
             norm_steps.append(
                 {
                     "step_type": step_type,
                     "step_name": step_name,
-                    "config": merged_cfg,
+                    "config": cfg,
                 }
             )
         normalized.append({"name": stage_name, "steps": norm_steps})
@@ -397,25 +763,15 @@ def resolve_stages_from_input(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"未知的银行流水线模板: {tpl_key}，可选: {', '.join(sorted(BANK_TEMPLATES_MAP))}",
             )
-        return tpl_key, deepcopy(tpl["stages"])
+        # 模板与自定义 stages 走同一套校验：模板不可能绕过配置白名单。
+        return tpl_key, validate_and_normalize_stages(deepcopy(tpl["stages"]))
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="创建流水线必须指定 template_key 或自定义 stages 结构",
     )
 
 
-def _deterministic_digest(app_code: str, version_ref: str, image_tag: str, git_commit: str, run_id: int) -> str:
-    seed = f"{app_code}|{version_ref}|{image_tag}|{git_commit}|{run_id}".encode("utf-8")
-    return "sha256:" + hashlib.sha256(seed).hexdigest()
-
-
-def _safe_json_loads(raw: Optional[str], default: Any) -> Any:
-    if not raw:
-        return default
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        return default
+_safe_json_loads = safe_json_loads
 
 
 def _stage_step_config_map(stages: List[dict]) -> Dict[tuple[int, int], dict]:
@@ -426,25 +782,73 @@ def _stage_step_config_map(stages: List[dict]) -> Dict[tuple[int, int], dict]:
     return mapping
 
 
-def _build_runtime_context(run: PipelineRun, app_obj: Application, steps: List[PipelineStepRun]) -> dict:
-    ctx: Dict[str, Any] = {
-        "app_code": app_obj.code,
-        "image_name": app_obj.code,
-        "image_tag": run.version_ref,
-        "git_commit": "sim-head",
-        "image_digest": "",
-        "package_media": [],
-    }
-    for st in steps:
-        out = _safe_json_loads(st.output_json, {})
-        if not isinstance(out, dict):
-            continue
-        for key in ("image_name", "image_tag", "git_commit", "image_digest"):
-            if out.get(key):
-                ctx[key] = out[key]
-        if out.get("pending_package_media"):
-            ctx["package_media"] = out["pending_package_media"]
-    return ctx
+def load_run_steps(db: Session, run_id: int) -> List[PipelineStepRun]:
+    """Steps of a run in execution order."""
+    return (
+        db.query(PipelineStepRun)
+        .filter(PipelineStepRun.run_id == run_id)
+        .order_by(PipelineStepRun.stage_index.asc(), PipelineStepRun.step_index.asc(), PipelineStepRun.id.asc())
+        .all()
+    )
+
+
+def _append_log(step: PipelineStepRun, line: str) -> None:
+    step.logs = (step.logs + "\n" if step.logs else "") + line
+
+
+def _finish_step(step: PipelineStepRun, step_status: str) -> None:
+    step.status = step_status
+    step.finished_at = utc_now()
+
+
+def _fail_step(step: PipelineStepRun, error_line: str) -> None:
+    _append_log(step, error_line)
+    _finish_step(step, "failed")
+
+
+def _fail_run(
+    db: Session,
+    *,
+    run: PipelineRun,
+    actor_name: str,
+    app_id: int,
+    step: Optional[PipelineStepRun],
+    error_line: str,
+) -> None:
+    """Persist a failed run together with the step that caused it, and leave an audit trail.
+
+    Everything the earlier steps did is kept: the record must show how far the run got, not just
+    that it failed. The run executes in the background, so this audit is the caller-facing trace.
+    """
+    if step is not None and step.status != "failed":
+        _fail_step(step, error_line)
+    try:
+        db.refresh(run)
+    except Exception:  # noqa: BLE001 - the run row may not be persisted yet
+        pass
+    # A run the user cancelled stays cancelled; the failed step explains how it ended.
+    if run.status == "running":
+        run.status = "failed"
+    run.finished_at = run.finished_at or utc_now()
+    if run.status == "failed":
+        notify_users(
+            db,
+            user_ids=[run.submitted_by],
+            title=f"发布失败：{_app_code(db, app_id)} {run.version_ref}",
+            content=f"流水线运行 #{run.id} 失败：{error_line}",
+            link_path=run_link_path(run.id),
+        )
+    db.commit()
+    record_audit(
+        db,
+        username=actor_name,
+        module="PIPELINE",
+        action="pipeline_run_failed",
+        target=f"app:{app_id}/run:{run.id}",
+        detail=f"step={step.step_name if step is not None else '-'}; {error_line}"[:1000],
+        status="failed",
+        app_id=app_id,
+    )
 
 
 def _execute_single_step(
@@ -457,295 +861,47 @@ def _execute_single_step(
     actor: User,
     ctx: dict,
 ) -> None:
-    now = utc_now()
+    """Run one non-gate step through its executor and record exactly what happened, nothing more.
+
+    Raises when the step fails (after recording it) so the engine can fail the run.
+    """
     step.status = "running"
     step.actor_user_id = actor.id
-    step.started_at = step.started_at or now
-    db.flush()
+    step.started_at = step.started_at or utc_now()
+    # Commit before executing: the step is visibly in progress, and no write lock is held while
+    # an executor runs, so a cancel can be recorded while the step is still going.
+    db.commit()
 
     mode = run.execution_mode or "simulation"
-    stype = step.step_type
-
-    if stype == "git_build":
-        image_name = ctx.get("image_name") or app_obj.code
-        image_tag = ctx.get("image_tag") or run.version_ref
-        git_commit = ctx.get("git_commit") or f"sim-{run.id:04d}"
-        digest = ctx.get("image_digest") or _deterministic_digest(
-            app_obj.code, run.version_ref, image_tag, git_commit, run.id
-        )
-        ctx["image_name"] = image_name
-        ctx["image_tag"] = image_tag
-        ctx["git_commit"] = git_commit
-        ctx["image_digest"] = digest
-        build_tool = step_config.get("build_tool", "docker")
-        log_lines = [
-            f"[{mode.upper()}] 开始拉取应用 {app_obj.code} 源码 (commit={git_commit}, version={run.version_ref})",
-            f"[{mode.upper()}] 使用 {build_tool} 完成构建: {image_name}:{image_tag}",
-            f"[{mode.upper()}] 锁定制品摘要: {digest}",
-        ]
-        if mode == "live":
-            log_lines.append("[LIVE-HOOK] 已预留 CI/CD 构建器执行挂钩，当前返回构建元数据")
-        step.logs = "\n".join(log_lines)
-        step.output_json = json.dumps(
-            {
-                "mode": mode,
-                "build_tool": build_tool,
-                "image_name": image_name,
-                "image_tag": image_tag,
-                "git_commit": git_commit,
-                "image_digest": digest,
-            },
-            ensure_ascii=False,
-        )
-
-    elif stype == "push_dev_image":
-        image_name = ctx.get("image_name") or app_obj.code
-        image_tag = ctx.get("image_tag") or run.version_ref
-        git_commit = ctx.get("git_commit") or f"sim-{run.id:04d}"
-        digest = ctx.get("image_digest") or _deterministic_digest(
-            app_obj.code, run.version_ref, image_tag, git_commit, run.id
-        )
-        ctx["image_digest"] = digest
-        dev_img = register_dev_image(
-            db,
-            app_id=run.app_id,
-            image_name=image_name,
-            image_tag=image_tag,
-            image_digest=digest,
-            git_commit=git_commit,
-            actor=actor,
-        )
-        run.dev_image_id = dev_img.id
-        step.logs = (
-            f"[{mode.upper()}] 推送开发镜像成功: {dev_img.registry_url}/{dev_img.image_name}:{dev_img.image_tag}\n"
-            f"[{mode.upper()}] image_id={dev_img.id}, digest={dev_img.image_digest}"
-        )
-        step.output_json = json.dumps(
-            {
-                "mode": mode,
-                "dev_image_id": dev_img.id,
-                "image_name": dev_img.image_name,
-                "image_tag": dev_img.image_tag,
-                "image_digest": dev_img.image_digest,
-                "registry_url": dev_img.registry_url,
-            },
-            ensure_ascii=False,
-        )
-
-    elif stype == "ai_doc_audit":
-        target_env = str(step_config.get("target_env") or "preprod").strip().lower()
-        diff_report = run_qa_secondary_diff(
-            db,
-            app_id=run.app_id,
-            change_doc=run.change_doc or "",
-            version_ref=run.version_ref,
-            target_env=target_env,
-        )
-        effective_vars = resolve_effective_variables(
-            db,
-            app_id=run.app_id,
-            env=target_env,
-            version_ref=run.version_ref,
-            mask_secrets=True,
-        )
-        verdict = diff_report["verdict"]
-        summary = diff_report["summary"]
-        step.logs = (
-            f"[{mode.upper()}] AI 变更文档预审完成 (env={target_env}, version={run.version_ref})\n"
-            f"[{mode.upper()}] 结论={verdict}, 文档参数={summary['doc_keys_count']}, "
-            f"匹配={summary['matched_count']}, 不一致={summary['mismatched_count']}, "
-            f"平台生效变量数={len(effective_vars)}"
-        )
-        step.output_json = json.dumps(
-            {
-                "mode": mode,
-                "target_env": target_env,
-                "verdict": verdict,
-                "summary": summary,
-                "effective_variable_count": len(effective_vars),
-            },
-            ensure_ascii=False,
-        )
-
-    elif stype == "promote_image":
-        target_env = str(step_config.get("target_env") or "preprod").strip().lower()
-        if target_env == "preprod":
-            if run.dev_image_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="缺少 dev 镜像记录，无法执行 dev -> preprod 晋级",
-                )
-            prom = promote_image(
-                db,
-                app_id=run.app_id,
-                source_image_id=run.dev_image_id,
-                target_env="preprod",
-                actor=actor,
-            )
-            run.preprod_image_id = prom.target_image_id
-        elif target_env == "prod":
-            if run.preprod_image_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="缺少 preprod 镜像记录，无法执行 preprod -> prod 晋级",
-                )
-            prom = promote_image(
-                db,
-                app_id=run.app_id,
-                source_image_id=run.preprod_image_id,
-                target_env="prod",
-                actor=actor,
-                bundle_id=run.bundle_id,
-            )
-            run.prod_image_id = prom.target_image_id
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"不支持的晋级目标环境: {target_env}",
-            )
-        step.logs = (
-            f"[{mode.upper()}] 镜像晋级成功: {prom.source_env} -> {prom.target_env}\n"
-            f"[{mode.upper()}] promotion_id={prom.id}, target_image_id={prom.target_image_id}, "
-            f"digest={prom.image_digest}, bundle_id={prom.bundle_id}"
-        )
-        step.output_json = json.dumps(
-            {
-                "mode": mode,
-                "promotion_id": prom.id,
-                "source_env": prom.source_env,
-                "target_env": prom.target_env,
-                "source_image_id": prom.source_image_id,
-                "target_image_id": prom.target_image_id,
-                "image_digest": prom.image_digest,
-                "bundle_id": prom.bundle_id,
-            },
-            ensure_ascii=False,
-        )
-
-    elif stype == "paas_or_batch_deploy":
-        target_env = str(step_config.get("target_env") or "prod").strip().lower()
-        if target_env == "prod":
-            if (
-                run.bundle_id is None
-                or run.qa_signed_by is None
-                or run.ops_approved_by is None
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="生产部署必须完成测试签核冻结发布包与运维审批（严禁自定义流水线绕过门禁及 SoD 职责分离）",
-                )
-        deploy_mode = str(step_config.get("deploy_mode") or "paas_rolling").strip()
-        effective_vars = resolve_effective_variables(
-            db,
-            app_id=run.app_id,
-            env=target_env,
-            version_ref=run.version_ref,
-            mask_secrets=True,
-        )
-        server_rows = (
-            db.query(AppServer, ServerAsset)
-            .join(ServerAsset, AppServer.server_id == ServerAsset.id)
-            .filter(AppServer.app_id == run.app_id, AppServer.env == target_env)
-            .all()
-        )
-        targets = [
-            {"server_id": srv.id, "hostname": srv.hostname, "ip": srv.ip, "role_label": bind.role_label or ""}
-            for bind, srv in server_rows
-        ]
-        prod_img = (
-            db.query(ImageRecord).filter(ImageRecord.id == run.prod_image_id).first()
-            if run.prod_image_id
-            else None
-        )
-        image_digest = prod_img.image_digest if prod_img else ctx.get("image_digest", "")
-        coolify_uuid = (app_obj.coolify_app_uuid or "").strip()
-        deployment_uuid = ""
-        if mode == "live" and deploy_mode == "paas_rolling" and coolify_uuid:
-            from backend.services.paas_integration_service import trigger_coolify_deploy
-
-            deploy_res = trigger_coolify_deploy(db, coolify_uuid)
-            deployment_uuid = deploy_res.get("deployment_uuid") or ""
-            hook_note = f"已派发 Coolify 真实部署 (app={coolify_uuid}, deployment_uuid={deployment_uuid})"
-        else:
-            hook_note = (
-                "已触发 K8s/Celery-SSH 真实部署挂钩"
-                if mode == "live"
-                else "本地模拟演练模式：模拟滚动更新与健康探针检查全部通过"
-            )
-        step.logs = (
-            f"[{mode.upper()}] 开始执行部署 (deploy_mode={deploy_mode}, env={target_env}, version={run.version_ref})\n"
-            f"[{mode.upper()}] 注入生效变量数={len(effective_vars)}, 目标节点数={len(targets)}, digest={image_digest}\n"
-            f"[{mode.upper()}] {hook_note}"
-        )
-        step.output_json = json.dumps(
-            {
-                "mode": mode,
-                "deploy_mode": deploy_mode,
-                "target_env": target_env,
-                "effective_variable_count": len(effective_vars),
-                "target_servers": targets,
-                "prod_image_id": run.prod_image_id,
-                "image_digest": image_digest,
-                "coolify_app_uuid": coolify_uuid,
-                "deployment_uuid": deployment_uuid,
-                "health_check": "dispatched" if deployment_uuid else "passed",
-            },
-            ensure_ascii=False,
-        )
-
-    elif stype == "publish_announcement":
-        env_name = str(step_config.get("env") or "prod").strip().lower()
-        if env_name == "prod":
-            if (
-                run.bundle_id is None
-                or run.qa_signed_by is None
-                or run.ops_approved_by is None
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="发布生产变更公告必须完成测试签核冻结发布包与运维审批（严禁自定义流水线绕过门禁及 SoD 职责分离）",
-                )
-        severity = str(step_config.get("severity") or "info").strip().lower()
-        redacted_summary = _redact_secrets_in_text(db, run.app_id, run.change_summary or "版本生产发布完成")
-        ann = AppAnnouncement(
-            app_id=run.app_id,
-            title=f"【生产发布完成】{app_obj.name} ({run.version_ref})",
-            content=(
-                f"应用 {app_obj.name} ({app_obj.code}) 版本 {run.version_ref} 已通过可视化流水线完成发布。\n"
-                f"变更摘要：{redacted_summary}\n"
-                f"冻结发布包 ID：{run.bundle_id or '-'}；生产镜像 ID：{run.prod_image_id or '-'}。"
-            ),
-            planned_update_time=utc_now(),
-            env=env_name,
-            severity=severity,
-            is_pinned=False,
-            created_by=actor.username,
-            created_at=utc_now(),
-        )
-        db.add(ann)
-        db.flush()
-        run.announcement_id = ann.id
-        step.logs = (
-            f"[{mode.upper()}] 已自动创建应用变更公告: announcement_id={ann.id}, title={ann.title}"
-        )
-        step.output_json = json.dumps(
-            {
-                "mode": mode,
-                "announcement_id": ann.id,
-                "title": ann.title,
-                "env": ann.env,
-                "severity": ann.severity,
-            },
-            ensure_ascii=False,
-        )
-
+    executor = get_executor(step.step_type, mode)
+    if executor is None:
+        # Nothing can run this step here. Say so and fail it; never invent a success.
+        outcome = not_configured_outcome(step.step_type, mode)
     else:
-        step.logs = f"[{mode.upper()}] 步骤 {step.step_name} ({stype}) 执行完成"
-        step.output_json = json.dumps({"mode": mode, "step_type": stype}, ensure_ascii=False)
+        try:
+            outcome = executor(db, run=run, step_config=step_config, app_obj=app_obj, actor=actor, ctx=ctx)
+        except HTTPException as exc:
+            _fail_step(step, f"[ERROR] {exc.detail}")
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _fail_step(step, f"[ERROR] {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"流水线步骤 {step.step_name} 执行失败: {exc}",
+            ) from exc
 
-    step.status = "succeeded"
-    step.finished_at = utc_now()
-    db.flush()
+    step.logs = (step.logs + "\n" if step.logs else "") + outcome.logs
+    step.output_json = json.dumps(outcome.output, ensure_ascii=False)
+    if outcome.status != "succeeded":
+        _finish_step(step, "failed")
+        db.commit()
+        raise HTTPException(
+            status_code=outcome.failure_status,
+            detail=outcome.failure_detail or outcome.logs.splitlines()[-1],
+        )
+    _finish_step(step, "succeeded")
+    # One transaction per step: progress and logs are readable as the run goes along.
+    db.commit()
 
 
 def _advance_pipeline_steps(
@@ -757,16 +913,17 @@ def _advance_pipeline_steps(
     actor: User,
     ctx: dict,
 ) -> PipelineRun:
+    """Execute the run's remaining steps until a gate, the end, a failure or a stop request."""
     stages = _safe_json_loads(pipeline.stages_json, [])
     cfg_map = _stage_step_config_map(stages)
-    steps = (
-        db.query(PipelineStepRun)
-        .filter(PipelineStepRun.run_id == run.id)
-        .order_by(PipelineStepRun.stage_index.asc(), PipelineStepRun.step_index.asc(), PipelineStepRun.id.asc())
-        .all()
-    )
+    steps = load_run_steps(db, run.id)
 
     for step in steps:
+        # Re-read what another session may have changed: a cancel while a step was executing.
+        db.refresh(run)
+        if run.status != "running":
+            return run
+        db.refresh(step)
         if step.status in {"succeeded", "skipped"}:
             continue
 
@@ -776,9 +933,16 @@ def _advance_pipeline_steps(
             existing_out = _safe_json_loads(step.output_json, {})
             if ctx.get("package_media") and "pending_package_media" not in existing_out:
                 existing_out["pending_package_media"] = ctx["package_media"]
-            step.output_json = json.dumps(existing_out, ensure_ascii=False)
-            step.logs = (step.logs + "\n" if step.logs else "") + "[GATE] 等待测试角色 (QA) 执行文档二次比对、签核并冻结发布包（强制 SoD）"
+            step.output_json = json.dumps(manual_output(existing_out), ensure_ascii=False)
+            _append_log(step, "[GATE] 等待测试角色 (QA) 执行文档二次比对、签核并冻结发布包（强制 SoD）")
             run.status = "waiting_qa"
+            notify_users(
+                db,
+                user_ids=app_role_member_ids(db, run.app_id, "qa", exclude={run.submitted_by}),
+                title=f"发布单待测试签核：{app_obj.code} {run.version_ref}",
+                content=f"流水线运行 #{run.id} 已通过前置步骤，等待测试签核并冻结发布包",
+                link_path=run_link_path(run.id),
+            )
             db.commit()
             db.refresh(run)
             return run
@@ -786,8 +950,18 @@ def _advance_pipeline_steps(
         if step.step_type == "ops_approval":
             step.status = "waiting"
             step.started_at = step.started_at or utc_now()
-            step.logs = (step.logs + "\n" if step.logs else "") + "[GATE] 等待运维角色 (Ops) 审批冻结发布包并触发生产部署（强制 SoD）"
+            step.output_json = json.dumps(manual_output(_safe_json_loads(step.output_json, {})), ensure_ascii=False)
+            _append_log(step, "[GATE] 等待运维角色 (Ops) 审批冻结发布包并触发生产部署（强制 SoD）")
             run.status = "waiting_approval"
+            notify_users(
+                db,
+                user_ids=app_role_member_ids(
+                    db, run.app_id, "ops", exclude={run.submitted_by, run.qa_signed_by}
+                ),
+                title=f"发布单待运维审批：{app_obj.code} {run.version_ref}",
+                content=f"流水线运行 #{run.id} 已完成测试签核并冻结发布包，等待运维审批后执行生产部署",
+                link_path=run_link_path(run.id),
+            )
             db.commit()
             db.refresh(run)
             return run
@@ -804,27 +978,30 @@ def _advance_pipeline_steps(
                 ctx=ctx,
             )
         except HTTPException as exc:
-            step.status = "failed"
-            step.logs = (step.logs + "\n" if step.logs else "") + f"[ERROR] {exc.detail}"
-            step.finished_at = utc_now()
-            run.status = "failed"
-            run.finished_at = utc_now()
-            db.commit()
+            _fail_run(
+                db, run=run, actor_name=actor.username, app_id=run.app_id, step=step, error_line=f"[ERROR] {exc.detail}"
+            )
             raise
         except Exception as exc:  # noqa: BLE001
-            step.status = "failed"
-            step.logs = (step.logs + "\n" if step.logs else "") + f"[ERROR] {exc}"
-            step.finished_at = utc_now()
-            run.status = "failed"
-            run.finished_at = utc_now()
-            db.commit()
+            _fail_run(db, run=run, actor_name=actor.username, app_id=run.app_id, step=step, error_line=f"[ERROR] {exc}")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"流水线步骤 {step.step_name} 执行失败: {exc}",
             ) from exc
 
+    db.refresh(run)
+    if run.status != "running":
+        # Stopped after its last step finished; the recorded state stands.
+        return run
     run.status = "succeeded"
     run.finished_at = utc_now()
+    notify_users(
+        db,
+        user_ids=[run.submitted_by],
+        title=f"发布完成：{app_obj.code} {run.version_ref}",
+        content=f"流水线运行 #{run.id} 已成功完成，可在运行详情查看步骤结果与发布包",
+        link_path=run_link_path(run.id),
+    )
     db.commit()
     db.refresh(run)
     return run
@@ -857,7 +1034,7 @@ def enforce_sod_for_ops(run: PipelineRun, actor: User) -> None:
 
 # ---- Public Service Functions ----------------------------------------------------------------
 
-def trigger_pipeline_run(
+def create_pipeline_run(
     db: Session,
     *,
     pipeline: VisualPipeline,
@@ -868,7 +1045,13 @@ def trigger_pipeline_run(
     image_tag: Optional[str] = None,
     git_commit: Optional[str] = None,
     package_media: Optional[List[dict]] = None,
-) -> PipelineRun:
+    preprod_image_id: Optional[int] = None,
+) -> tuple[PipelineRun, dict]:
+    """Put a new run and its step rows on record. Nothing is executed here.
+
+    A pipeline that neither builds nor promotes an image must be given one that already exists in
+    preprod (built outside the pipeline); the QA gate then verifies and freezes that artifact.
+    """
     ver_norm = (version_ref or "").strip()
     if not ver_norm:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="version_ref 不能为空")
@@ -881,6 +1064,32 @@ def trigger_pipeline_run(
     if not stages:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="流水线未配置任何执行阶段")
 
+    step_types = {step.get("step_type") for stage in stages for step in stage.get("steps", [])}
+    produces_image = bool(step_types & IMAGE_PRODUCING_STEP_TYPES)
+    attached_image: Optional[ImageRecord] = None
+    if preprod_image_id is not None:
+        if produces_image:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="该流水线会自行构建或晋级镜像，运行以它自己的镜像为准，触发时不可指定 preprod_image_id",
+            )
+        attached_image = db.query(ImageRecord).filter(
+            ImageRecord.id == preprod_image_id,
+            ImageRecord.app_id == pipeline.app_id,
+            ImageRecord.env == "preprod",
+        ).first()
+        if attached_image is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="preprod_image_id 必须是本应用已登记在准生产 (preprod) 的镜像记录",
+            )
+    elif not produces_image and (pipeline.execution_mode or "simulation") == "live":
+        # A real deployment has nothing to deploy otherwise; refuse now instead of at the gate.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该流水线没有构建或晋级镜像的步骤，触发真实执行时必须指定 preprod_image_id",
+        )
+
     now = utc_now()
     run = PipelineRun(
         pipeline_id=pipeline.id,
@@ -892,6 +1101,7 @@ def trigger_pipeline_run(
         execution_mode=pipeline.execution_mode or "simulation",
         submitted_by=actor.id,
         started_at=now,
+        preprod_image_id=attached_image.id if attached_image else None,
     )
     db.add(run)
     db.flush()
@@ -913,20 +1123,21 @@ def trigger_pipeline_run(
 
     ctx = {
         "app_code": app_obj.code,
-        "image_name": app_obj.code,
+        "image_name": attached_image.image_name if attached_image else app_obj.code,
         "image_tag": (image_tag or ver_norm).strip(),
-        "git_commit": (git_commit or f"sim-{run.id:04d}").strip(),
-        "image_digest": "",
+        "git_commit": (
+            git_commit
+            or (attached_image.git_commit if attached_image else None)
+            or f"sim-{run.id:04d}"
+        ).strip(),
+        "image_digest": attached_image.image_digest if attached_image else "",
         "package_media": package_media or [],
     }
-    return _advance_pipeline_steps(
-        db,
-        run=run,
-        pipeline=pipeline,
-        app_obj=app_obj,
-        actor=actor,
-        ctx=ctx,
-    )
+    # Nothing has executed yet: the run is on record as ``running`` and the caller hands it to
+    # the background executor with ``dispatch_pipeline_run(run.id, actor.id, ctx)``.
+    db.commit()
+    db.refresh(run)
+    return run, ctx
 
 
 def qa_signoff_pipeline_run(
@@ -937,7 +1148,7 @@ def qa_signoff_pipeline_run(
     comment: str = "",
     change_doc_override: Optional[str] = None,
     package_media_override: Optional[List[dict]] = None,
-) -> PipelineRun:
+) -> tuple[PipelineRun, dict]:
     # Review Focus #2: Hard SoD check (applies to global admin as well)
     enforce_sod_for_qa(run, actor)
 
@@ -957,17 +1168,12 @@ def qa_signoff_pipeline_run(
     if pipeline is None or app_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联流水线或应用不存在")
 
-    steps = (
-        db.query(PipelineStepRun)
-        .filter(PipelineStepRun.run_id == run.id)
-        .order_by(PipelineStepRun.stage_index.asc(), PipelineStepRun.step_index.asc(), PipelineStepRun.id.asc())
-        .all()
-    )
+    steps = load_run_steps(db, run.id)
     qa_step = next((s for s in steps if s.step_type == "qa_verify_and_freeze" and s.status == "waiting"), None)
     if qa_step is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="未找到等待签核的测试门禁步骤")
 
-    ctx = _build_runtime_context(run, app_obj, steps)
+    ctx = build_runtime_context(run, app_obj, steps)
     effective_doc = change_doc_override if change_doc_override is not None else (run.change_doc or "")
     effective_media = (
         package_media_override
@@ -1013,25 +1219,23 @@ def qa_signoff_pipeline_run(
         + (f"[QA-SIGNOFF] 签核备注：{comment.strip()}" if comment and comment.strip() else "")
     ).strip()
     qa_step.output_json = json.dumps(
-        {
-            "bundle_id": bundle.id,
-            "bundle_sha256": bundle.bundle_sha256,
-            "qa_diff_verdict": diff_report["verdict"],
-            "qa_signed_by": actor.username,
-            "comment": (comment or "").strip(),
-        },
+        manual_output(
+            {
+                "bundle_id": bundle.id,
+                "bundle_sha256": bundle.bundle_sha256,
+                "qa_diff_verdict": diff_report["verdict"],
+                "qa_signed_by": actor.username,
+                "comment": (comment or "").strip(),
+            }
+        ),
         ensure_ascii=False,
     )
-    db.flush()
 
-    return _advance_pipeline_steps(
-        db,
-        run=run,
-        pipeline=pipeline,
-        app_obj=app_obj,
-        actor=actor,
-        ctx=ctx,
-    )
+    # The gate is done; the rest of the run executes in the background.
+    run.status = "running"
+    db.commit()
+    db.refresh(run)
+    return run, ctx
 
 
 def ops_approve_pipeline_run(
@@ -1040,7 +1244,7 @@ def ops_approve_pipeline_run(
     run: PipelineRun,
     actor: User,
     comment: str = "",
-) -> PipelineRun:
+) -> tuple[PipelineRun, dict]:
     # Review Focus #2: Hard SoD check (applies to global admin as well)
     enforce_sod_for_ops(run, actor)
 
@@ -1060,17 +1264,12 @@ def ops_approve_pipeline_run(
     if pipeline is None or app_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联流水线或应用不存在")
 
-    steps = (
-        db.query(PipelineStepRun)
-        .filter(PipelineStepRun.run_id == run.id)
-        .order_by(PipelineStepRun.stage_index.asc(), PipelineStepRun.step_index.asc(), PipelineStepRun.id.asc())
-        .all()
-    )
+    steps = load_run_steps(db, run.id)
     ops_step = next((s for s in steps if s.step_type == "ops_approval" and s.status == "waiting"), None)
     if ops_step is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="未找到等待审批的运维门禁步骤")
 
-    ctx = _build_runtime_context(run, app_obj, steps)
+    ctx = build_runtime_context(run, app_obj, steps)
     run.ops_approved_by = actor.id
     ops_step.status = "succeeded"
     ops_step.actor_user_id = actor.id
@@ -1081,23 +1280,35 @@ def ops_approve_pipeline_run(
         + (f"\n[OPS-APPROVE] 审批意见：{comment.strip()}" if comment and comment.strip() else "")
     )
     ops_step.output_json = json.dumps(
-        {
-            "ops_approved_by": actor.username,
-            "bundle_id": run.bundle_id,
-            "comment": (comment or "").strip(),
-        },
+        manual_output(
+            {
+                "ops_approved_by": actor.username,
+                "bundle_id": run.bundle_id,
+                "comment": (comment or "").strip(),
+            }
+        ),
         ensure_ascii=False,
     )
-    db.flush()
 
-    return _advance_pipeline_steps(
-        db,
-        run=run,
-        pipeline=pipeline,
-        app_obj=app_obj,
-        actor=actor,
-        ctx=ctx,
-    )
+    # Production promotion and deployment execute in the background.
+    run.status = "running"
+    db.commit()
+    db.refresh(run)
+    return run, ctx
+
+
+def abandon_pipeline_run(db: Session, *, run: PipelineRun, actor_name: str, reason: str) -> None:
+    """Fail a run that is on record as ``running`` but could not be handed to the executor."""
+    if run.status != "running":
+        return
+    _fail_run(db, run=run, actor_name=actor_name, app_id=run.app_id, step=None, error_line=f"[ERROR] {reason}")
+
+
+def _skip_unfinished_steps(steps: List[PipelineStepRun], now) -> None:
+    for st in steps:
+        if st.status in UNFINISHED_STEP_STATUSES:
+            st.status = "skipped"
+            st.finished_at = now
 
 
 def rollback_pipeline_run(
@@ -1117,22 +1328,60 @@ def rollback_pipeline_run(
     run.finished_at = now
 
     # Mark any pending/waiting steps as skipped and annotate rollback log on last active step
-    steps = (
-        db.query(PipelineStepRun)
-        .filter(PipelineStepRun.run_id == run.id)
-        .order_by(PipelineStepRun.stage_index.asc(), PipelineStepRun.step_index.asc(), PipelineStepRun.id.asc())
-        .all()
-    )
-    for st in steps:
-        if st.status in {"pending", "waiting", "running"}:
-            st.status = "skipped"
-            st.finished_at = now
+    steps = load_run_steps(db, run.id)
+    _skip_unfinished_steps(steps, now)
     if steps:
         tail = steps[-1]
         tail.logs = (
             (tail.logs + "\n" if tail.logs else "")
             + f"[ROLLBACK] 运维 {actor.username} 执行回滚，原因：{(reason or '人工触发应急回滚').strip()}"
         )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def cancel_pipeline_run(
+    db: Session,
+    *,
+    run: PipelineRun,
+    actor: User,
+    reason: str = "",
+) -> PipelineRun:
+    """Stop a run that is still executing.
+
+    Steps that have not started are skipped. A step in flight is left to finish on its host
+    (its effect cannot be undone from here); the run stops after it.
+    """
+    if run.status != "running":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"当前发布单状态为 {run.status}，仅进行中 (running) 的发布单可取消",
+        )
+    now = utc_now()
+    run.status = "cancelled"
+    run.finished_at = now
+
+    steps = load_run_steps(db, run.id)
+    step_in_flight = any(st.status == "running" for st in steps)
+    for st in steps:
+        if st.status in {"pending", "waiting"}:
+            st.status = "skipped"
+            st.finished_at = now
+    # Note the cancel on a step nobody else is writing to: the engine appends to the step in flight.
+    note = f"[CANCEL] {actor.username} 取消运行，原因：{(reason or '').strip() or '未填写'}"
+    if step_in_flight:
+        note += "；正在执行的步骤结束后停止，其后步骤不再执行"
+    target = next((st for st in reversed(steps) if st.status != "running"), None)
+    if target is not None:
+        _append_log(target, note)
+    notify_users(
+        db,
+        user_ids=[run.submitted_by],
+        title=f"发布已取消：{_app_code(db, run.app_id)} {run.version_ref}",
+        content=f"{actor.username} 取消了流水线运行 #{run.id}，原因：{(reason or '').strip() or '未填写'}",
+        link_path=run_link_path(run.id),
+    )
     db.commit()
     db.refresh(run)
     return run
@@ -1157,7 +1406,40 @@ def serialize_pipeline(pipeline: VisualPipeline, app_obj: Optional[Application] 
     }
 
 
-def serialize_step_run(step: PipelineStepRun, user_map: Optional[Dict[int, str]] = None) -> dict:
+def mask_prod_targets(output: dict) -> dict:
+    """Hide which production hosts a deployment step touched; needs prod access to see them."""
+    masked = dict(output)
+    if "target_servers" in masked:
+        masked["target_servers"] = []
+        masked["target_servers_restricted"] = True
+    if isinstance(masked.get("batches"), list):
+        batches = []
+        for batch in masked["batches"]:
+            if not isinstance(batch, dict) or "hosts" not in batch:
+                batches.append(batch)
+                continue
+            item = dict(batch)
+            item["hosts"] = []
+            item["hosts_restricted"] = True
+            health = item.get("health_check")
+            if isinstance(health, dict) and health.get("failed_hosts"):
+                health = dict(health)
+                health["failed_hosts"] = []
+                item["health_check"] = health
+            batches.append(item)
+        masked["batches"] = batches
+    return masked
+
+
+def serialize_step_run(
+    step: PipelineStepRun, user_map: Optional[Dict[int, str]] = None, *, mask_targets: bool = False
+) -> dict:
+    output = _safe_json_loads(step.output_json, {})
+    if not isinstance(output, dict):
+        output = {}
+    if mask_targets:
+        output = mask_prod_targets(output)
+    executor = str(output.get("executor") or "")
     return {
         "id": step.id,
         "run_id": step.run_id,
@@ -1167,12 +1449,24 @@ def serialize_step_run(step: PipelineStepRun, user_map: Optional[Dict[int, str]]
         "step_name": step.step_name,
         "status": step.status,
         "logs": step.logs or "",
-        "output": _safe_json_loads(step.output_json, {}),
+        "output": output,
+        # How the step was carried out: simulation | live | manual | not_configured ("" = never ran).
+        "simulated": bool(output.get("simulated")) or executor == EXECUTOR_SIMULATION,
+        "executor": executor,
         "actor_user_id": step.actor_user_id,
         "actor_username": (user_map or {}).get(step.actor_user_id, "") if step.actor_user_id else "",
         "started_at": utc_iso_z(step.started_at),
         "finished_at": utc_iso_z(step.finished_at),
     }
+
+
+def _was_interrupted(steps: List[PipelineStepRun]) -> bool:
+    """A run stopped by a process restart; the flag sits on the step that was executing."""
+    for st in steps:
+        out = _safe_json_loads(st.output_json, {})
+        if isinstance(out, dict) and out.get("interrupted"):
+            return True
+    return False
 
 
 def serialize_pipeline_run(
@@ -1181,19 +1475,24 @@ def serialize_pipeline_run(
     *,
     include_steps: bool = True,
     include_bundle: bool = True,
+    allowed_actions: Optional[List[str]] = None,
+    bundle_visible: bool = True,
+    prod_targets_visible: bool = True,
 ) -> dict:
+    """Serialize a run.
+
+    ``allowed_actions`` and the two visibility flags are decided by the API layer, which knows the
+    caller: without preprod access the frozen bundle is withheld (``bundle_restricted``), without
+    prod access the production hosts of a deployment step are withheld.
+    """
     user_ids = {uid for uid in (run.submitted_by, run.qa_signed_by, run.ops_approved_by) if uid is not None}
     steps: List[PipelineStepRun] = []
     if include_steps:
-        steps = (
-            db.query(PipelineStepRun)
-            .filter(PipelineStepRun.run_id == run.id)
-            .order_by(PipelineStepRun.stage_index.asc(), PipelineStepRun.step_index.asc(), PipelineStepRun.id.asc())
-            .all()
-        )
+        steps = load_run_steps(db, run.id)
         for st in steps:
             if st.actor_user_id is not None:
                 user_ids.add(st.actor_user_id)
+    interrupted = _was_interrupted(steps or load_run_steps(db, run.id)) if (include_steps or run.status == "failed") else False
 
     user_map: Dict[int, str] = {}
     if user_ids:
@@ -1201,12 +1500,13 @@ def serialize_pipeline_run(
             user_map[u.id] = u.username
 
     bundle_payload = None
-    if include_bundle and run.bundle_id is not None:
+    if include_bundle and run.bundle_id is not None and bundle_visible:
         bundle = db.query(ReleaseBundle).filter(ReleaseBundle.id == run.bundle_id).first()
         if bundle is not None:
             bundle_payload = serialize_release_bundle(bundle)
+    bundle_restricted = run.bundle_id is not None and not bundle_visible
 
-    redacted_doc = _redact_secrets_in_text(db, run.app_id, run.change_doc or "")
+    redacted_doc = redact_change_doc(db, run.app_id, run.change_doc or "")
     redacted_summary = _redact_secrets_in_text(db, run.app_id, run.change_summary or "")
 
     result = {
@@ -1218,6 +1518,8 @@ def serialize_pipeline_run(
         "change_doc": redacted_doc,
         "status": run.status,
         "execution_mode": run.execution_mode or "simulation",
+        "interrupted": interrupted,
+        "allowed_actions": list(allowed_actions or []),
         "submitted_by": run.submitted_by,
         "submitted_by_username": user_map.get(run.submitted_by, "") if run.submitted_by else "",
         "qa_signed_by": run.qa_signed_by,
@@ -1228,12 +1530,15 @@ def serialize_pipeline_run(
         "preprod_image_id": run.preprod_image_id,
         "prod_image_id": run.prod_image_id,
         "bundle_id": run.bundle_id,
+        "bundle_restricted": bundle_restricted,
         "announcement_id": run.announcement_id,
         "started_at": utc_iso_z(run.started_at),
         "finished_at": utc_iso_z(run.finished_at),
     }
     if include_steps:
-        result["steps"] = [serialize_step_run(s, user_map) for s in steps]
+        result["steps"] = [
+            serialize_step_run(s, user_map, mask_targets=not prod_targets_visible) for s in steps
+        ]
     if include_bundle:
         result["release_bundle"] = bundle_payload
     return result

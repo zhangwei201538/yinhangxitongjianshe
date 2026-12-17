@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from backend.api.permissions import assert_app_role, get_user_authorized_app_ids
 from backend.api.wiki import make_unique_wiki_slug, serialize_wiki_page
 from backend.core.database import get_db
+from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.security import get_current_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
@@ -27,6 +28,7 @@ notifications_router = APIRouter(prefix="/notifications", tags=["站内消息通
 
 COLLAB_STATUSES = {"open", "investigating", "resolved"}
 COLLAB_SEVERITIES = {"info", "warning", "critical"}
+COLLAB_WRITE_ROLES = {"dev", "qa", "ops"}
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.-])@([A-Za-z0-9_.-]{2,64})")
 
 
@@ -78,7 +80,7 @@ def _dispatch_mention_notifications(
                 category="mention",
                 title=f"{actor_username} 在告警协同「{collab.title}」中 @了你",
                 content=(snippet or "")[:1000],
-                link_path=f"/collaborations/{collab.id}",
+                link_path=f"/monitor-collab?collab={collab.id}",
                 is_read=False,
                 created_at=now,
             )
@@ -212,6 +214,8 @@ def list_collaborations(
     app_id: Optional[int] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
     severity: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -223,6 +227,8 @@ def list_collaborations(
         auth_app_ids = get_user_authorized_app_ids(db, current_user)
         if auth_app_ids is not None:
             if not auth_app_ids:
+                if wants_paging(page, page_size):
+                    return paged_envelope([], page or 1, page_size or 20, 0)
                 return []
             query = query.filter(AlertCollaboration.app_id.in_(auth_app_ids))
 
@@ -244,7 +250,17 @@ def list_collaborations(
             )
         query = query.filter(AlertCollaboration.severity == sev)
 
-    rows = query.order_by(AlertCollaboration.created_at.desc(), AlertCollaboration.id.desc()).all()
+    query = query.order_by(AlertCollaboration.created_at.desc(), AlertCollaboration.id.desc())
+    if wants_paging(page, page_size):
+        current_page = page or 1
+        size = page_size or 20
+        rows, total = paginate_query(query, current_page, size)
+        app_map = _load_app_map(db, [r.app_id for r in rows])
+        user_map = _load_user_map(db, [r.assignee_user_id for r in rows])
+        return paged_envelope(
+            [_serialize_collaboration(r, app_map, user_map) for r in rows], current_page, size, total
+        )
+    rows = query.all()
     app_map = _load_app_map(db, [r.app_id for r in rows])
     user_map = _load_user_map(db, [r.assignee_user_id for r in rows])
     return [_serialize_collaboration(r, app_map, user_map) for r in rows]
@@ -299,6 +315,9 @@ def create_collaboration(
         assignee = db.query(User).filter(User.id == payload.assignee_user_id).first()
         if not assignee:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="指定处理人不存在")
+
+    # Viewer can read collaborations but must not open one.
+    assert_app_role(db, current_user, app_id, allowed_roles=COLLAB_WRITE_ROLES)
 
     now = utc_now()
     collab = AlertCollaboration(

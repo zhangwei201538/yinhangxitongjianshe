@@ -575,8 +575,8 @@ def test_dev_cannot_directly_edit_prod_env_variable():
     suffix = uuid.uuid4().hex[:6]
     dev_username = f"dev_var_{suffix}"
     ops_username = f"ops_var_{suffix}"
-    dev_uid = _create_user(dev_username, "Pass1234!", role="viewer")
-    ops_uid = _create_user(ops_username, "Pass1234!", role="viewer")
+    dev_uid = _create_user(dev_username, "Pass1234!", role="operator")
+    ops_uid = _create_user(ops_username, "Pass1234!", role="operator")
 
     with TestClient(app) as client:
         admin_headers = _login(client, "admin", "admin123")
@@ -705,7 +705,7 @@ def test_dev_cannot_directly_edit_prod_env_variable():
 def test_dev_only_user_cannot_read_prod_variables_via_list_or_uppercase_scope():
     suffix = uuid.uuid4().hex[:6]
     dev_username = f"dev_only_{suffix}"
-    dev_uid = _create_user(dev_username, "Pass1234!", role="viewer")
+    dev_uid = _create_user(dev_username, "Pass1234!", role="operator")
 
     with TestClient(app) as client:
         admin_headers = _login(client, "admin", "admin123")

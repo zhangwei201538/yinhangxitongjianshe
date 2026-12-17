@@ -530,6 +530,8 @@ describe('Task 9: Monitor @Collab, Per-App Wiki, Software Packages, Governance, 
     ]
 
     const listPendingSpy = vi.spyOn(bankApi, 'listPendingPermissionRequests').mockResolvedValue(pendingList)
+    vi.spyOn(bankApi, 'listAppPermissionGrants').mockResolvedValue([])
+    vi.spyOn(bankApi, 'listMyActivePermissions').mockResolvedValue([])
     vi.spyOn(bankApi, 'listMyApps').mockResolvedValue([mockApp])
     const reviewSpy = vi.spyOn(bankApi, 'reviewPermissionRequest').mockResolvedValue({
       ...pendingList[0],
@@ -657,6 +659,7 @@ describe('Task 9: Monitor @Collab, Per-App Wiki, Software Packages, Governance, 
         updated_at: '2026-05-01T09:00:00Z',
       },
     ])
+    vi.spyOn(bankApi, 'listPipelineRuns').mockResolvedValue([])
     vi.spyOn(bankApi, 'listAppAnnouncements').mockResolvedValue([
       {
         id: 7,

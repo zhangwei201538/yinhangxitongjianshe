@@ -261,7 +261,7 @@ onMounted(() => {
       </div>
 
       <div v-if="!overview || overview.apps.length === 0" class="py-8 text-center text-xs text-ink-subtle">
-        暂无绑定 Gitea / Coolify / Traefik 的应用。请在「应用档案」中配置 `gitea_repo`、`coolify_app_uuid` 或 `traefik_domain`。
+        暂无绑定 Gitea / Coolify / Traefik 的应用。请在「应用档案 → 编辑 GitOps 绑定」中配置 `gitea_repo`、`coolify_app_uuid` 或 `traefik_domain`。
       </div>
 
       <div v-else class="grid grid-cols-1 gap-3 lg:grid-cols-2">

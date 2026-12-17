@@ -1,13 +1,16 @@
 import json
+import re
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
 
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, wants_paging
-from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
+from backend.core.security import get_current_user, require_admin, require_operator
 from backend.core.time_utils import utc_now
 from backend.models.models import ServerAsset, User
 from backend.schemas.schemas import ServerAssetCreate, ServerAssetOut, ServerAssetUpdate
@@ -33,6 +36,7 @@ def _serialize_asset(a: ServerAsset) -> ServerAssetOut:
         port=a.port,
         ssh_user=a.ssh_user,
         auth_type=a.auth_type,
+        ssh_host_key_fingerprint=a.ssh_host_key_fingerprint or "",
         group_name=a.group_name,
         region=a.region,
         os_info=a.os_info,
@@ -78,6 +82,7 @@ def list_assets(
     page_size: Optional[int] = Query(None, ge=1, le=200),
     sort_by: str = Query("id"),
     sort_order: str = Query("asc"),
+    limit: int = Query(500, ge=1, le=1000),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -117,7 +122,7 @@ def list_assets(
         total = q.count()
         rows = q.offset((current_page - 1) * size).limit(size).all()
         return paged_envelope([_serialize_asset(asset) for asset in rows], current_page, size, total)
-    return [_serialize_asset(asset) for asset in q.all()]
+    return [_serialize_asset(asset) for asset in q.limit(limit).all()]
 
 
 @router.get("/meta")
@@ -140,6 +145,52 @@ def get_cmdb_meta(db: Session = Depends(get_db), _: User = Depends(get_current_u
 
 
 VALID_AUTH_TYPES = ("local", "password", "key", "simulated")
+_FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
+SECRET_PLACEHOLDERS = {"", "******"}
+
+
+class HostKeyConfirmRequest(BaseModel):
+    fingerprint: str = Field(..., max_length=128)
+    confirm_change: bool = False
+
+
+def _normalize_fingerprint(raw: str) -> str:
+    value = (raw or "").strip()
+    if not _FINGERPRINT_RE.fullmatch(value):
+        raise HTTPException(status_code=400, detail="SSH 主机密钥指纹格式应为 SHA256:<base64>")
+    return value
+
+
+def _confirm_asset_host_key(
+    db: Session,
+    asset: ServerAsset,
+    fingerprint_value: str,
+    confirm_change: bool,
+    admin: User,
+    request: Request,
+) -> ServerAsset:
+    new_fp = _normalize_fingerprint(fingerprint_value)
+    old_fp = (asset.ssh_host_key_fingerprint or "").strip()
+    if old_fp and old_fp != new_fp and not confirm_change:
+        raise HTTPException(
+            status_code=409,
+            detail="SSH 主机密钥指纹将发生变化，需要显式 confirm_change=true 确认",
+        )
+    if old_fp != new_fp:
+        asset.ssh_host_key_fingerprint = new_fp
+        asset.updated_at = utc_now()
+        db.commit()
+        db.refresh(asset)
+        record_audit(
+            db,
+            username=admin.username,
+            module="CMDB",
+            action="CONFIRM_SSH_HOST_KEY",
+            target=f"{asset.hostname} ({asset.ip}:{asset.port})",
+            detail=f"admin 确认 SSH 主机指纹: {old_fp or '(未设置)'} -> {new_fp}",
+            client_ip=request.client.host if request.client else "127.0.0.1",
+        )
+    return asset
 LOCAL_ASSET_FORBIDDEN_DETAIL = "修改管控机本机节点 (auth_type=local) 需要 admin 角色"
 LOCAL_ASSET_CREATE_FORBIDDEN_DETAIL = "纳管管控机本机节点 (auth_type=local) 需要 admin 角色"
 # 远程资产（password/key）的连接端点决定库中已存 SSH 凭据会被发往哪里；
@@ -185,21 +236,12 @@ def create_asset(
     req: ServerAssetCreate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     if req.auth_type not in VALID_AUTH_TYPES:
         raise HTTPException(status_code=400, detail=f"接入模式必须是 {VALID_AUTH_TYPES} 之一")
-    if req.auth_type == "local" and not role_at_least(current_user.role, "admin"):
-        _record_local_forbidden(
-            db,
-            current_user,
-            request,
-            target=f"{req.hostname} ({req.ip})",
-            detail="尝试纳管管控机本机节点 (auth_type=local)",
-        )
-        raise HTTPException(status_code=403, detail=LOCAL_ASSET_CREATE_FORBIDDEN_DETAIL)
     if db.query(ServerAsset).filter(ServerAsset.hostname == req.hostname).first():
-        raise HTTPException(status_code=400, detail=f"主机名 {req.hostname} 已存在")
+        raise HTTPException(status_code=409, detail=f"主机名 {req.hostname} 已存在")
 
     # password/key 是真实远程资产：首次探测前状态为 unknown、指标为 0；
     # simulated 节点才保留演示用的模拟初值。
@@ -228,6 +270,11 @@ def create_asset(
         )
         initial_services = json.dumps({"sshd": "up", "node-exporter": "up"})
 
+    confirmed_fp = (
+        _normalize_fingerprint(req.ssh_host_key_fingerprint)
+        if req.ssh_host_key_fingerprint
+        else ""
+    )
     asset = ServerAsset(
         hostname=req.hostname,
         ip=req.ip,
@@ -236,6 +283,7 @@ def create_asset(
         auth_type=req.auth_type,
         ssh_password=req.ssh_password,
         ssh_key=req.ssh_key,
+        ssh_host_key_fingerprint=confirmed_fp,
         group_name=req.group_name,
         region=req.region,
         os_info=req.os_info,
@@ -250,7 +298,11 @@ def create_asset(
         **initial_usage,
     )
     db.add(asset)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"主机名 {req.hostname} 已存在")
     db.refresh(asset)
 
     record_audit(
@@ -259,7 +311,10 @@ def create_asset(
         module="CMDB",
         action="CREATE_ASSET",
         target=f"{asset.hostname} ({asset.ip}:{asset.port})",
-        detail=f"新增纳管节点，分组={asset.group_name}, 认证方式={asset.auth_type}, 标签={req.tags}",
+        detail=(
+            f"新增纳管节点，分组={asset.group_name}, 认证方式={asset.auth_type}, 标签={req.tags}, "
+            f"host_key_confirmed={bool(confirmed_fp)}"
+        ),
         client_ip=request.client.host if request.client else "127.0.0.1",
     )
     return _serialize_asset(asset)
@@ -271,65 +326,63 @@ def update_asset(
     req: ServerAssetUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_operator),
+    current_user: User = Depends(require_admin),
 ):
     asset = db.query(ServerAsset).filter(ServerAsset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="服务器资产不存在")
 
     data = req.model_dump(exclude_unset=True)
-    if not role_at_least(current_user.role, "admin") and (
-        asset.auth_type == "local" or data.get("auth_type") == "local"
-    ):
-        if asset.auth_type == "local":
-            detail = f"尝试修改现有本机资产，字段: {list(data.keys())}"
-        else:
-            detail = f"尝试将资产接入方式改为 local，字段: {list(data.keys())}"
-        _record_local_forbidden(
-            db,
-            current_user,
-            request,
-            target=f"{asset.hostname} ({asset.ip})",
-            detail=detail,
-        )
-        raise HTTPException(status_code=403, detail=LOCAL_ASSET_FORBIDDEN_DETAIL)
-    if not role_at_least(current_user.role, "admin"):
-        # 只有真正变更端点的请求才拦截：前端编辑表单会回传未改动的 ip/port 等字段，
-        # 按值比较才能让 operator 继续修改分组、地域、备注等非连接类字段。
-        touches_remote = asset.auth_type in REMOTE_AUTH_TYPES or data.get(
-            "auth_type", asset.auth_type
-        ) in REMOTE_AUTH_TYPES
-        if touches_remote:
-            changed_fields = [
-                field
-                for field in REMOTE_ENDPOINT_FIELDS
-                if field in data and data[field] != getattr(asset, field)
-            ]
-            if changed_fields:
-                _record_remote_endpoint_forbidden(
-                    db,
-                    current_user,
-                    request,
-                    target=f"{asset.hostname} ({asset.ip})",
-                    detail=f"尝试修改远程资产连接端点，字段: {changed_fields}",
-                )
-                raise HTTPException(status_code=403, detail=REMOTE_ENDPOINT_FORBIDDEN_DETAIL)
     if "auth_type" in data and data["auth_type"] not in VALID_AUTH_TYPES:
         raise HTTPException(status_code=400, detail=f"接入模式必须是 {VALID_AUTH_TYPES} 之一")
     if "hostname" in data and data["hostname"] != asset.hostname:
         if db.query(ServerAsset).filter(ServerAsset.hostname == data["hostname"]).first():
-            raise HTTPException(status_code=400, detail=f"主机名 {data['hostname']} 已存在")
+            raise HTTPException(status_code=409, detail=f"主机名 {data['hostname']} 已存在")
     # Preserve existing encrypted credentials when client leaves secret fields blank during edit.
     for secret_field in ("ssh_password", "ssh_key"):
-        if secret_field in data and not data[secret_field]:
+        if secret_field in data and data[secret_field] in SECRET_PLACEHOLDERS:
             data.pop(secret_field)
+    confirm_host_key_change = bool(data.pop("confirm_host_key_change", False))
+    new_host_fp = data.pop("ssh_host_key_fingerprint", None)
+    if isinstance(new_host_fp, str) and not new_host_fp.strip():
+        # Blank echoed by a full-object edit form means "keep the existing confirmation".
+        new_host_fp = None
+    host_fp_change: Optional[tuple[str, str]] = None
+    if new_host_fp is not None:
+        normalized_fp = _normalize_fingerprint(new_host_fp)
+        old_fp = (asset.ssh_host_key_fingerprint or "").strip()
+        if old_fp and old_fp != normalized_fp and not confirm_host_key_change:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "SSH 主机密钥指纹将发生变化，需要 confirm_host_key_change=true "
+                    "或调用 host-key/confirm 接口显式确认"
+                ),
+            )
+        if old_fp != normalized_fp:
+            host_fp_change = (old_fp, normalized_fp)
+            data["ssh_host_key_fingerprint"] = normalized_fp
     if "tags" in data:
         data["tags"] = json.dumps(data["tags"], ensure_ascii=False)
     for k, v in data.items():
         setattr(asset, k, v)
     asset.updated_at = utc_now()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"主机名 {data.get('hostname', asset.hostname)} 已存在")
     db.refresh(asset)
+    if host_fp_change is not None:
+        record_audit(
+            db,
+            username=current_user.username,
+            module="CMDB",
+            action="CONFIRM_SSH_HOST_KEY",
+            target=f"{asset.hostname} ({asset.ip}:{asset.port})",
+            detail=f"admin 确认 SSH 主机指纹: {host_fp_change[0] or '(未设置)'} -> {host_fp_change[1]}",
+            client_ip=request.client.host if request.client else "127.0.0.1",
+        )
 
     record_audit(
         db,
@@ -339,6 +392,24 @@ def update_asset(
         target=f"{asset.hostname} ({asset.ip})",
         detail=f"更新资产配置字段: {list(data.keys())}",
         client_ip=request.client.host if request.client else "127.0.0.1",
+    )
+    return _serialize_asset(asset)
+
+
+@router.post("/assets/{asset_id}/host-key/confirm", response_model=ServerAssetOut)
+def confirm_asset_host_key(
+    asset_id: int,
+    req: HostKeyConfirmRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Admin explicitly pins a first host key or confirms a changed fingerprint."""
+    asset = db.query(ServerAsset).filter(ServerAsset.id == asset_id).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="服务器资产不存在")
+    asset = _confirm_asset_host_key(
+        db, asset, req.fingerprint, req.confirm_change, current_user, request
     )
     return _serialize_asset(asset)
 

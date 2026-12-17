@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>应用与研发交付中心</title>
+<style>
+/* OD-LAYOUT-PRIMITIVES v1 — structure only: display, flex/grid, overflow, wrapping, ratio, geometry.
+   Put this @layer first; product CSS outside the layer wins ordinary layout rules.
+   Native hidden and closed-dialog states take precedence over component display rules. */
+@layer od-layout {
+  [hidden]:not([hidden="until-found" i]) { display: none !important; }
+  dialog:not([open]) { display: none !important; }
+
+  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }
+
+  /* containers */
+  .od-stack   { display: flex; flex-direction: column; gap: var(--od-gap, 8px); }
+  .od-row     { display: flex; align-items: center; gap: var(--od-gap, 8px); }
+  .od-row-top { display: flex; align-items: flex-start; gap: var(--od-gap, 8px); }
+  .od-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--od-gap, 8px); }
+  .od-fill    { flex: 1 1 0; min-width: 0; }
+  .od-fixed   { flex: none; }
+  .od-grid    { display: grid; gap: var(--od-gap, 12px); grid-template-columns: repeat(var(--od-cols, 3), minmax(0, 1fr)); }
+
+  /* stacked information: each piece is its own line — never sibling inline spans */
+  .od-stat, .od-field, .od-cell { display: grid; gap: var(--od-gap, 2px); }
+  :where(.od-stat,.od-field,.od-cell) > :where(*) { display: block; }
+  .od-tile { display: grid; grid-template-rows: auto 1fr; }
+  :where(.od-tile) > :where(*) { display: block; }
+
+  /* media keeps its intrinsic ratio by default; never a distorted or cropped
+     cover by accident. height:auto lets the ratio win over an <img height="…">
+     attribute. Cropping to a uniform box is an explicit opt-in: set --od-ratio
+     AND add .od-media-cover together (per the core rule, only where a crop is
+     deliberate — tile thumbs, decorative fills — never on full-frame content). */
+  .od-media { display: block; width: 100%; height: auto; aspect-ratio: var(--od-ratio, auto); }
+  .od-media-cover { object-fit: cover; }
+
+  /* functional inline SVG icons opt into bounded geometry; content SVGs keep their own */
+  .od-icon { display: inline-block; inline-size: var(--od-icon-size, 1em); block-size: var(--od-icon-size, 1em); flex: none; }
+
+  /* data text only — authored copy is rewritten to its budget instead */
+  .od-truncate { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .od-clamp-2, .od-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .od-clamp-2 { -webkit-line-clamp: 2; }
+  .od-clamp-3 { -webkit-line-clamp: 3; }
+  .od-lines-2 { min-height: calc(2 * 1.4em); }   /* block-level reservation for a shared baseline */
+  .od-nowrap  { white-space: nowrap; }           /* 数字+单位 · 价格+起 · 日期+星期 */
+  .od-keep    { word-break: keep-all; overflow-wrap: anywhere; } /* CJK labels break at spaces / <wbr> first */
+
+  /* screen skeleton (optional): bars take their own space, the middle scrolls — no padding guessed for chrome */
+  .od-screen { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+  .od-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+
+  /* horizontal rail: the next item peeks at the edge; trailing room survives overflow */
+  .od-rail { display: flex; gap: var(--od-gap, 8px); overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+             padding-inline: var(--od-rail-pad, 16px); scroll-padding-inline: var(--od-rail-pad, 16px); }
+  .od-rail::-webkit-scrollbar { display: none; }
+  :where(.od-rail) > :where(*) { flex: none; scroll-snap-align: start; }
+  :where(.od-rail) > :where(:last-child) { margin-inline-end: var(--od-rail-pad, 16px); }
+
+  .od-spacer { flex: none; visibility: hidden; pointer-events: none; }
+  .od-touch  { min-width: 44px; min-height: 44px; }
+}
+:root [hidden]:where(:not([hidden="until-found" i])) { display: none; }
+/* /OD-LAYOUT-PRIMITIVES v1 */
+</style>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <div class="brandcell">
+    <span class="brand-name">应用与研发交付中心</span>
+    <span class="brand-sub">行内系统 · 仅限内网使用</span>
+  </div>
+
+  <header class="topbar">
+    <nav class="tabs" aria-label="主功能导航">
+      <button class="tab is-active" type="button" data-view="apps" aria-current="page">应用档案</button>
+      <button class="tab" type="button" data-view="pipelines">分支与流水线</button>
+      <button class="tab" type="button" data-view="config">分层变量配置</button>
+      <button class="tab" type="button" data-view="images">镜像仓库晋级</button>
+      <button class="tab" type="button" data-view="artifacts">软件制品库</button>
+    </nav>
+    <div class="account">
+      <button class="account-btn" type="button" id="accountBtn" aria-expanded="false" aria-haspopup="true" aria-controls="accountMenu">
+        <span class="account-avatar" aria-hidden="true">陈</span>
+        <span class="account-name">陈屿</span>
+        <span class="account-code">chenyu.cs</span>
+        <span class="caret" aria-hidden="true"></span>
+      </button>
+      <div class="account-menu" id="accountMenu" hidden>
+        <div class="account-card">
+          <strong>陈屿</strong>
+          <span>总行金融科技部 · 平台管理员</span>
+          <span class="mono">工号 U-204118 · 内网域 BANK\chenyu.cs</span>
+        </div>
+        <button class="account-link" type="button" data-account-action="profile">个人信息</button>
+        <button class="account-link" type="button" data-account-action="password">修改密码</button>
+        <button class="account-link" type="button" data-account-action="logout">退出登录</button>
+      </div>
+    </div>
+  </header>
+
+  <aside class="rail" aria-label="应用导航">
+    <div class="rail-head">
+      <span>应用列表</span>
+      <span class="rail-count" id="appCount">6</span>
+    </div>
+    <div class="rail-tools">
+      <input class="rail-search" id="globalSearch" type="search" autocomplete="off" placeholder="检索应用名称或编号" aria-label="检索应用">
+      <select class="rail-select" id="tierFilter" aria-label="按业务等级筛选">
+        <option value="all">全部等级</option>
+        <option value="Tier1">一级应用</option>
+        <option value="Tier2">二级应用</option>
+        <option value="Tier3">三级应用</option>
+      </select>
+    </div>
+    <ul class="app-list" id="appList"></ul>
+    <div class="rail-foot">
+      <span>内网主控 · CN-NORTH-2</span>
+      <span>版本 2026.06 · 仅限行内</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="view-host">
+
+      <!-- ═══════════ 应用档案 ═══════════ -->
+      <section class="view" id="view-apps" aria-labelledby="appsHeading" hidden>
+        <div class="view-head">
+          <div class="view-title">
+            <h1 id="appsHeading" tabindex="-1">应用档案</h1>
+            <p class="view-sub">应用基本信息、运行指标、逻辑架构与环境绑定，作为交付与变更审批的唯一依据。</p>
+          </div>
+          <div class="view-actions">
+            <button class="btn btn-primary" type="button" id="newAppBtn">登记应用</button>
+          </div>
+        </div>
+        <div id="appDetail"></div>
+      </section>
+
+      <!-- ═══════════ 分支与流水线 ═══════════ -->
+      <section class="view" id="view-pipelines" aria-labelledby="pipeHeading" hidden>
+        <div class="view-head">
+          <div class="view-title">
+            <h1 id="pipeHeading" tabindex="-1">分支与流水线</h1>
+            <p class="view-sub">Gitea Actions 负责依赖解析、单元测试、镜像构建与推送；构建产物经 Digest 校验后部署至 DEV。</p>
+          </div>
+          <div class="view-actions">
+            <span class="hint" id="runSummary">—</span>
+            <button class="btn btn-primary" type="button" id="triggerRunBtn">触发流水线</button>
+          </div>
+        </div>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>仓库与分支</h2>
+            <span class="group-note">受保护分支的合并需双人评审</span>
+          </div>
+          <div class="field-grid">
+            <div class="field"><dt>代码仓库</dt><dd class="mono" id="pipeRepo">—</dd></div>
+            <div class="field"><dt>当前分支</dt><dd><select class="input" id="branchSelect" aria-label="切换分支"></select></dd></div>
+            <div class="field"><dt>分支说明</dt><dd id="branchHint">—</dd></div>
+            <div class="field"><dt>运行器</dt><dd class="mono">bank-runner-01 · 内网专用 · 并发 4</dd></div>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>提交记录</h2>
+            <span class="group-note" id="commitHint">—</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">提交号</th>
+                  <th scope="col">提交说明</th>
+                  <th scope="col">提交人</th>
+                  <th scope="col">提交时间</th>
+                </tr>
+              </thead>
+              <tbody id="commitList"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>Actions 运行记录</h2>
+            <span class="group-note" id="runHint">—</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">运行编号</th>
+                  <th scope="col">分支</th>
+                  <th scope="col">提交</th>
+                  <th scope="col">状态</th>
+                  <th scope="col">开始时间</th>
+                  <th scope="col">耗时</th>
+                  <th scope="col" class="cell-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="runList"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>运行详情与实时日志</h2>
+            <span class="group-note" id="logTarget">尚未选择运行</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table stage-table">
+              <thead>
+                <tr>
+                  <th scope="col">阶段</th>
+                  <th scope="col">状态</th>
+                  <th scope="col">耗时</th>
+                </tr>
+              </thead>
+              <tbody id="stageBody"></tbody>
+            </table>
+          </div>
+          <pre class="log" id="logOut" tabindex="0" aria-label="流水线运行日志"></pre>
+        </section>
+      </section>
+
+      <!-- ═══════════ 分层变量配置 ═══════════ -->
+      <section class="view" id="view-config" aria-labelledby="configHeading" hidden>
+        <div class="view-head">
+          <div class="view-title">
+            <h1 id="configHeading" tabindex="-1">分层变量配置</h1>
+            <p class="view-sub">DEV / PREPROD / PROD 三套环境的变量逐项比对；敏感参数默认脱敏，查看明文将写入审计日志。</p>
+          </div>
+          <div class="view-actions">
+            <label class="check"><input type="checkbox" id="diffToggle">仅显示差异项</label>
+          </div>
+        </div>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>环境变量参数表</h2>
+            <div class="group-legend">
+              <span class="legend-sq warn" aria-hidden="true"></span>存在环境差异
+              <span class="legend-sq danger" aria-hidden="true"></span>敏感参数
+              <span class="legend-sq" aria-hidden="true"></span>配置中心下发
+            </div>
+          </div>
+          <div class="table-wrap" id="configMatrix"></div>
+        </section>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>访问与变更规则</h2>
+          </div>
+          <div class="group-body pad">
+            <ol class="rule-list">
+              <li><strong>敏感变量</strong>在流水线中以密钥引用注入，控制台默认仅显示掩码；查看明文会立即记录操作人、时间与来源 IP。</li>
+              <li><strong>PROD 变更</strong>需双人复核（研发负责人 + 值班运维），变更单通过后由配置中心下发，容器滚动重启生效。</li>
+              <li><strong>配置版本</strong>按环境独立编号，回滚只影响本环境，不回溯上游环境。</li>
+            </ol>
+          </div>
+        </section>
+      </section>
+
+      <!-- ═══════════ 镜像仓库晋级 ═══════════ -->
+      <section class="view" id="view-images" aria-labelledby="imagesHeading" hidden>
+        <div class="view-head">
+          <div class="view-title">
+            <h1 id="imagesHeading" tabindex="-1">镜像仓库晋级</h1>
+            <p class="view-sub">镜像以 SHA256 Digest 为唯一标识，DEV → PREPROD → PROD 仅做搬运，不重新构建，Digest 必须完全一致。</p>
+          </div>
+          <div class="view-actions">
+            <span class="tag tag-ok">Digest 校验强制开启</span>
+          </div>
+        </div>
+
+        <div class="env-grid" id="imageEnvs"></div>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>镜像晋级操作</h2>
+            <span class="group-note">晋级后自动记录 Digest 快照与操作人</span>
+          </div>
+          <div class="field-grid" id="promoteInfo"></div>
+          <div class="group-foot">
+            <span class="hint">镜像内容不发生任何变更；校验失败时自动中止并回滚。</span>
+            <button class="btn btn-primary" type="button" id="promoteAction" disabled>晋级镜像</button>
+          </div>
+        </section>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>晋级流水</h2>
+            <span class="group-note">最近 6 条 · 全部留存 Digest 快照</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="promoteRecords">
+              <thead>
+                <tr>
+                  <th scope="col">时间</th>
+                  <th scope="col">镜像 Tag</th>
+                  <th scope="col">路径</th>
+                  <th scope="col">Digest</th>
+                  <th scope="col">校验</th>
+                  <th scope="col">操作人</th>
+                </tr>
+              </thead>
+              <tbody id="promoteRecordsBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ═══════════ 软件制品库 ═══════════ -->
+      <section class="view" id="view-artifacts" aria-labelledby="artifactsHeading" hidden>
+        <div class="view-head">
+          <div class="view-title">
+            <h1 id="artifactsHeading" tabindex="-1">软件制品库</h1>
+            <p class="view-sub">行内统一维护的 Runtime、中间件与安全组件基线；仅限内网下载，校验值可直接复制至部署单。</p>
+          </div>
+          <div class="view-actions">
+            <span class="hint" id="artifactCount">—</span>
+          </div>
+        </div>
+
+        <section class="group">
+          <div class="group-head">
+            <h2>基线制品清单</h2>
+            <div class="group-tools">
+              <div class="seg" id="artifactFilters" role="group" aria-label="按制品类型筛选">
+                <button class="is-active" type="button" data-cat="all" aria-pressed="true">全部</button>
+                <button type="button" data-cat="Runtime" aria-pressed="false">Runtime</button>
+                <button type="button" data-cat="中间件" aria-pressed="false">中间件</button>
+                <button type="button" data-cat="数据库" aria-pressed="false">数据库</button>
+                <button type="button" data-cat="安全组件" aria-pressed="false">安全组件</button>
+              </div>
+              <input class="input search-input" id="artifactSearch" type="search" autocomplete="off" placeholder="检索制品名称或版本" aria-label="检索制品">
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table artifact-table">
+              <thead>
+                <tr>
+                  <th scope="col">制品名称</th>
+                  <th scope="col">类型</th>
+                  <th scope="col">基线版本</th>
+                  <th scope="col">架构</th>
+                  <th scope="col">大小</th>
+                  <th scope="col">已修复 CVE</th>
+                  <th scope="col">发布日期</th>
+                  <th scope="col">SHA256</th>
+                  <th scope="col" class="cell-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="artifactBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
+
+<dialog class="dialog" id="promoteDialog" aria-labelledby="promoteTitle">
+  <div class="dialog-inner">
+    <header class="dialog-head">
+      <h2 id="promoteTitle">镜像晋级校验</h2>
+      <p>晋级只做镜像搬运，不重新构建。目标环境拉取的 Digest 必须与源环境完全一致。</p>
+    </header>
+    <div class="dialog-body" id="promoteBody"></div>
+    <footer class="dialog-foot">
+      <label class="check">
+        <input type="checkbox" id="promoteAck">
+        <span>已确认本次晋级不修改镜像内容，接受 Digest 不一致时自动回滚</span>
+      </label>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn btn-primary" type="button" id="promoteConfirm" disabled>确认晋级</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="newAppDialog" aria-labelledby="newAppTitle">
+  <div class="dialog-inner">
+    <header class="dialog-head">
+      <h2 id="newAppTitle">登记应用</h2>
+      <p>登记后应用进入 CMDB 同步队列，并自动创建 DEV / PREPROD / PROD 三套环境命名空间。</p>
+    </header>
+    <form class="dialog-body form" id="newAppForm" novalidate>
+      <div class="form-row">
+        <label class="form-label" for="newAppName">应用名称 <span class="req" aria-hidden="true">*</span></label>
+        <input class="input" id="newAppName" name="name" type="text" autocomplete="off" aria-describedby="newAppNameError" required>
+        <p class="field-error" id="newAppNameError" hidden></p>
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="newAppCmdb">CMDB 编号 <span class="req" aria-hidden="true">*</span></label>
+        <input class="input mono" id="newAppCmdb" name="cmdb" type="text" autocomplete="off" placeholder="CI-APP-1xxxx" aria-describedby="newAppCmdbError" required>
+        <p class="field-error" id="newAppCmdbError" hidden></p>
+      </div>
+      <div class="form-cols">
+        <div class="form-row">
+          <label class="form-label" for="newAppTier">业务等级 <span class="req" aria-hidden="true">*</span></label>
+          <select class="input" id="newAppTier" name="tier">
+            <option value="Tier1">一级应用 · 核心交易</option>
+            <option value="Tier2" selected>二级应用 · 重要业务</option>
+            <option value="Tier3">三级应用 · 支撑系统</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="newAppOwner">负责团队</label>
+          <input class="input" id="newAppOwner" name="owner" type="text" autocomplete="off" placeholder="如 支付平台组">
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="newAppRepo">Git 仓库路径</label>
+        <input class="input mono" id="newAppRepo" name="repo" type="text" autocomplete="off" placeholder="gitea.bank.internal/core/app-name">
+      </div>
+    </form>
+    <footer class="dialog-foot">
+      <span class="hint">带 * 为必填项，保存后可继续补充架构与变量信息。</span>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn btn-primary" type="button" id="newAppSave">保存并登记</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

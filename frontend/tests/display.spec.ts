@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { barColor, statusBadgeClass, statusLabel } from '@/utils/display'
+import { barColor, statusBadgeClass, statusLabel, telemetrySourceBadgeClass, telemetrySourceLabel } from '@/utils/display'
 
 describe('display helpers', () => {
   it('maps English status enums to Chinese labels', () => {
@@ -16,13 +16,22 @@ describe('display helpers', () => {
   })
 
   it('keeps the shared badge colours and bar thresholds', () => {
-    expect(statusBadgeClass('unknown')).toContain('slate')
-    expect(statusBadgeClass('ERROR')).toContain('rose')
-    expect(statusBadgeClass('WARN')).toContain('amber')
-    expect(statusBadgeClass('running')).toContain('brand')
-    expect(statusBadgeClass('pending')).toContain('amber')
-    expect(barColor(95)).toBe('bg-rose-500')
-    expect(barColor(85)).toBe('bg-amber-400')
-    expect(barColor(20)).toBe('bg-brand-400')
+    expect(statusBadgeClass('unknown')).toContain('status-badge-neutral')
+    expect(statusBadgeClass('ERROR')).toContain('status-badge-danger')
+    expect(statusBadgeClass('WARN')).toContain('status-badge-warning')
+    expect(statusBadgeClass('running')).toContain('status-badge-info')
+    expect(statusBadgeClass('pending')).toContain('status-badge-warning')
+    expect(barColor(95)).toBe('bg-rose-600')
+    expect(barColor(85)).toBe('bg-amber-500')
+    expect(barColor(20)).toBe('bg-brand-600')
+  })
+
+  it('distinguishes real vs simulated telemetry sources', () => {
+    expect(telemetrySourceLabel('local')).toBe('本机真实采集')
+    expect(telemetrySourceLabel('password')).toBe('SSH采集/TCP探活')
+    expect(telemetrySourceLabel('key')).toBe('SSH采集/TCP探活')
+    expect(telemetrySourceLabel('simulated')).toBe('仿真数据')
+    expect(telemetrySourceBadgeClass('local')).toContain('status-badge-success')
+    expect(telemetrySourceBadgeClass('simulated')).toContain('status-badge-warning')
   })
 })

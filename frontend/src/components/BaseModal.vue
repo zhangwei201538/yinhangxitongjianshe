@@ -113,7 +113,7 @@ onBeforeUnmount(() => {
     <!-- items-start + my-auto keeps tall dialogs scrollable on short viewports:
          the container scrolls from the top instead of clipping the header. -->
     <div
-      class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/75 p-4 sm:p-6"
+      class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/55 p-4 sm:p-6"
       @mousedown.self="onOverlayClick"
     >
       <div
@@ -122,14 +122,19 @@ onBeforeUnmount(() => {
         aria-modal="true"
         :aria-labelledby="titleId"
         tabindex="-1"
-        class="glass-card my-auto w-full rounded-2xl p-6 outline-none"
-        :class="[widthClass, danger ? 'border-rose-500/60' : 'border-brand-400/40']"
+        class="surface-card my-auto w-full rounded-overlay p-6 shadow-overlay outline-none"
+        :class="[widthClass, danger ? 'border-status-danger/60' : 'border-line-strong']"
       >
-        <div class="mb-3 flex items-start justify-between gap-3">
-          <h3 :id="titleId" class="text-base font-semibold" :class="danger ? 'text-rose-300' : 'text-brand-200'">
+        <div class="mb-3 flex items-start justify-between gap-3 border-b border-line pb-2.5">
+          <h3 :id="titleId" class="text-base font-semibold" :class="danger ? 'text-status-danger' : 'text-ink-strong'">
             {{ title }}
           </h3>
-          <button type="button" class="rounded px-1.5 text-slate-400 hover:text-white" aria-label="关闭对话框" @click="emit('close')">
+          <button
+            type="button"
+            class="rounded-control px-1.5 py-0.5 text-ink-subtle hover:bg-surface-hover hover:text-ink-strong"
+            aria-label="关闭对话框"
+            @click="emit('close')"
+          >
             ✕
           </button>
         </div>

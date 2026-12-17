@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import ChannelModal from '@/components/modals/ChannelModal.vue'
 import RuleModal from '@/components/modals/RuleModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import ErrorBanner from '@/components/shared/ErrorBanner.vue'
 import { api } from '@/api/client'
+import { useListQuery } from '@/composables/useListQuery'
 import { useLatestRequest } from '@/composables/usePolling'
 import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
@@ -17,14 +20,11 @@ const auth = useAuthStore()
 const cmdb = useCmdbStore()
 const system = useSystemStore()
 const ui = useUiStore()
+const router = useRouter()
 
 const subTab = ref<'events' | 'rules' | 'channels'>('events')
 const events = ref<AlertEvent[]>([])
 const eventTotal = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
-const sortBy = ref('fired_at')
-const sortOrder = ref<'asc' | 'desc'>('desc')
 const eventsLoading = ref(false)
 const eventsError = ref('')
 const rules = ref<AlertRule[]>([])
@@ -95,17 +95,26 @@ function dispatchStatusLabel(status: string): string {
   return raw.replace(/\bOK\b/g, '已发送').replace(/\bFAIL\b/g, '发送失败')
 }
 
+const {
+  page,
+  pageSize,
+  toggleSort,
+  sortIndicator,
+  buildBaseParams,
+} = useListQuery({
+  initialSortBy: 'fired_at',
+  initialSortOrder: 'desc',
+  defaultNewSortOrder: 'desc',
+  onLoad: loadEvents,
+  watchSources: () => [eventFilter.status, eventFilter.severity],
+})
+
 async function loadEvents(): Promise<void> {
   const token = eventsLatest.begin()
   eventsLoading.value = true
   eventsError.value = ''
   try {
-    const params = new URLSearchParams({
-      page: String(page.value),
-      page_size: String(pageSize.value),
-      sort_by: sortBy.value,
-      sort_order: sortOrder.value,
-    })
+    const params = buildBaseParams(true)
     if (eventFilter.status !== 'ALL') params.set('status', eventFilter.status)
     if (eventFilter.severity !== 'ALL') params.set('severity', eventFilter.severity)
     const response = await api.get<Paged<AlertEvent> | AlertEvent[]>(`/alerts/events?${params.toString()}`)
@@ -142,43 +151,6 @@ async function loadLists(): Promise<void> {
 
 async function loadAll(): Promise<void> {
   await Promise.all([loadEvents(), loadLists(), cmdb.loadMeta()])
-}
-
-function resetAndLoad(): void {
-  // The page watcher owns the reload when the page changes; avoids duplicate requests.
-  if (page.value !== 1) {
-    page.value = 1
-    return
-  }
-  void loadEvents()
-}
-
-watch(() => [eventFilter.status, eventFilter.severity], () => resetAndLoad())
-
-// pageSize 变化必须回到第 1 页；分开 watcher 防止旧页码请求 + 重置后请求的重复。
-watch(pageSize, () => {
-  if (page.value !== 1) page.value = 1
-  else void loadEvents()
-})
-watch(page, () => void loadEvents())
-
-function toggleSort(field: string): void {
-  if (sortBy.value === field) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
-  else {
-    sortBy.value = field
-    sortOrder.value = 'desc'
-  }
-  // Sorting must start from page 1 so the new order is visible from the top.
-  if (page.value !== 1) {
-    page.value = 1
-    return
-  }
-  void loadEvents()
-}
-
-function sortIndicator(field: string): string {
-  if (sortBy.value !== field) return ''
-  return sortOrder.value === 'asc' ? '▲' : '▼'
 }
 
 async function act(event: AlertEvent, action: 'ack' | 'resolve'): Promise<void> {
@@ -220,6 +192,19 @@ async function evaluateNow(): Promise<void> {
   } finally {
     evaluating.value = false
   }
+}
+
+function startCollaborationFromAlert(event: AlertEvent): void {
+  void router.push({
+    path: '/monitor-collab',
+    query: {
+      tab: 'collab',
+      create_from_alert: String(event.id),
+      title: `[${event.hostname}] ${event.rule_name}`,
+      severity: event.severity,
+      summary: event.message,
+    },
+  })
 }
 
 function openCreateRule(): void {
@@ -343,12 +328,12 @@ void loadAll()
 <template>
   <section class="space-y-5 p-4 sm:p-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex gap-2" role="tablist" aria-label="告警子视图切换">
+      <div class="result-tabs" role="tablist" aria-label="告警子视图切换">
         <button
           type="button"
           role="tab"
-          class="rounded-lg px-4 py-2 text-xs font-medium"
-          :class="subTab === 'events' ? 'cyber-btn' : 'glass-card glass-card-interactive text-slate-300'"
+          class="result-tab"
+          :class="{ 'result-tab-active': subTab === 'events' }"
           :aria-selected="subTab === 'events'"
           @click="subTab = 'events'"
         >
@@ -357,8 +342,8 @@ void loadAll()
         <button
           type="button"
           role="tab"
-          class="rounded-lg px-4 py-2 text-xs font-medium"
-          :class="subTab === 'rules' ? 'cyber-btn' : 'glass-card glass-card-interactive text-slate-300'"
+          class="result-tab"
+          :class="{ 'result-tab-active': subTab === 'rules' }"
           :aria-selected="subTab === 'rules'"
           @click="subTab = 'rules'"
         >
@@ -367,8 +352,8 @@ void loadAll()
         <button
           type="button"
           role="tab"
-          class="rounded-lg px-4 py-2 text-xs font-medium"
-          :class="subTab === 'channels' ? 'cyber-btn' : 'glass-card glass-card-interactive text-slate-300'"
+          class="result-tab"
+          :class="{ 'result-tab-active': subTab === 'channels' }"
           :aria-selected="subTab === 'channels'"
           @click="subTab = 'channels'"
         >
@@ -377,13 +362,13 @@ void loadAll()
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <template v-if="subTab === 'events'">
-          <select v-model="eventFilter.status" class="cyber-input rounded-lg px-2.5 py-1.5 text-xs" aria-label="按告警状态筛选">
+          <select v-model="eventFilter.status" class="cyber-input rounded-control px-2.5 py-1.5 text-xs" aria-label="按告警状态筛选">
             <option value="ALL">全部状态</option>
             <option value="firing">触发中 (firing)</option>
             <option value="acknowledged">已确认 (acknowledged)</option>
             <option value="resolved">已解决 (resolved)</option>
           </select>
-          <select v-model="eventFilter.severity" class="cyber-input rounded-lg px-2.5 py-1.5 text-xs" aria-label="按告警级别筛选">
+          <select v-model="eventFilter.severity" class="cyber-input rounded-control px-2.5 py-1.5 text-xs" aria-label="按告警级别筛选">
             <option value="ALL">全部级别</option>
             <option value="critical">严重 (critical)</option>
             <option value="warning">警告 (warning)</option>
@@ -393,7 +378,7 @@ void loadAll()
         <button
           v-if="auth.isOperator"
           type="button"
-          class="rounded-lg border border-brand-400/40 bg-brand-500/20 px-3 py-1.5 text-xs text-brand-200 hover:bg-brand-500/30 disabled:opacity-50"
+          class="btn btn-secondary btn-sm disabled:opacity-50"
           :disabled="evaluating"
           @click="evaluateNow"
         >
@@ -402,7 +387,7 @@ void loadAll()
         <button
           v-if="auth.isOperator && subTab === 'rules'"
           type="button"
-          class="cyber-btn rounded-lg px-3 py-1.5 text-xs"
+          class="btn btn-primary btn-sm"
           @click="openCreateRule"
         >
           + 新增规则
@@ -410,7 +395,7 @@ void loadAll()
         <button
           v-if="auth.isOperator && subTab === 'channels'"
           type="button"
-          class="cyber-btn rounded-lg px-3 py-1.5 text-xs"
+          class="btn btn-primary btn-sm"
           @click="openCreateChannel"
         >
           + 新增渠道
@@ -418,13 +403,11 @@ void loadAll()
       </div>
     </div>
 
-    <div v-if="eventsError" role="alert" class="rounded border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">
-      {{ eventsError }}
-    </div>
+    <ErrorBanner :message="eventsError" />
 
     <div
       v-if="evaluateResult && evaluateResult.skipped_rules.length > 0"
-      class="rounded border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-200"
+      class="rounded-control border border-status-warning/40 bg-amber-500/10 px-4 py-2 text-xs text-status-warning"
     >
       <div class="mb-1 font-medium">本轮评估跳过了 {{ evaluateResult.skipped_rules.length }} 条规则：</div>
       <ul class="space-y-0.5">
@@ -434,128 +417,138 @@ void loadAll()
       </ul>
     </div>
 
-    <div v-if="subTab === 'events'" class="glass-card overflow-x-auto rounded-xl">
-      <table class="w-full text-left text-xs">
-        <thead class="border-b border-brand-500/20 bg-slate-900/50 text-slate-400">
-          <tr>
-            <th scope="col" class="px-4 py-3">
-              <button type="button" class="hover:text-brand-300" @click="toggleSort('severity')">
-                级别 / 状态 {{ sortIndicator('severity') }}
-              </button>
-            </th>
-            <th scope="col" class="px-4 py-3">
-              <button type="button" class="hover:text-brand-300" @click="toggleSort('hostname')">
-                节点 / 规则 {{ sortIndicator('hostname') }}
-              </button>
-            </th>
-            <th scope="col" class="px-4 py-3">告警详情</th>
-            <th scope="col" class="px-4 py-3">通知分发</th>
-            <th scope="col" class="px-4 py-3">
-              <button type="button" class="hover:text-brand-300" @click="toggleSort('fired_at')">
-                触发时间 {{ sortIndicator('fired_at') }}
-              </button>
-            </th>
-            <th scope="col" class="px-4 py-3 text-right">处置</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-800/70">
-          <template v-if="eventsLoading && events.length === 0">
-            <tr v-for="index in 5" :key="`skeleton-${index}`" class="animate-pulse">
-              <td colspan="6" class="px-4 py-6"><div class="h-4 w-full rounded bg-slate-800"></div></td>
-            </tr>
-          </template>
-          <tr v-else-if="events.length === 0">
-            <td colspan="6" class="px-4 py-10 text-center text-slate-400">当前筛选条件下无告警事件</td>
-          </tr>
-          <tr v-for="event in events" :key="event.id" class="hover:bg-brand-500/5">
-            <td class="space-x-1 whitespace-nowrap px-4 py-3">
-              <span class="rounded-full px-2 py-0.5 text-[10px] uppercase" :class="statusBadgeClass(event.severity)">
-                {{ statusLabel(event.severity) }}
-              </span>
-              <span class="rounded-full px-2 py-0.5 text-[10px] uppercase" :class="statusBadgeClass(event.status)">
-                {{ statusLabel(event.status) }}
-              </span>
-            </td>
-            <td class="px-4 py-3">
-              <div class="font-medium text-brand-200">{{ event.hostname }}</div>
-              <div class="text-slate-400">{{ event.rule_name }}</div>
-            </td>
-            <td class="max-w-md px-4 py-3 text-slate-200">{{ event.message }}</td>
-            <td class="px-4 py-3 text-slate-400">{{ dispatchStatusLabel(event.dispatch_status) }}</td>
-            <td class="whitespace-nowrap px-4 py-3 font-mono text-slate-400">{{ fmtTime(event.fired_at) }}</td>
-            <td class="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
-              <template v-if="auth.isOperator">
-                <button
-                  v-if="event.status === 'firing'"
-                  type="button"
-                  class="rounded bg-amber-500/20 px-2 py-1 text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
-                  :disabled="isBusy('event', event.id)"
-                  @click="act(event, 'ack')"
-                >
-                  确认
+    <div v-if="subTab === 'events'" class="table-shell">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="border-b border-line bg-surface-raised text-ink-muted">
+            <tr>
+              <th scope="col" class="px-4 py-3">
+                <button type="button" class="hover:text-ink-brand" @click="toggleSort('severity')">
+                  级别 / 状态 {{ sortIndicator('severity') }}
                 </button>
+              </th>
+              <th scope="col" class="px-4 py-3">
+                <button type="button" class="hover:text-ink-brand" @click="toggleSort('hostname')">
+                  节点 / 规则 {{ sortIndicator('hostname') }}
+                </button>
+              </th>
+              <th scope="col" class="px-4 py-3">告警详情</th>
+              <th scope="col" class="px-4 py-3">通知分发</th>
+              <th scope="col" class="px-4 py-3">
+                <button type="button" class="hover:text-ink-brand" @click="toggleSort('fired_at')">
+                  触发时间 {{ sortIndicator('fired_at') }}
+                </button>
+              </th>
+              <th scope="col" class="px-4 py-3 text-right">处置</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-line-subtle">
+            <template v-if="eventsLoading && events.length === 0">
+              <tr v-for="index in 5" :key="`skeleton-${index}`" class="animate-pulse">
+                <td colspan="6" class="px-4 py-6"><div class="h-4 w-full rounded bg-surface-sunken"></div></td>
+              </tr>
+            </template>
+            <tr v-else-if="events.length === 0">
+              <td colspan="6" class="px-4 py-10 text-center text-ink-muted">当前筛选条件下无告警事件</td>
+            </tr>
+            <tr v-for="event in events" :key="event.id" class="hover:bg-surface-hover">
+              <td class="space-x-1 whitespace-nowrap px-4 py-3">
+                <span :class="statusBadgeClass(event.severity)">
+                  {{ statusLabel(event.severity) }}
+                </span>
+                <span :class="statusBadgeClass(event.status)">
+                  {{ statusLabel(event.status) }}
+                </span>
+              </td>
+              <td class="px-4 py-3">
+                <div class="font-medium text-ink-strong">{{ event.hostname }}</div>
+                <div class="text-ink-muted">{{ event.rule_name }}</div>
+              </td>
+              <td class="max-w-md px-4 py-3 text-ink">{{ event.message }}</td>
+              <td class="whitespace-nowrap px-4 py-3 text-ink-muted">{{ dispatchStatusLabel(event.dispatch_status) }}</td>
+              <td class="whitespace-nowrap px-4 py-3 font-mono text-ink-subtle">{{ fmtTime(event.fired_at) }}</td>
+              <td class="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
                 <button
                   v-if="event.status !== 'resolved'"
                   type="button"
-                  class="rounded bg-emerald-500/20 px-2 py-1 text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
-                  :disabled="isBusy('event', event.id)"
-                  @click="act(event, 'resolve')"
+                  :data-testid="`alert-collab-btn-${event.id}`"
+                  class="btn btn-secondary btn-sm"
+                  @click="startCollaborationFromAlert(event)"
                 >
-                  解决
+                  发起协同
                 </button>
-              </template>
-              <span v-if="event.status === 'resolved'" class="text-slate-400">已关闭</span>
-              <span v-else-if="!auth.isOperator" class="text-slate-400">只读</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+                <template v-if="auth.isOperator">
+                  <button
+                    v-if="event.status === 'firing'"
+                    type="button"
+                    class="btn btn-secondary btn-sm disabled:opacity-50"
+                    :disabled="isBusy('event', event.id)"
+                    @click="act(event, 'ack')"
+                  >
+                    确认
+                  </button>
+                  <button
+                    v-if="event.status !== 'resolved'"
+                    type="button"
+                    class="btn btn-primary btn-sm disabled:opacity-50"
+                    :disabled="isBusy('event', event.id)"
+                    @click="act(event, 'resolve')"
+                  >
+                    解决
+                  </button>
+                </template>
+                <span v-if="event.status === 'resolved'" class="text-ink-subtle">已关闭</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <PaginationBar v-model:page="page" v-model:page-size="pageSize" :total="eventTotal" />
     </div>
 
     <div v-else-if="subTab === 'rules'" class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <template v-if="listsLoading && rules.length === 0">
-        <div v-for="index in 4" :key="`rule-skeleton-${index}`" class="glass-card animate-pulse rounded-xl p-4">
-          <div class="h-4 w-40 rounded bg-slate-700"></div>
-          <div class="mt-3 h-8 w-full rounded bg-slate-800"></div>
-          <div class="mt-3 h-4 w-2/3 rounded bg-slate-800"></div>
+        <div v-for="index in 4" :key="`rule-skeleton-${index}`" class="surface-card animate-pulse rounded-card p-4">
+          <div class="h-4 w-40 rounded bg-surface-sunken"></div>
+          <div class="mt-3 h-8 w-full rounded bg-surface-raised"></div>
+          <div class="mt-3 h-4 w-2/3 rounded bg-surface-raised"></div>
         </div>
       </template>
-      <div v-else-if="rules.length === 0" class="glass-card rounded-xl p-8 text-center text-xs text-slate-400 md:col-span-2">
+      <div v-else-if="rules.length === 0" class="surface-card rounded-card p-8 text-center text-xs text-ink-muted md:col-span-2">
         尚未配置告警规则
       </div>
-      <div v-for="rule in rules" :key="rule.id" class="glass-card space-y-2.5 rounded-xl p-4">
-        <div class="flex items-center justify-between">
-          <div class="text-sm font-semibold text-brand-200">{{ rule.name }}</div>
-          <span class="rounded-full px-2 py-0.5 text-[10px] uppercase" :class="statusBadgeClass(rule.severity)">
+      <div v-for="rule in rules" :key="rule.id" class="surface-card space-y-2.5 rounded-card p-4">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-sm font-semibold text-ink-strong">{{ rule.name }}</div>
+          <span :class="statusBadgeClass(rule.severity)">
             {{ statusLabel(rule.severity) }}
           </span>
         </div>
-        <div class="rounded border border-slate-700/60 bg-slate-900/60 px-3 py-2 font-mono text-xs text-slate-300">
+        <div class="rounded-control border border-line bg-surface-raised px-3 py-2 font-mono text-xs text-ink">
           条件: {{ rule.metric }} {{ rule.operator }} {{ rule.threshold }} · 范围: {{ rule.target_group }} · 持续:
           {{ rule.for_seconds ?? 0 }}s · 降噪: {{ rule.denoise_window_seconds }}s · 绑定渠道:
           {{ (rule.channel_ids || []).length }} 个
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
           <div class="flex items-center gap-2">
-            <span :class="rule.enabled ? 'text-emerald-400' : 'text-slate-400'">
-              {{ rule.enabled ? '● 已启用' : '○ 已停用' }}
+            <span class="status-badge" :class="rule.enabled ? 'status-badge-success' : 'status-badge-neutral'">
+              {{ rule.enabled ? '已启用' : '已停用' }}
             </span>
-            <span v-if="rule.is_silenced" class="rounded bg-amber-500/20 px-2 py-0.5 text-amber-300">
+            <span v-if="rule.is_silenced" class="status-badge status-badge-warning">
               静默至 {{ fmtTime(rule.silenced_until) }}
             </span>
           </div>
-          <div v-if="auth.isOperator" class="space-x-1.5">
+          <div v-if="auth.isOperator" class="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              class="rounded bg-brand-500/15 px-2 py-1 text-brand-300 hover:bg-brand-500/30"
+              class="btn btn-secondary btn-sm"
               @click="openEditRule(rule)"
             >
               编辑
             </button>
             <button
               type="button"
-              class="rounded bg-slate-700/70 px-2 py-1 text-slate-200 hover:bg-slate-600 disabled:opacity-50"
+              class="btn btn-secondary btn-sm disabled:opacity-50"
               :disabled="isBusy('rule', rule.id)"
               @click="toggleRule(rule)"
             >
@@ -563,7 +556,7 @@ void loadAll()
             </button>
             <button
               type="button"
-              class="rounded bg-amber-500/20 px-2 py-1 text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+              class="btn btn-secondary btn-sm disabled:opacity-50"
               :disabled="isBusy('rule', rule.id)"
               @click="silenceRule(rule, rule.is_silenced ? 0 : silenceMinutesFor(rule.id))"
             >
@@ -572,7 +565,7 @@ void loadAll()
             <select
               v-if="!rule.is_silenced"
               :value="silenceMinutesFor(rule.id)"
-              class="cyber-input rounded px-1.5 py-1 text-[11px]"
+              class="cyber-input rounded-control px-1.5 py-1 text-[11px]"
               :aria-label="`选择规则「${rule.name}」的静默时长`"
               @change="setSilenceMinutes(rule.id, Number(($event.target as HTMLSelectElement).value))"
             >
@@ -583,7 +576,7 @@ void loadAll()
             <button
               v-if="auth.isAdmin"
               type="button"
-              class="rounded bg-rose-500/20 px-2 py-1 text-rose-300 hover:bg-rose-500/30 disabled:opacity-50"
+              class="btn btn-danger btn-sm disabled:opacity-50"
               :disabled="isBusy('rule', rule.id)"
               @click="deleteRule(rule)"
             >
@@ -596,26 +589,26 @@ void loadAll()
 
     <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <template v-if="listsLoading && channels.length === 0">
-        <div v-for="index in 4" :key="`channel-skeleton-${index}`" class="glass-card flex animate-pulse items-center justify-between rounded-xl p-4">
-          <div class="h-8 w-40 rounded bg-slate-700"></div>
-          <div class="h-6 w-16 rounded bg-slate-800"></div>
+        <div v-for="index in 4" :key="`channel-skeleton-${index}`" class="surface-card flex animate-pulse items-center justify-between rounded-card p-4">
+          <div class="h-8 w-40 rounded bg-surface-sunken"></div>
+          <div class="h-6 w-16 rounded bg-surface-raised"></div>
         </div>
       </template>
-      <div v-else-if="channels.length === 0" class="glass-card rounded-xl p-8 text-center text-xs text-slate-400 md:col-span-2">
+      <div v-else-if="channels.length === 0" class="surface-card rounded-card p-8 text-center text-xs text-ink-muted md:col-span-2">
         尚未配置告警通知渠道
       </div>
-      <div v-for="channel in channels" :key="channel.id" class="glass-card flex items-center justify-between gap-3 rounded-xl p-4">
+      <div v-for="channel in channels" :key="channel.id" class="surface-card flex items-center justify-between gap-3 rounded-card p-4">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <span class="truncate text-sm font-semibold text-brand-200">{{ channel.name }}</span>
+            <span class="truncate text-sm font-semibold text-ink-strong">{{ channel.name }}</span>
             <span
-              class="rounded px-1.5 py-0.5 text-[10px]"
-              :class="channel.enabled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700 text-slate-400'"
+              class="status-badge"
+              :class="channel.enabled ? 'status-badge-success' : 'status-badge-neutral'"
             >
               {{ channel.enabled ? '已启用' : '已停用' }}
             </span>
           </div>
-          <div class="mt-1 truncate text-xs text-slate-400">
+          <div class="mt-1 truncate text-xs text-ink-muted">
             类型: <span class="uppercase">{{ channel.channel_type }}</span> ·
             {{ channel.config.webhook_url || channel.config.url || channel.config.smtp_host || '已配置' }}
           </div>
@@ -623,7 +616,7 @@ void loadAll()
         <div v-if="auth.isOperator" class="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            class="cyber-btn rounded-lg px-2.5 py-1.5 text-xs"
+            class="btn btn-primary btn-sm"
             :disabled="isBusy('channel', channel.id)"
             @click="testChannel(channel)"
           >
@@ -631,7 +624,7 @@ void loadAll()
           </button>
           <button
             type="button"
-            class="rounded-lg bg-slate-700/70 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-600"
+            class="btn btn-secondary btn-sm"
             @click="openEditChannel(channel)"
           >
             编辑
@@ -639,7 +632,7 @@ void loadAll()
           <button
             v-if="auth.isAdmin"
             type="button"
-            class="rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/30 disabled:opacity-50"
+            class="btn btn-danger btn-sm disabled:opacity-50"
             :disabled="isBusy('channel', channel.id)"
             @click="deleteChannel(channel)"
           >

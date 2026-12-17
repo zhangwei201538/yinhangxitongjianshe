@@ -1,27 +1,25 @@
-"""Startup account hardening.
+"""Idempotent startup account hardening.
 
-Rules (OPS_DEMO_MODE=false, the default):
-  * never create the demo operator `sre_ops`;
-  * create the configured admin only when OPS_ADMIN_PASS is explicitly set;
-  * rotate an existing admin whose stored hash still verifies the well-known
-    default `admin123` to OPS_ADMIN_PASS (never touch a manually changed password);
-  * disable an existing `sre_ops` that still verifies the demo password `ops123456`
-    (never touch a manually changed password);
-  * refuse startup when a safe admin password cannot be established.
+Rules (all modes):
+  * the initial administrator password must come from ``OPS_ADMIN_PASS``;
+  * no fixed demo operator account or hard-coded password is ever seeded;
+  * a pre-existing admin still using a known default password is rotated to the
+    configured password, or startup is refused when no strong one is configured;
+  * the legacy shared demo operator account is disabled outside explicit demo mode;
+  * production additionally rejects weak/placeholder bootstrap passwords.
 
-Rules (OPS_DEMO_MODE=true): seed demo admin + `sre_ops` on an empty database exactly
-as before; fixed demo credentials are allowed but logged loudly.
-
-Every action is idempotent: repeated starts do not rewrite hashes, re-disable accounts,
-or append duplicate audit rows.
+``OPS_SEED_DEMO=true`` only enables demonstration business fixtures; accounts still
+come from environment configuration. Every change is audited without recording a password.
 """
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from backend.core.config import settings
+from backend.core.config import KNOWN_WEAK_PASSWORDS, password_is_strong, settings
 from backend.core.security import hash_password, verify_password
 from backend.models.models import User
 from backend.services.audit_service import record_audit
@@ -29,13 +27,14 @@ from backend.services.session_control import invalidate_user_sessions
 
 logger = logging.getLogger("uvicorn.error")
 
-KNOWN_DEFAULT_ADMIN_PASSWORD = "admin123"
-DEMO_OPERATOR_USERNAME = "sre_ops"
-DEMO_OPERATOR_PASSWORD = "ops123456"
+LEGACY_ADMIN_PASSWORDS = tuple(
+    value for value in ("admin123", "admin@123") if value in KNOWN_WEAK_PASSWORDS
+)
+LEGACY_DEMO_OPERATOR_USERNAME = "sre_ops"
 
 
 class AccountBootstrapError(RuntimeError):
-    """Raised when non-demo startup cannot establish a safe admin credential."""
+    """Raised when startup cannot establish or verify a safe admin credential."""
 
 
 @dataclass
@@ -46,13 +45,9 @@ class AccountBootstrapResult:
 
 
 def effective_admin_password() -> Optional[str]:
-    """Return the bootstrap admin password, or None when non-demo mode has no configured one."""
-    configured = settings.DEFAULT_ADMIN_PASS
-    if configured:
-        return configured
-    if settings.DEMO_MODE:
-        return KNOWN_DEFAULT_ADMIN_PASSWORD
-    return None
+    """The bootstrap admin password strictly comes from OPS_ADMIN_PASS."""
+    configured = (settings.DEFAULT_ADMIN_PASS or "").strip()
+    return configured or None
 
 
 def _audit(db: Session, action: str, target: str, detail: str) -> None:
@@ -68,54 +63,31 @@ def _audit(db: Session, action: str, target: str, detail: str) -> None:
     )
 
 
+def _validate_bootstrap_password(password: str, username: str) -> None:
+    if settings.is_production() and not password_is_strong(password):
+        raise AccountBootstrapError(
+            "启动被拒绝：生产模式 OPS_ADMIN_PASS 必须是至少 12 位、包含大小写/数字/符号中"
+            "至少三类的强密码，且不得为公开占位值或常见弱口令。"
+        )
+    if not password and not settings.SEED_DEMO:
+        raise AccountBootstrapError(
+            f"启动被拒绝：未设置 OPS_ADMIN_PASS，无法创建管理员 {username}。"
+        )
+
+
 def bootstrap_account_security(db: Session) -> AccountBootstrapResult:
     result = AccountBootstrapResult()
-    was_empty = db.query(User).count() == 0
     admin_username = settings.DEFAULT_ADMIN_USER
     admin = db.query(User).filter(User.username == admin_username).first()
     password = effective_admin_password()
 
-    if settings.DEMO_MODE:
-        logger.warning(
-            "[SECURITY] OPS_DEMO_MODE=true：演示模式已启用，admin/%s 使用固定演示口令，切勿用于生产！",
-            DEMO_OPERATOR_USERNAME,
-        )
-        if admin is None:
-            if not password:
-                raise AccountBootstrapError("演示模式未能解析 admin 初始口令")
-            admin = User(
-                username=admin_username,
-                password_hash=hash_password(password),
-                full_name="首席架构师 (Admin)",
-                role="admin",
-                email="admin@aether-ops.io",
-            )
-            db.add(admin)
-            db.commit()
-            result.admin_created = True
-        # Preserve legacy demo seeding: only when the database originally had no users.
-        if was_empty:
-            operator = db.query(User).filter(User.username == DEMO_OPERATOR_USERNAME).first()
-            if operator is None:
-                db.add(
-                    User(
-                        username=DEMO_OPERATOR_USERNAME,
-                        password_hash=hash_password(DEMO_OPERATOR_PASSWORD),
-                        full_name="值班运维工程师",
-                        role="operator",
-                        email="sre@aether-ops.io",
-                    )
-                )
-                db.commit()
-        return result
-
-    # ---- non-demo mode ------------------------------------------------------------------
     if admin is None:
         if not password:
             raise AccountBootstrapError(
-                f"非演示模式启动被拒绝：未设置 OPS_ADMIN_PASS，且数据库中不存在管理员账号 {admin_username}。"
-                "请设置强随机 OPS_ADMIN_PASS，或显式设置 OPS_DEMO_MODE=true 进入演示模式。"
+                f"启动被拒绝：未设置 OPS_ADMIN_PASS，且数据库中不存在管理员账号 {admin_username}。"
+                "管理员初始密码必须来自环境变量 OPS_ADMIN_PASS。"
             )
+        _validate_bootstrap_password(password, admin_username)
         admin = User(
             username=admin_username,
             password_hash=hash_password(password),
@@ -127,60 +99,55 @@ def bootstrap_account_security(db: Session) -> AccountBootstrapResult:
         db.commit()
         result.admin_created = True
         logger.info("[SECURITY] 已使用 OPS_ADMIN_PASS 创建管理员 %s", admin_username)
-        if password == KNOWN_DEFAULT_ADMIN_PASSWORD:
-            logger.warning(
-                "[SECURITY] 非演示模式下 OPS_ADMIN_PASS 为众所周知默认口令 admin123；请立即修改"
-            )
     else:
-        admin_is_default = verify_password(KNOWN_DEFAULT_ADMIN_PASSWORD, admin.password_hash)
-        if admin_is_default:
+        admin_uses_known_default = any(
+            verify_password(candidate, admin.password_hash) for candidate in LEGACY_ADMIN_PASSWORDS
+        )
+        if admin_uses_known_default:
             if not password:
                 raise AccountBootstrapError(
-                    f"非演示模式启动被拒绝：管理员 {admin_username} 仍使用众所周知默认口令 admin123。"
-                    "请设置 OPS_ADMIN_PASS 以自动轮换，或显式设置 OPS_DEMO_MODE=true 进入演示模式。"
+                    f"启动被拒绝：管理员 {admin_username} 仍使用已知弱口令，"
+                    "请设置强 OPS_ADMIN_PASS 以自动轮换。"
                 )
-            if verify_password(password, admin.password_hash):
-                # Explicitly configured to the same known default: no state/audit change,
-                # but never let this pass silently.
-                logger.warning(
-                    "[SECURITY] 管理员 %s 仍使用默认口令 admin123（OPS_ADMIN_PASS 亦为默认值）；请立即修改",
-                    admin_username,
-                )
-            else:
+            _validate_bootstrap_password(password, admin_username)
+            if not verify_password(password, admin.password_hash):
                 admin.password_hash = hash_password(password)
+                admin.token_version = int(admin.token_version or 0) + 1
                 db.commit()
                 _audit(
                     db,
                     action="SECURITY_ROTATE_DEFAULT_ADMIN_PASSWORD",
                     target=admin_username,
-                    detail="检测到默认口令 admin123，已按 OPS_ADMIN_PASS 自动轮换；旧会话因密码指纹变化失效",
+                    detail="检测到已知默认口令，已按 OPS_ADMIN_PASS 自动轮换；旧凭据已失效",
                 )
                 result.admin_rotated = True
                 invalidate_user_sessions(admin_username, "启动时轮换默认管理员口令")
-                logger.warning(
-                    "[SECURITY] 管理员 %s 的默认口令 admin123 已自动轮换为 OPS_ADMIN_PASS；请确认并妥善保管",
-                    admin_username,
-                )
+        elif password and settings.is_production():
+            # Even an existing admin must not be left with a weak configured bootstrap password.
+            _validate_bootstrap_password(password, admin_username)
 
-    operator = db.query(User).filter(User.username == DEMO_OPERATOR_USERNAME).first()
-    if operator is not None and verify_password(DEMO_OPERATOR_PASSWORD, operator.password_hash):
-        if operator.is_active:
+    # The legacy shared demo operator was provisioned with one publicly known password.
+    # It is no longer created; outside explicit demo mode an existing account is disabled
+    # so old installations cannot retain an unmodified shared credential. Admin can reset
+    # the password and re-enable it intentionally.
+    if not settings.SEED_DEMO:
+        operator = db.query(User).filter(User.username == LEGACY_DEMO_OPERATOR_USERNAME).first()
+        if operator is not None and operator.is_active:
             operator.is_active = False
+            operator.token_version = int(operator.token_version or 0) + 1
             db.commit()
             _audit(
                 db,
-                action="SECURITY_DISABLE_DEMO_OPERATOR",
-                target=DEMO_OPERATOR_USERNAME,
-                detail="检测到演示口令 ops123456，已禁用该账号；如为真实账号请人工改密后重新启用",
+                action="SECURITY_DISABLE_LEGACY_DEMO_OPERATOR",
+                target=LEGACY_DEMO_OPERATOR_USERNAME,
+                detail="禁用旧版固定演示运维账号；管理员重置密码后可显式重新启用",
             )
             result.operator_disabled = True
-            invalidate_user_sessions(DEMO_OPERATOR_USERNAME, "启动时禁用演示口令账号")
-            logger.warning(
-                "[SECURITY] 非演示模式：已禁用仍使用演示口令 %s 的账号 %s",
-                DEMO_OPERATOR_PASSWORD,
-                DEMO_OPERATOR_USERNAME,
+            invalidate_user_sessions(
+                LEGACY_DEMO_OPERATOR_USERNAME, "启动时禁用旧版固定演示账号"
             )
-        else:
-            logger.info("[SECURITY] 演示账号 %s 已处于禁用状态，保持不动", DEMO_OPERATOR_USERNAME)
-
+            logger.warning(
+                "[SECURITY] 非演示模式：已禁用旧版固定演示账号 %s，请改用 OPS_ADMIN_PASS 管理的账号",
+                LEGACY_DEMO_OPERATOR_USERNAME,
+            )
     return result
