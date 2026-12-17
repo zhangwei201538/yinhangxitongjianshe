@@ -308,3 +308,22 @@ def test_aam_url_validation_accepts_localhost_subdomains():
     from backend.services.aam_service import _validate_url
 
     assert _validate_url("http://aam.localhost:8181/oauth/authorize", "authorization_endpoint") == "http://aam.localhost:8181/oauth/authorize"
+
+
+def test_aam_url_validation_allows_internal_service_names_but_not_public_http(monkeypatch):
+    import pytest
+    from backend.core.config import settings
+    from backend.services.aam_service import AAMError, _validate_url, get_aam_metadata
+
+    assert _validate_url("http://aam-portal:8000/oauth/token", "token_endpoint") == "http://aam-portal:8000/oauth/token"
+    assert _validate_url("http://aam-portal:8000/oauth/userinfo", "userinfo_endpoint") == "http://aam-portal:8000/oauth/userinfo"
+    with pytest.raises(AAMError):
+        _validate_url("http://aam.example.com/oauth/token", "token_endpoint")
+
+    monkeypatch.setattr(settings, "AAM_AUTHORIZATION_URL", "https://aam.example.com/oauth/authorize")
+    monkeypatch.setattr(settings, "AAM_TOKEN_URL", "http://aam-portal:8000/oauth/token")
+    monkeypatch.setattr(settings, "AAM_USERINFO_URL", "http://aam-portal:8000/oauth/userinfo")
+    meta = get_aam_metadata()
+    assert meta["authorization_endpoint"] == "https://aam.example.com/oauth/authorize"
+    assert meta["token_endpoint"] == "http://aam-portal:8000/oauth/token"
+    assert meta["userinfo_endpoint"] == "http://aam-portal:8000/oauth/userinfo"

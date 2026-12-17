@@ -48,6 +48,13 @@ def _is_loopback(host: str) -> bool:
     return normalized in {"localhost", "127.0.0.1", "::1"} or normalized.endswith(".localhost")
 
 
+def _is_internal_host(host: str) -> bool:
+    normalized = (host or "").strip().lower().strip("[]")
+    # Loopback names and single-label container/service names (e.g. ``aam-portal`` in compose)
+    # never resolve on the public Internet, so plain HTTP between containers is acceptable.
+    return _is_loopback(normalized) or ("." not in normalized and bool(normalized))
+
+
 def _validate_url(raw: str, field: str) -> str:
     value = (raw or "").strip()
     parsed = urlsplit(value)
@@ -59,7 +66,7 @@ def _validate_url(raw: str, field: str) -> str:
         parsed.port
     except ValueError as exc:
         raise AAMError("aam_config_invalid", f"{field} 端口不合法") from exc
-    if parsed.scheme == "http" and not _is_loopback(parsed.hostname):
+    if parsed.scheme == "http" and not _is_internal_host(parsed.hostname):
         raise AAMError("aam_config_invalid", f"{field} 对外地址必须使用 HTTPS")
     return value
 
