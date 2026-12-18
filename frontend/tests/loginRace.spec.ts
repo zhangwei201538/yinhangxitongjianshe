@@ -8,7 +8,9 @@ const user = { id: 1, username: 'admin', full_name: 'Admin', role: 'admin', is_a
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
   return { promise, resolve }
 }
 
@@ -27,17 +29,23 @@ describe('login overlapping an older session refresh', () => {
     const expired = vi.fn(() => auth.clearSession())
     setAuthExpiredHandler(expired)
     vi.stubGlobal('navigator', { locks: { request: async (_name: string, task: () => Promise<unknown>) => task() } })
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/dashboard/overview')) return new Response('{}', { status: 401 })
-      if (url.endsWith('/auth/refresh')) {
-        refreshStarted.resolve()
-        return oldRefresh.promise
-      }
-      if (url.endsWith('/auth/login')) {
-        return new Response(JSON.stringify({ access_token: 'new-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      throw new Error(`Unexpected request: ${url}`)
-    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/dashboard/overview')) return new Response('{}', { status: 401 })
+        if (url.endsWith('/auth/refresh')) {
+          refreshStarted.resolve()
+          return oldRefresh.promise
+        }
+        if (url.endsWith('/auth/login')) {
+          return new Response(JSON.stringify({ access_token: 'new-token', user }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error(`Unexpected request: ${url}`)
+      }),
+    )
 
     setAccessToken('old-token')
     const oldRequest = api.get('/dashboard/overview').catch((error: Error) => error)
@@ -63,7 +71,10 @@ describe('login overlapping an older session refresh', () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url.endsWith('/dashboard/overview')) return oldResponse.promise
       if (url.endsWith('/auth/login')) {
-        return new Response(JSON.stringify({ access_token: 'new-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ access_token: 'new-token', user }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       }
       throw new Error(`Unexpected request: ${url}`)
     })
@@ -88,20 +99,34 @@ describe('login overlapping an older session refresh', () => {
     const expired = vi.fn()
     setAuthExpiredHandler(expired)
     vi.stubGlobal('navigator', { locks: { request: async (_name: string, task: () => Promise<unknown>) => task() } })
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/dashboard/overview')) return new Response('{}', { status: 401 })
-      if (url.endsWith('/auth/refresh')) { started.resolve(); return oldRefresh.promise }
-      if (url.endsWith('/auth/login')) {
-        return new Response(JSON.stringify({ access_token: 'new-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      throw new Error(`Unexpected request: ${url}`)
-    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/dashboard/overview')) return new Response('{}', { status: 401 })
+        if (url.endsWith('/auth/refresh')) {
+          started.resolve()
+          return oldRefresh.promise
+        }
+        if (url.endsWith('/auth/login')) {
+          return new Response(JSON.stringify({ access_token: 'new-token', user }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error(`Unexpected request: ${url}`)
+      }),
+    )
 
     setAccessToken('old-token')
     const oldRequest = api.get('/dashboard/overview').catch((error: Error) => error)
     await started.promise
     await auth.login('admin', 'new-password')
-    oldRefresh.resolve(new Response(JSON.stringify({ access_token: 'stale-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    oldRefresh.resolve(
+      new Response(JSON.stringify({ access_token: 'stale-token', user }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
     await oldRequest
     expect(getAccessToken()).toBe('new-token')
     expect(auth.user?.username).toBe('admin')
@@ -115,18 +140,27 @@ describe('login overlapping an older session refresh', () => {
     setAuthExpiredHandler(expired)
     vi.stubGlobal('navigator', { locks: { request: async (_name: string, task: () => Promise<unknown>) => task() } })
     let overviewCalls = 0
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/dashboard/overview')) {
-        overviewCalls += 1
-        if (overviewCalls === 1) return new Response('{}', { status: 401 })
-        expect((init.headers as Record<string, string>).Authorization).toBe('Bearer refreshed-token')
-        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.endsWith('/auth/refresh')) {
-        return new Response(JSON.stringify({ access_token: 'refreshed-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      throw new Error(`Unexpected request: ${url}`)
-    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith('/dashboard/overview')) {
+          overviewCalls += 1
+          if (overviewCalls === 1) return new Response('{}', { status: 401 })
+          expect((init.headers as Record<string, string>).Authorization).toBe('Bearer refreshed-token')
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (url.endsWith('/auth/refresh')) {
+          return new Response(JSON.stringify({ access_token: 'refreshed-token', user }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error(`Unexpected request: ${url}`)
+      }),
+    )
 
     setAccessToken('old-token')
     expect(await api.get('/dashboard/overview')).toEqual({ ok: true })
@@ -145,24 +179,35 @@ describe('login overlapping an older session refresh', () => {
     let refreshCalls = 0
     const refreshStarted = deferred<void>()
     const refreshReply = deferred<Response>()
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith('/auth/refresh')) {
-        refreshCalls += 1
-        refreshStarted.resolve()
-        return refreshReply.promise
-      }
-      if (url.endsWith('/dashboard/overview') || url.endsWith('/alerts/channels')) {
-        const token = (init.headers as Record<string, string>).Authorization
-        if (token === 'Bearer old-token') return new Response('{}', { status: 401 })
-        expect(token).toBe('Bearer refreshed-token')
-        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      throw new Error(`Unexpected request: ${url}`)
-    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith('/auth/refresh')) {
+          refreshCalls += 1
+          refreshStarted.resolve()
+          return refreshReply.promise
+        }
+        if (url.endsWith('/dashboard/overview') || url.endsWith('/alerts/channels')) {
+          const token = (init.headers as Record<string, string>).Authorization
+          if (token === 'Bearer old-token') return new Response('{}', { status: 401 })
+          expect(token).toBe('Bearer refreshed-token')
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error(`Unexpected request: ${url}`)
+      }),
+    )
     setAccessToken('old-token')
     const requests = Promise.all([api.get('/dashboard/overview'), api.get('/alerts/channels')])
     await refreshStarted.promise
-    refreshReply.resolve(new Response(JSON.stringify({ access_token: 'refreshed-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    refreshReply.resolve(
+      new Response(JSON.stringify({ access_token: 'refreshed-token', user }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
     expect(await requests).toEqual([{ ok: true }, { ok: true }])
     expect(refreshCalls).toBe(1)
     expect(auth.user?.username).toBe('admin')
@@ -175,13 +220,20 @@ describe('login overlapping an older session refresh', () => {
     const expired = vi.fn(() => auth.clearSession())
     setAuthExpiredHandler(expired)
     vi.stubGlobal('navigator', { locks: { request: async (_name: string, task: () => Promise<unknown>) => task() } })
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('/auth/login')) {
-        return new Response(JSON.stringify({ access_token: 'current-token', user }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-      }
-      if (url.endsWith('/dashboard/overview') || url.endsWith('/auth/refresh')) return new Response('{}', { status: 401 })
-      throw new Error(`Unexpected request: ${url}`)
-    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/auth/login')) {
+          return new Response(JSON.stringify({ access_token: 'current-token', user }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (url.endsWith('/dashboard/overview') || url.endsWith('/auth/refresh'))
+          return new Response('{}', { status: 401 })
+        throw new Error(`Unexpected request: ${url}`)
+      }),
+    )
 
     await auth.login('admin', 'password')
     await expect(api.get('/dashboard/overview')).rejects.toThrow('登录状态已失效')

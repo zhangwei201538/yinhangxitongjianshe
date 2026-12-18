@@ -4,9 +4,7 @@ import { heatmapTooltip, topologyTooltip } from '@/charts/tooltips'
 
 describe('escapeHtml', () => {
   it('escapes markup and attribute delimiters', () => {
-    expect(escapeHtml('<img src=x onerror="alert(1)">')).toBe(
-      '&lt;img src&#61;x onerror&#61;&quot;alert(1)&quot;&gt;',
-    )
+    expect(escapeHtml('<img src=x onerror="alert(1)">')).toBe('&lt;img src&#61;x onerror&#61;&quot;alert(1)&quot;&gt;')
     expect(escapeHtml("'&<>`")).toBe('&#39;&amp;&lt;&gt;&#96;')
     expect(escapeHtml(null)).toBe('')
   })

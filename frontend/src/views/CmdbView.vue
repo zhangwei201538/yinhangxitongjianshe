@@ -16,7 +16,14 @@ import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
 import { useUiStore } from '@/stores/ui'
-import { barColor, canExecOn, statusBadgeClass, statusLabel, telemetrySourceBadgeClass, telemetrySourceLabel } from '@/utils/display'
+import {
+  barColor,
+  canExecOn,
+  statusBadgeClass,
+  statusLabel,
+  telemetrySourceBadgeClass,
+  telemetrySourceLabel,
+} from '@/utils/display'
 import type { Asset, Paged, ProbeResult } from '@/api/types'
 
 const route = useRoute()
@@ -42,22 +49,15 @@ const loading = ref(false)
 const loadError = ref('')
 const probingAll = ref(false)
 
-const {
-  page,
-  pageSize,
-  keywordDebounced,
-  flushKeywordAndLoad,
-  toggleSort,
-  sortIndicator,
-  buildBaseParams,
-} = useListQuery({
-  initialSortBy: 'id',
-  initialSortOrder: 'asc',
-  defaultNewSortOrder: 'asc',
-  keyword: () => filters.keyword,
-  onLoad: load,
-  watchSources: () => [filters.group, filters.tag, filters.status],
-})
+const { page, pageSize, keywordDebounced, flushKeywordAndLoad, toggleSort, sortIndicator, buildBaseParams } =
+  useListQuery({
+    initialSortBy: 'id',
+    initialSortOrder: 'asc',
+    defaultNewSortOrder: 'asc',
+    keyword: () => filters.keyword,
+    onLoad: load,
+    watchSources: () => [filters.group, filters.tag, filters.status],
+  })
 const busyIds = ref(new Set<number>())
 const deletingIds = ref(new Set<number>())
 
@@ -177,7 +177,10 @@ async function probeAsset(asset: Asset): Promise<void> {
     const result = await api.post<ProbeResult>(`/cmdb/assets/${asset.id}/probe`, {})
     if (result.status === 'unknown' || result.status === 'offline') {
       const detail = result.error ? ` · ${result.error}` : ''
-      ui.notify(`${asset.hostname} 探测异常: ${statusLabel(result.status)}${detail}`, result.status === 'offline' ? 'error' : 'warning')
+      ui.notify(
+        `${asset.hostname} 探测异常: ${statusLabel(result.status)}${detail}`,
+        result.status === 'offline' ? 'error' : 'warning',
+      )
     } else {
       ui.notify(`${asset.hostname} 探测完成: ${statusLabel(result.status)} (CPU ${result.cpu_usage}%)`, 'success')
     }
@@ -255,210 +258,212 @@ void Promise.all([cmdb.loadMeta(), load()])
     <LegacyEnvAssetsPanel v-if="cmdbTab === 'env-assets'" />
 
     <template v-else>
-    <div class="surface-card flex flex-wrap items-center justify-between gap-3 rounded-card p-4">
-      <div class="flex flex-wrap items-center gap-2.5">
-        <select v-model="filters.group" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按分组筛选">
-          <option value="ALL">全部分组</option>
-          <option v-for="group in cmdb.meta.groups" :key="group" :value="group">{{ group }}</option>
-        </select>
-        <select v-model="filters.tag" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按标签筛选">
-          <option value="ALL">全部标签</option>
-          <option v-for="tag in cmdb.meta.tags" :key="tag" :value="tag">#{{ tag }}</option>
-        </select>
-        <select v-model="filters.status" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按状态筛选">
-          <option value="ALL">全部状态</option>
-          <option value="online">在线 (Online)</option>
-          <option value="warning">预警 (Warning)</option>
-          <option value="critical">严重 (Critical)</option>
-          <option value="offline">离线 (Offline)</option>
-          <option value="unknown">未知（采集失败）</option>
-        </select>
-        <input
-          v-model="filters.keyword"
-          class="cyber-input w-full rounded-control sm:w-52 px-3 py-1.5 text-xs"
-          placeholder="搜索主机名 / IP / 标签..."
-          aria-label="关键字搜索"
-          @keyup.enter="flushKeywordAndLoad"
-        />
-        <button type="button" class="btn btn-primary btn-sm" @click="flushKeywordAndLoad">检索</button>
-        <label
-          v-if="appContext.selectedAppId !== null"
-          class="ml-1 flex cursor-pointer items-center gap-1.5 text-xs text-ink-muted"
-        >
-          <input v-model="onlyBoundServers" type="checkbox" class="accent-brand-600" />
-          <span>仅显示当前应用绑定主机 ({{ boundServerIds.size }})</span>
-        </label>
+      <div class="surface-card flex flex-wrap items-center justify-between gap-3 rounded-card p-4">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <select
+            v-model="filters.group"
+            class="cyber-input rounded-control px-3 py-1.5 text-xs"
+            aria-label="按分组筛选"
+          >
+            <option value="ALL">全部分组</option>
+            <option v-for="group in cmdb.meta.groups" :key="group" :value="group">{{ group }}</option>
+          </select>
+          <select v-model="filters.tag" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按标签筛选">
+            <option value="ALL">全部标签</option>
+            <option v-for="tag in cmdb.meta.tags" :key="tag" :value="tag">#{{ tag }}</option>
+          </select>
+          <select
+            v-model="filters.status"
+            class="cyber-input rounded-control px-3 py-1.5 text-xs"
+            aria-label="按状态筛选"
+          >
+            <option value="ALL">全部状态</option>
+            <option value="online">在线 (Online)</option>
+            <option value="warning">预警 (Warning)</option>
+            <option value="critical">严重 (Critical)</option>
+            <option value="offline">离线 (Offline)</option>
+            <option value="unknown">未知（采集失败）</option>
+          </select>
+          <input
+            v-model="filters.keyword"
+            class="cyber-input w-full rounded-control sm:w-52 px-3 py-1.5 text-xs"
+            placeholder="搜索主机名 / IP / 标签..."
+            aria-label="关键字搜索"
+            @keyup.enter="flushKeywordAndLoad"
+          />
+          <button type="button" class="btn btn-primary btn-sm" @click="flushKeywordAndLoad">检索</button>
+          <label
+            v-if="appContext.selectedAppId !== null"
+            class="ml-1 flex cursor-pointer items-center gap-1.5 text-xs text-ink-muted"
+          >
+            <input v-model="onlyBoundServers" type="checkbox" class="accent-brand-600" />
+            <span>仅显示当前应用绑定主机 ({{ boundServerIds.size }})</span>
+          </label>
+        </div>
+        <div v-if="auth.isOperator" class="flex flex-wrap items-center gap-2.5">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="probingAll" @click="probeAll">
+            {{ probingAll ? '探测中...' : '全集群健康探测' }}
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" @click="openCreate">+ 纳管新服务器</button>
+        </div>
       </div>
-      <div v-if="auth.isOperator" class="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          class="btn btn-secondary btn-sm"
-          :disabled="probingAll"
-          @click="probeAll"
-        >
-          {{ probingAll ? '探测中...' : '全集群健康探测' }}
-        </button>
-        <button type="button" class="btn btn-primary btn-sm" @click="openCreate">
-          + 纳管新服务器
-        </button>
-      </div>
-    </div>
 
-    <ErrorBanner :message="loadError" />
+      <ErrorBanner :message="loadError" />
 
-    <div class="table-shell">
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-xs">
-          <thead class="border-b border-line bg-surface-raised text-ink-muted uppercase">
-            <tr>
-              <th scope="col" class="px-4 py-3">
-                <button type="button" class="hover:text-ink-brand" @click="toggleSort('hostname')">
-                  主机名 / IP:端口 {{ sortIndicator('hostname') }}
-                </button>
-              </th>
-              <th scope="col" class="px-4 py-3">
-                <button type="button" class="hover:text-ink-brand" @click="toggleSort('group_name')">
-                  分组 / 区域 {{ sortIndicator('group_name') }}
-                </button>
-              </th>
-              <th scope="col" class="px-4 py-3">
-                <button type="button" class="hover:text-ink-brand" @click="toggleSort('status')">
-                  状态 {{ sortIndicator('status') }}
-                </button>
-              </th>
-              <th scope="col" class="w-52 px-4 py-3">
-                <button type="button" class="hover:text-ink-brand" @click="toggleSort('cpu_usage')">
-                  CPU / 内存 / 磁盘 {{ sortIndicator('cpu_usage') }}
-                </button>
-              </th>
-              <th scope="col" class="px-4 py-3">标签与核心服务</th>
-              <th scope="col" class="px-4 py-3 text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-line-subtle">
-            <template v-if="loading && assets.length === 0">
-              <tr v-for="index in 5" :key="`skeleton-${index}`" class="animate-pulse">
-                <td colspan="6" class="px-4 py-6">
-                  <div class="h-4 w-full rounded bg-surface-sunken"></div>
+      <div class="table-shell">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="border-b border-line bg-surface-raised text-ink-muted uppercase">
+              <tr>
+                <th scope="col" class="px-4 py-3">
+                  <button type="button" class="hover:text-ink-brand" @click="toggleSort('hostname')">
+                    主机名 / IP:端口 {{ sortIndicator('hostname') }}
+                  </button>
+                </th>
+                <th scope="col" class="px-4 py-3">
+                  <button type="button" class="hover:text-ink-brand" @click="toggleSort('group_name')">
+                    分组 / 区域 {{ sortIndicator('group_name') }}
+                  </button>
+                </th>
+                <th scope="col" class="px-4 py-3">
+                  <button type="button" class="hover:text-ink-brand" @click="toggleSort('status')">
+                    状态 {{ sortIndicator('status') }}
+                  </button>
+                </th>
+                <th scope="col" class="w-52 px-4 py-3">
+                  <button type="button" class="hover:text-ink-brand" @click="toggleSort('cpu_usage')">
+                    CPU / 内存 / 磁盘 {{ sortIndicator('cpu_usage') }}
+                  </button>
+                </th>
+                <th scope="col" class="px-4 py-3">标签与核心服务</th>
+                <th scope="col" class="px-4 py-3 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-line-subtle">
+              <template v-if="loading && assets.length === 0">
+                <tr v-for="index in 5" :key="`skeleton-${index}`" class="animate-pulse">
+                  <td colspan="6" class="px-4 py-6">
+                    <div class="h-4 w-full rounded bg-surface-sunken"></div>
+                  </td>
+                </tr>
+              </template>
+              <tr v-else-if="displayedAssets.length === 0">
+                <td colspan="6" class="px-4 py-10 text-center text-ink-muted">没有符合筛选条件的服务器资产</td>
+              </tr>
+              <tr v-for="asset in displayedAssets" :key="asset.id" class="hover:bg-surface-hover">
+                <td class="min-w-[140px] whitespace-nowrap px-4 py-3">
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-semibold text-ink-strong">{{ asset.hostname }}</span>
+                    <span :class="telemetrySourceBadgeClass(asset.auth_type)">
+                      {{ telemetrySourceLabel(asset.auth_type) }}
+                    </span>
+                  </div>
+                  <div class="font-mono text-[11px] text-ink-muted">
+                    {{ asset.ip }}:{{ asset.port }} · {{ asset.auth_type }}
+                  </div>
+                </td>
+                <td class="min-w-[140px] whitespace-nowrap px-4 py-3">
+                  <div class="text-ink">{{ asset.group_name }}</div>
+                  <div class="text-[11px] text-ink-muted">{{ asset.region || '—' }} ({{ hardwareLabel(asset) }})</div>
+                </td>
+                <td class="whitespace-nowrap px-4 py-3">
+                  <span :class="statusBadgeClass(asset.status)">
+                    {{ statusLabel(asset.status) }}
+                  </span>
+                </td>
+                <td class="w-52 space-y-1 px-4 py-3">
+                  <div class="flex items-center gap-2">
+                    <span class="w-8 text-ink-muted">CPU</span>
+                    <div class="h-1.5 flex-1 rounded bg-surface-sunken">
+                      <div
+                        class="h-full rounded"
+                        :class="barColor(asset.cpu_usage)"
+                        :style="{ width: `${Math.min(100, asset.cpu_usage)}%` }"
+                      ></div>
+                    </div>
+                    <span class="w-10 text-right font-mono text-ink-strong">{{ asset.cpu_usage }}%</span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="w-8 text-ink-muted">MEM</span>
+                    <div class="h-1.5 flex-1 rounded bg-surface-sunken">
+                      <div
+                        class="h-full rounded"
+                        :class="barColor(asset.mem_usage)"
+                        :style="{ width: `${Math.min(100, asset.mem_usage)}%` }"
+                      ></div>
+                    </div>
+                    <span class="w-10 text-right font-mono text-ink-strong">{{ asset.mem_usage }}%</span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="w-8 text-ink-muted">DSK</span>
+                    <div class="h-1.5 flex-1 rounded bg-surface-sunken">
+                      <div
+                        class="h-full rounded"
+                        :class="barColor(asset.disk_usage)"
+                        :style="{ width: `${Math.min(100, asset.disk_usage)}%` }"
+                      ></div>
+                    </div>
+                    <span class="w-10 text-right font-mono text-ink-strong">{{ asset.disk_usage }}%</span>
+                  </div>
+                </td>
+                <td class="min-w-[160px] px-4 py-3">
+                  <div class="mb-1 flex flex-wrap gap-1">
+                    <span v-for="tag in asset.tags" :key="tag" class="status-badge status-badge-info">
+                      #{{ tag }}
+                    </span>
+                  </div>
+                  <div class="flex flex-wrap gap-1">
+                    <span
+                      v-for="(state, service) in asset.services"
+                      :key="service"
+                      class="status-badge"
+                      :class="state === 'up' ? 'status-badge-success' : 'status-badge-danger'"
+                    >
+                      {{ service }}:{{ statusLabel(state) }}
+                    </span>
+                  </div>
+                </td>
+                <td class="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
+                  <button type="button" class="btn btn-secondary btn-sm" @click="jumpToObservability(asset)">
+                    监控
+                  </button>
+                  <button
+                    v-if="canExecOn(asset, auth.isOperator, auth.isAdmin)"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    @click="jumpToSsh(asset)"
+                  >
+                    SSH
+                  </button>
+                  <button
+                    v-if="auth.isOperator"
+                    type="button"
+                    class="btn btn-secondary btn-sm disabled:opacity-50"
+                    :disabled="busyIds.has(asset.id)"
+                    @click="probeAsset(asset)"
+                  >
+                    探测
+                  </button>
+                  <button v-if="canEdit(asset)" type="button" class="btn btn-secondary btn-sm" @click="openEdit(asset)">
+                    编辑
+                  </button>
+                  <button
+                    v-if="auth.isAdmin"
+                    type="button"
+                    class="btn btn-danger btn-sm disabled:opacity-50"
+                    :disabled="deletingIds.has(asset.id)"
+                    @click="confirmDelete(asset)"
+                  >
+                    删除
+                  </button>
+                  <span v-if="!auth.isOperator" class="text-ink-subtle">只读</span>
                 </td>
               </tr>
-            </template>
-            <tr v-else-if="displayedAssets.length === 0">
-              <td colspan="6" class="px-4 py-10 text-center text-ink-muted">没有符合筛选条件的服务器资产</td>
-            </tr>
-            <tr v-for="asset in displayedAssets" :key="asset.id" class="hover:bg-surface-hover">
-              <td class="min-w-[140px] whitespace-nowrap px-4 py-3">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-semibold text-ink-strong">{{ asset.hostname }}</span>
-                  <span :class="telemetrySourceBadgeClass(asset.auth_type)">
-                    {{ telemetrySourceLabel(asset.auth_type) }}
-                  </span>
-                </div>
-                <div class="font-mono text-[11px] text-ink-muted">{{ asset.ip }}:{{ asset.port }} · {{ asset.auth_type }}</div>
-              </td>
-              <td class="min-w-[140px] whitespace-nowrap px-4 py-3">
-                <div class="text-ink">{{ asset.group_name }}</div>
-                <div class="text-[11px] text-ink-muted">{{ asset.region || '—' }} ({{ hardwareLabel(asset) }})</div>
-              </td>
-              <td class="whitespace-nowrap px-4 py-3">
-                <span :class="statusBadgeClass(asset.status)">
-                  {{ statusLabel(asset.status) }}
-                </span>
-              </td>
-              <td class="w-52 space-y-1 px-4 py-3">
-                <div class="flex items-center gap-2">
-                  <span class="w-8 text-ink-muted">CPU</span>
-                  <div class="h-1.5 flex-1 rounded bg-surface-sunken">
-                    <div class="h-full rounded" :class="barColor(asset.cpu_usage)" :style="{ width: `${Math.min(100, asset.cpu_usage)}%` }"></div>
-                  </div>
-                  <span class="w-10 text-right font-mono text-ink-strong">{{ asset.cpu_usage }}%</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <span class="w-8 text-ink-muted">MEM</span>
-                  <div class="h-1.5 flex-1 rounded bg-surface-sunken">
-                    <div class="h-full rounded" :class="barColor(asset.mem_usage)" :style="{ width: `${Math.min(100, asset.mem_usage)}%` }"></div>
-                  </div>
-                  <span class="w-10 text-right font-mono text-ink-strong">{{ asset.mem_usage }}%</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <span class="w-8 text-ink-muted">DSK</span>
-                  <div class="h-1.5 flex-1 rounded bg-surface-sunken">
-                    <div class="h-full rounded" :class="barColor(asset.disk_usage)" :style="{ width: `${Math.min(100, asset.disk_usage)}%` }"></div>
-                  </div>
-                  <span class="w-10 text-right font-mono text-ink-strong">{{ asset.disk_usage }}%</span>
-                </div>
-              </td>
-              <td class="min-w-[160px] px-4 py-3">
-                <div class="mb-1 flex flex-wrap gap-1">
-                  <span v-for="tag in asset.tags" :key="tag" class="status-badge status-badge-info">
-                    #{{ tag }}
-                  </span>
-                </div>
-                <div class="flex flex-wrap gap-1">
-                  <span
-                    v-for="(state, service) in asset.services"
-                    :key="service"
-                    class="status-badge"
-                    :class="state === 'up' ? 'status-badge-success' : 'status-badge-danger'"
-                  >
-                    {{ service }}:{{ statusLabel(state) }}
-                  </span>
-                </div>
-              </td>
-              <td class="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  @click="jumpToObservability(asset)"
-                >
-                  监控
-                </button>
-                <button
-                  v-if="canExecOn(asset, auth.isOperator, auth.isAdmin)"
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  @click="jumpToSsh(asset)"
-                >
-                  SSH
-                </button>
-                <button
-                  v-if="auth.isOperator"
-                  type="button"
-                  class="btn btn-secondary btn-sm disabled:opacity-50"
-                  :disabled="busyIds.has(asset.id)"
-                  @click="probeAsset(asset)"
-                >
-                  探测
-                </button>
-                <button
-                  v-if="canEdit(asset)"
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  @click="openEdit(asset)"
-                >
-                  编辑
-                </button>
-                <button
-                  v-if="auth.isAdmin"
-                  type="button"
-                  class="btn btn-danger btn-sm disabled:opacity-50"
-                  :disabled="deletingIds.has(asset.id)"
-                  @click="confirmDelete(asset)"
-                >
-                  删除
-                </button>
-                <span v-if="!auth.isOperator" class="text-ink-subtle">只读</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
+        <PaginationBar v-model:page="page" v-model:page-size="pageSize" :total="total" />
       </div>
-      <PaginationBar
-        v-model:page="page"
-        v-model:page-size="pageSize"
-        :total="total"
-      />
-    </div>
     </template>
 
     <AssetModal

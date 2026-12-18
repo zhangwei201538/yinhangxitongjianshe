@@ -302,9 +302,13 @@ async function submitAddPackage(): Promise<void> {
   }
 }
 
-watch([categoryFilter, baselineOnly, statusFilter], () => {
-  void loadPackages()
-}, { immediate: true })
+watch(
+  [categoryFilter, baselineOnly, statusFilter],
+  () => {
+    void loadPackages()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -395,7 +399,9 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
             <option value="archived">已归档 (archived)</option>
           </select>
           <div class="relative">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+            <Search
+              class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle"
+            />
             <input
               v-model="searchQuery"
               type="search"
@@ -485,9 +491,7 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
               </td>
               <td class="px-4 py-3">
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="tabular-mono mr-1 text-[11px] text-ink-muted">
-                    {{ pkg.download_count }} 次
-                  </span>
+                  <span class="tabular-mono mr-1 text-[11px] text-ink-muted"> {{ pkg.download_count }} 次 </span>
                   <button
                     type="button"
                     :data-testid="`pkg-download-${pkg.id}`"
@@ -508,21 +512,11 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
                     <History class="h-3.5 w-3.5" />
                     <span>审计</span>
                   </button>
-                  <button
-                    v-if="auth.isAdmin"
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    @click="toggleBaseline(pkg)"
-                  >
+                  <button v-if="auth.isAdmin" type="button" class="btn btn-ghost btn-sm" @click="toggleBaseline(pkg)">
                     <ShieldCheck class="h-3.5 w-3.5" />
                     <span>{{ pkg.is_baseline ? '取消基线' : '设为基线' }}</span>
                   </button>
-                  <button
-                    v-if="auth.isAdmin"
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    @click="toggleArchive(pkg)"
-                  >
+                  <button v-if="auth.isAdmin" type="button" class="btn btn-ghost btn-sm" @click="toggleArchive(pkg)">
                     <Archive class="h-3.5 w-3.5" />
                     <span>{{ pkg.status === 'active' ? '归档' : '启用' }}</span>
                   </button>
@@ -591,7 +585,11 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
             </div>
             <div>
               <label class="mb-1 block text-xs font-medium text-ink-muted">所属分类 *</label>
-              <select v-model="addForm.category" data-testid="pkg-form-category" class="cyber-input w-full px-3 py-1.5 text-xs">
+              <select
+                v-model="addForm.category"
+                data-testid="pkg-form-category"
+                class="cyber-input w-full px-3 py-1.5 text-xs"
+              >
                 <option v-for="cat in PACKAGE_CATEGORIES" :key="cat.value" :value="cat.value">
                   {{ cat.label }}
                 </option>
@@ -624,7 +622,9 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
 
           <!-- Upload Mode Specific -->
           <div v-if="addMode === 'upload'" class="rounded-control border border-line bg-surface-raised p-3">
-            <label class="mb-1 block text-xs font-medium text-ink-muted">选择本地安装包（流式写入并自动计算 SHA256） *</label>
+            <label class="mb-1 block text-xs font-medium text-ink-muted"
+              >选择本地安装包（流式写入并自动计算 SHA256） *</label
+            >
             <input
               type="file"
               data-testid="pkg-file-input"
@@ -639,7 +639,9 @@ watch([categoryFilter, baselineOnly, statusFilter], () => {
           <!-- External NAS/Nexus URL Mode Specific -->
           <div v-else class="space-y-3 rounded-control border border-line bg-surface-raised p-3">
             <div>
-              <label class="mb-1 block text-xs font-medium text-ink-muted">内网 / NAS / Nexus 下载地址 (http/https/smb/nas) *</label>
+              <label class="mb-1 block text-xs font-medium text-ink-muted"
+                >内网 / NAS / Nexus 下载地址 (http/https/smb/nas) *</label
+              >
               <input
                 v-model="addForm.external_url"
                 type="text"

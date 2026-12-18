@@ -94,7 +94,11 @@ async function save(): Promise<void> {
     @close="emit('close')"
   >
     <form id="rule-form" class="space-y-3" @submit.prevent="save">
-      <div v-if="serverError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
+      <div
+        v-if="serverError"
+        role="alert"
+        class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger"
+      >
         {{ serverError }}
       </div>
       <div>
@@ -105,7 +109,7 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="例如: 生产节点 CPU 过高"
           :aria-invalid="Boolean(errors.name)"
-            :aria-describedby="errors.name ? 'rule-name-error' : undefined"
+          :aria-describedby="errors.name ? 'rule-name-error' : undefined"
         />
         <p v-if="errors.name" id="rule-name-error" role="alert" class="mt-1 text-status-danger">{{ errors.name }}</p>
       </div>
@@ -145,13 +149,20 @@ async function save(): Promise<void> {
               step="0.1"
               class="cyber-input mt-1 w-full rounded-control px-2 py-2"
               :aria-invalid="Boolean(errors.threshold)"
-            :aria-describedby="errors.threshold ? 'rule-threshold-error' : undefined"
+              :aria-describedby="errors.threshold ? 'rule-threshold-error' : undefined"
             />
-            <p v-if="errors.threshold" id="rule-threshold-error" role="alert" class="mt-1 text-status-danger">{{ errors.threshold }}</p>
+            <p v-if="errors.threshold" id="rule-threshold-error" role="alert" class="mt-1 text-status-danger">
+              {{ errors.threshold }}
+            </p>
           </template>
           <template v-else>
             <label class="text-ink-muted" for="rule-threshold-offline">阈值</label>
-            <input id="rule-threshold-offline" value="1" disabled class="cyber-input mt-1 w-full rounded-control px-2 py-2 opacity-60" />
+            <input
+              id="rule-threshold-offline"
+              value="1"
+              disabled
+              class="cyber-input mt-1 w-full rounded-control px-2 py-2 opacity-60"
+            />
             <p class="mt-1 text-status-warning">节点离线状态触发，1 表示离线</p>
           </template>
         </div>
@@ -185,7 +196,14 @@ async function save(): Promise<void> {
             :aria-invalid="Boolean(errors.denoise_window_seconds)"
             :aria-describedby="errors.denoise_window_seconds ? 'rule-denoise_window_seconds-error' : undefined"
           />
-          <p v-if="errors.denoise_window_seconds" id="rule-denoise_window_seconds-error" role="alert" class="mt-1 text-status-danger">{{ errors.denoise_window_seconds }}</p>
+          <p
+            v-if="errors.denoise_window_seconds"
+            id="rule-denoise_window_seconds-error"
+            role="alert"
+            class="mt-1 text-status-danger"
+          >
+            {{ errors.denoise_window_seconds }}
+          </p>
         </div>
         <div>
           <label class="text-ink-muted" for="rule-for-seconds">持续触发时长 (秒)</label>
@@ -199,7 +217,9 @@ async function save(): Promise<void> {
             :aria-invalid="Boolean(errors.for_seconds)"
             :aria-describedby="errors.for_seconds ? 'rule-for_seconds-error' : undefined"
           />
-          <p v-if="errors.for_seconds" id="rule-for_seconds-error" role="alert" class="mt-1 text-status-danger">{{ errors.for_seconds }}</p>
+          <p v-if="errors.for_seconds" id="rule-for_seconds-error" role="alert" class="mt-1 text-status-danger">
+            {{ errors.for_seconds }}
+          </p>
         </div>
       </div>
       <label class="flex cursor-pointer items-center gap-2">

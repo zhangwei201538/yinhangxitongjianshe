@@ -39,16 +39,16 @@ function sourceLayerLabel(layer: string): string {
     </div>
 
     <div class="max-h-[420px] flex-1 divide-y divide-line overflow-y-auto">
-      <div v-if="loading" class="px-4 py-8 text-center text-xs text-ink-subtle">
-        正在解析覆盖链...
-      </div>
+      <div v-if="loading" class="px-4 py-8 text-center text-xs text-ink-subtle">正在解析覆盖链...</div>
       <div v-else-if="entries.length === 0" class="px-4 py-8 text-center text-xs text-ink-subtle">
         当前环境/版本上下文下暂无生效变量
       </div>
       <div v-for="entry in entries" :key="entry.key" class="px-4 py-2.5">
         <div class="flex items-center justify-between gap-2">
           <span class="tabular-mono text-xs font-semibold text-ink-strong">{{ entry.key }}</span>
-          <span class="rounded border border-line bg-surface-raised px-1.5 py-0.5 text-[10px] font-medium text-ink-brand">
+          <span
+            class="rounded border border-line bg-surface-raised px-1.5 py-0.5 text-[10px] font-medium text-ink-brand"
+          >
             {{ sourceLayerLabel(entry.source_layer) }}
           </span>
         </div>
@@ -56,10 +56,7 @@ function sourceLayerLabel(layer: string): string {
           <code class="tabular-mono break-all text-[11px] text-ink">
             {{ entry.effective_value ?? entry.value }}
           </code>
-          <span
-            v-if="entry.override_chain && entry.override_chain.length > 1"
-            class="text-[10px] text-ink-subtle"
-          >
+          <span v-if="entry.override_chain && entry.override_chain.length > 1" class="text-[10px] text-ink-subtle">
             覆盖链: {{ entry.override_chain.map(sourceLayerLabel).join(' → ') }}
           </span>
         </div>

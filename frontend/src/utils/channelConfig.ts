@@ -72,9 +72,7 @@ export function validateChannelForm(
       .map((item) => item.trim())
       .filter(Boolean)
     errors.recipients =
-      recipients.length > 0 && recipients.every(isValidEmail)
-        ? ''
-        : '请输入至少一个合法收件人邮箱（逗号分隔）'
+      recipients.length > 0 && recipients.every(isValidEmail) ? '' : '请输入至少一个合法收件人邮箱（逗号分隔）'
     const sender = form.sender.trim()
     errors.sender = !sender || isValidEmail(sender) ? '' : '发件人必须是合法邮箱'
     return errors

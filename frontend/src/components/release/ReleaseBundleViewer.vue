@@ -65,7 +65,10 @@ const emit = defineEmits<{
 
 const ui = useUiStore()
 
-function integrityMeta(valid: boolean | null | undefined, compact = false): {
+function integrityMeta(
+  valid: boolean | null | undefined,
+  compact = false,
+): {
   tone: 'success' | 'danger' | 'neutral'
   label: string
 } {
@@ -102,16 +105,16 @@ const bundleManualRows = computed<VariableManualChange[]>(() => {
   return [...(ch.added ?? []), ...(ch.modified ?? []), ...(ch.deleted ?? [])]
 })
 
-const bundleChangeSummary = computed(() =>
-  props.selectedBundle?.change_content?.change_summary || props.selectedBundle?.change_summary || '—',
+const bundleChangeSummary = computed(
+  () => props.selectedBundle?.change_content?.change_summary || props.selectedBundle?.change_summary || '—',
 )
 
-const bundleChangeDoc = computed(() =>
-  props.selectedBundle?.change_content?.change_doc || props.selectedBundle?.change_doc || '',
+const bundleChangeDoc = computed(
+  () => props.selectedBundle?.change_content?.change_doc || props.selectedBundle?.change_doc || '',
 )
 
-const bundlePackageMedia = computed<Array<Record<string, unknown>>>(() =>
-  props.selectedBundle?.artifact_media?.package_media ?? props.selectedBundle?.package_media ?? [],
+const bundlePackageMedia = computed<Array<Record<string, unknown>>>(
+  () => props.selectedBundle?.artifact_media?.package_media ?? props.selectedBundle?.package_media ?? [],
 )
 </script>
 
@@ -167,9 +170,7 @@ const bundlePackageMedia = computed<Array<Record<string, unknown>>>(() =>
           >
             <div class="flex items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="tabular-mono text-xs font-bold text-ink-strong">
-                  #{{ b.id }} · {{ b.version_ref }}
-                </span>
+                <span class="tabular-mono text-xs font-bold text-ink-strong"> #{{ b.id }} · {{ b.version_ref }} </span>
                 <StatusBadge v-if="isSimulatedBundle(b)" tone="warning" label="演练" />
               </div>
               <StatusBadge
@@ -177,9 +178,7 @@ const bundlePackageMedia = computed<Array<Record<string, unknown>>>(() =>
                 :label="integrityMeta(b.integrity_valid, true).label"
               />
             </div>
-            <div class="tabular-mono truncate text-[10px] text-ink-subtle">
-              bundle_sha256: {{ b.bundle_sha256 }}
-            </div>
+            <div class="tabular-mono truncate text-[10px] text-ink-subtle">bundle_sha256: {{ b.bundle_sha256 }}</div>
             <div class="text-[11px] text-ink-muted">
               QA 签核：{{ b.qa_signed_by || '—' }} · {{ fmtTime(b.qa_signed_at || b.created_at) }}
             </div>
@@ -225,7 +224,8 @@ const bundlePackageMedia = computed<Array<Record<string, unknown>>>(() =>
               <div class="flex flex-wrap items-center gap-2">
                 <Lock class="h-4 w-4 text-status-success" />
                 <h3 class="text-sm font-bold text-ink-strong">
-                  冻结发布包 #{{ selectedBundle.id }} · <span class="tabular-mono">{{ selectedBundle.version_ref }}</span>
+                  冻结发布包 #{{ selectedBundle.id }} ·
+                  <span class="tabular-mono">{{ selectedBundle.version_ref }}</span>
                 </h3>
                 <StatusBadge v-if="isSimulatedBundle(selectedBundle)" tone="warning" label="演练" />
                 <StatusBadge
@@ -323,10 +323,10 @@ const bundlePackageMedia = computed<Array<Record<string, unknown>>>(() =>
               <div class="rounded border border-line bg-surface p-2.5 text-xs">
                 <div class="font-semibold text-ink-strong">
                   容器镜像：{{
-                    selectedBundle.artifact_media?.container_image?.image_ref
-                      || (selectedBundle.image_name
-                        ? `${selectedBundle.image_name}:${selectedBundle.image_tag || selectedBundle.version_ref || '未配置'}`
-                        : '未配置')
+                    selectedBundle.artifact_media?.container_image?.image_ref ||
+                    (selectedBundle.image_name
+                      ? `${selectedBundle.image_name}:${selectedBundle.image_tag || selectedBundle.version_ref || '未配置'}`
+                      : '未配置')
                   }}
                 </div>
                 <div class="tabular-mono mt-1 break-all text-[11px] text-ink-muted">

@@ -25,9 +25,11 @@ from backend.core.security import (
     verify_password,
 )
 from backend.core.token_service import (
+    AAMSessionEndedError,
     consume_refresh_token,
     create_refresh_token,
     new_session_id,
+    peek_refresh_aam_binding,
     peek_refresh_session,
     revoke_refresh_token,
 )
@@ -36,9 +38,11 @@ from backend.schemas.schemas import LoginRequest, TokenResponse, UserOut
 from backend.services.audit_service import record_audit
 from backend.services.aam_service import (
     AAMError,
+    _verify_id_token,
     build_authorization_url,
     consume_state,
     exchange_code,
+    get_aam_metadata,
     resolve_aam_user,
     safe_next_path,
 )
@@ -141,8 +145,10 @@ def _aam_unavailable_page() -> HTMLResponse:
 <title>AAM 统一身份未配置</title>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f4f5f7;color:#111214;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
-  .card{width:min(520px,calc(100vw - 32px));background:#fff;border:1px solid #8e1b1d;border-top:6px solid #dc4446;padding:28px 30px}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       background:#f4f5f7;color:#111214;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+  .card{width:min(520px,calc(100vw - 32px));background:#fff;border:1px solid #8e1b1d;
+        border-top:6px solid #dc4446;padding:28px 30px}
   .eyebrow{margin:0 0 8px;color:#8e1b1d;font-size:12px;letter-spacing:.08em;font-weight:700}
   h1{margin:0 0 12px;font-family:"Songti SC","SimSun",serif;font-size:24px}
   p{margin:0 0 10px;font-size:14px;line-height:1.8;color:#3c4146}
@@ -158,7 +164,8 @@ def _aam_unavailable_page() -> HTMLResponse:
   <p class="eyebrow">统一身份认证 · AAM OIDC / PKCE</p>
   <h1>AAM 统一身份未配置</h1>
   <p>当前子系统未启用或未完整配置 AAM 单点登录（缺少客户端凭据、回调地址或授权端点）。</p>
-  <p>请管理员检查 <code>OPS_AAM_ENABLED</code>、<code>OPS_AAM_REQUIRED</code> 与 AAM 端点配置后重试；本页面不会显示任何令牌或配置密钥。</p>
+  <p>请管理员检查 <code>OPS_AAM_ENABLED</code>、<code>OPS_AAM_REQUIRED</code>
+  与 AAM 端点配置后重试；本页面不会显示任何令牌或配置密钥。</p>
   <div class="actions">
     <a class="primary" href="/api/v1/auth/aam/login">重试统一认证</a>
     <a href="/">返回系统首页</a>
@@ -169,9 +176,7 @@ def _aam_unavailable_page() -> HTMLResponse:
     return HTMLResponse(content=html, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-def _aam_frontend_redirect(
-    next_path: str, request: Request, *, error: Optional[str] = None
-) -> RedirectResponse:
+def _aam_frontend_redirect(next_path: str, request: Request, *, error: Optional[str] = None) -> RedirectResponse:
     """Redirect back to the relying app path; failures carry aam_error for the UI.
 
     Successful logins go straight back to the same-origin ``next`` path (default ``/``).
@@ -216,9 +221,7 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
         )
     user = db.query(User).filter(User.username == req.username).first()
     # Always pay one password-hash verification, even for unknown usernames.
-    password_ok = verify_password(
-        req.password, user.password_hash if user else _DUMMY_PASSWORD_HASH
-    )
+    password_ok = verify_password(req.password, user.password_hash if user else _DUMMY_PASSWORD_HASH)
     if not user or not password_ok or not user.is_active:
         login_limiter.record_failure(limiter_key)
         login_ip_limiter.record_failure(client_ip)
@@ -296,7 +299,14 @@ def aam_callback(
         next_path = record["next"]
         if error:
             raise AAMError("aam_denied", f"AAM 授权未完成: {error[:64]}")
-        claims = exchange_code(code or "", record)
+        token_result = exchange_code(code or "", record)
+        claims = token_result.get("claims", token_result) if isinstance(token_result, dict) else {}
+        aam_sid: Optional[str] = None
+        aam_sid_exp: Optional[int] = None
+        if settings.AAM_SESSION_BINDING:
+            verified = _verify_id_token(token_result, record, get_aam_metadata())
+            aam_sid = str(verified["sid"])
+            aam_sid_exp = int(verified.get("exp", 0)) or None
         user, created = resolve_aam_user(claims, db)
         if not user.is_active:
             raise AAMError("aam_user_disabled", "该 AAM 账号在本地已被禁用")
@@ -304,7 +314,7 @@ def aam_callback(
         db.commit()
         db.refresh(user)
         sid = new_session_id()
-        refresh_raw, refresh_ttl = create_refresh_token(user, sid)
+        refresh_raw, refresh_ttl = create_refresh_token(user, sid, aam_sid=aam_sid, aam_sid_exp=aam_sid_exp)
         response = _aam_frontend_redirect(next_path, request)
         _set_refresh_cookie(response, request, refresh_raw, refresh_ttl)
         record_audit(
@@ -313,9 +323,7 @@ def aam_callback(
             module="AUTH",
             action="AAM_LOGIN",
             target=user.username,
-            detail=(
-                f"AAM 登录验证成功（{'新开通' if created else '已有账号'}），角色={user.role}"
-            ),
+            detail=(f"AAM 登录验证成功（{'新开通' if created else '已有账号'}），角色={user.role}"),
             client_ip=client_ip,
             status="success",
         )
@@ -354,7 +362,11 @@ def refresh_session(request: Request, response: Response, db: Session = Depends(
     raw = request.cookies.get(REFRESH_COOKIE_NAME)
     if not raw:
         raise HTTPException(status_code=401, detail="缺少刷新凭据，请重新登录")
-    consumed = consume_refresh_token(raw, db)
+    aam_sid, aam_sid_exp = peek_refresh_aam_binding(raw)
+    try:
+        consumed = consume_refresh_token(raw, db)
+    except AAMSessionEndedError:
+        raise HTTPException(status_code=401, detail="统一身份会话已结束，请重新登录") from None
     if not consumed:
         # Do NOT clear the cookie here: with concurrent tabs this may be a stale/replayed
         # token while another tab has already rotated the cookie. Clearing would delete
@@ -363,7 +375,7 @@ def refresh_session(request: Request, response: Response, db: Session = Depends(
 
     user, sid = consumed
     access = issue_user_token(user, sid)
-    new_raw, new_ttl = create_refresh_token(user, sid)
+    new_raw, new_ttl = create_refresh_token(user, sid, aam_sid=aam_sid, aam_sid_exp=aam_sid_exp)
     _set_refresh_cookie(response, request, new_raw, new_ttl)
     return TokenResponse(access_token=access, user=UserOut.model_validate(user))
 
@@ -452,9 +464,7 @@ def create_ws_ticket(
                     status="failed",
                 )
                 raise HTTPException(status_code=403, detail="权限不足：本机 Web SSH 需要 admin 角色")
-        ticket = issue_ws_ticket(
-            current_user, str(sid), purpose="ssh", asset_id=int(asset.id)
-        )
+        ticket = issue_ws_ticket(current_user, str(sid), purpose="ssh", asset_id=int(asset.id))
         return {
             "ticket": ticket,
             "expires_in": settings.WS_TICKET_SECONDS,

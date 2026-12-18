@@ -101,7 +101,10 @@ function handleSelectChange(event: Event): void {
         <span class="tabular-mono">{{ filteredApps.length }}</span>
       </div>
 
-      <div v-if="appContext.loadingApps && appContext.authorizedApps.length === 0" class="px-2 py-4 text-center text-xs text-ink-subtle">
+      <div
+        v-if="appContext.loadingApps && appContext.authorizedApps.length === 0"
+        class="px-2 py-4 text-center text-xs text-ink-subtle"
+      >
         正在加载应用列表...
       </div>
 
@@ -151,10 +154,7 @@ function handleSelectChange(event: Event): void {
 
   <!-- Mode: Global View Authorized Apps Grid -->
   <div v-else-if="mode === 'grid'">
-    <div
-      v-if="appContext.authorizedApps.length === 0"
-      class="surface-card p-10 text-center text-xs text-ink-muted"
-    >
+    <div v-if="appContext.authorizedApps.length === 0" class="surface-card p-10 text-center text-xs text-ink-muted">
       {{ emptyText }}
     </div>
     <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

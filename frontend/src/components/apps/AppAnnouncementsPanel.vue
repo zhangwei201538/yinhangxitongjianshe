@@ -29,12 +29,7 @@ function severityMeta(severity: string): { label: string; tone: 'info' | 'warnin
         <Megaphone class="h-4 w-4 text-ink-brand" />
         <h3 class="text-sm font-semibold text-ink-strong">应用公告与维护排期</h3>
       </div>
-      <button
-        v-if="canEditAppContent"
-        type="button"
-        class="btn btn-primary btn-sm"
-        @click="emit('create')"
-      >
+      <button v-if="canEditAppContent" type="button" class="btn btn-primary btn-sm" @click="emit('create')">
         <Plus class="h-3.5 w-3.5" />
         <span>发布维护公告</span>
       </button>
@@ -47,11 +42,7 @@ function severityMeta(severity: string): { label: string; tone: 'info' | 'warnin
       >
         暂无维护窗口或变更公告
       </div>
-      <div
-        v-for="ann in announcements"
-        :key="ann.id"
-        class="rounded-card border border-line bg-surface-raised p-3"
-      >
+      <div v-for="ann in announcements" :key="ann.id" class="rounded-card border border-line bg-surface-raised p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
             <Pin v-if="ann.is_pinned" class="h-3.5 w-3.5 text-ink-brand" />

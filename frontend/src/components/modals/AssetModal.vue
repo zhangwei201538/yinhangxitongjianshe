@@ -3,12 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import { api } from '@/api/client'
 import type { Asset } from '@/api/types'
-import {
-  isValidHostname,
-  isValidIpOrHostname,
-  isValidPort,
-  isValidTagList,
-} from '@/utils/validation'
+import { isValidHostname, isValidIpOrHostname, isValidPort, isValidTagList } from '@/utils/validation'
 
 const props = defineProps<{ asset: Asset | null; canLocal: boolean }>()
 const emit = defineEmits<{ (event: 'close'): void; (event: 'saved'): void }>()
@@ -46,8 +41,10 @@ function validate(): boolean {
   // 真实主机必须提供对应凭据；simulated 由后端仿真，不需要 SSH 凭据。
   errors.ssh_password =
     form.auth_type === 'password' && !editing.value && !form.ssh_password ? '真实 SSH 密码主机必须填写密码' : ''
-  errors.ssh_key = form.auth_type === 'key' && !editing.value && !form.ssh_key.trim() ? 'SSH 私钥主机必须填写私钥 PEM' : ''
-  errors.cpu_cores = Number.isInteger(Number(form.cpu_cores)) && Number(form.cpu_cores) >= 0 ? '' : 'CPU 核数必须是 ≥0 的整数'
+  errors.ssh_key =
+    form.auth_type === 'key' && !editing.value && !form.ssh_key.trim() ? 'SSH 私钥主机必须填写私钥 PEM' : ''
+  errors.cpu_cores =
+    Number.isInteger(Number(form.cpu_cores)) && Number(form.cpu_cores) >= 0 ? '' : 'CPU 核数必须是 ≥0 的整数'
   errors.memory_gb = Number(form.memory_gb) >= 0 ? '' : '内存不能为负数（0 表示未知/待自动采集）'
   errors.disk_gb = Number(form.disk_gb) >= 0 ? '' : '磁盘不能为负数（0 表示未知/待自动采集）'
   errors.tagsText = isValidTagList(form.tagsText) ? '' : '单个标签长度不能超过 64 字符'
@@ -106,10 +103,17 @@ async function save(): Promise<void> {
     @close="emit('close')"
   >
     <form id="asset-form" class="grid grid-cols-1 gap-3 sm:grid-cols-2" @submit.prevent="save">
-      <div v-if="serverError" role="alert" class="col-span-1 rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger sm:col-span-2">
+      <div
+        v-if="serverError"
+        role="alert"
+        class="col-span-1 rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger sm:col-span-2"
+      >
         {{ serverError }}
       </div>
-      <div v-if="localEditBlocked" class="col-span-1 rounded-control border border-status-warning/40 bg-amber-500/10 px-3 py-2 text-status-warning sm:col-span-2">
+      <div
+        v-if="localEditBlocked"
+        class="col-span-1 rounded-control border border-status-warning/40 bg-amber-500/10 px-3 py-2 text-status-warning sm:col-span-2"
+      >
         本机管控资产 (local) 仅 admin 可编辑。
       </div>
       <div>
@@ -120,9 +124,11 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="web-node-01"
           :aria-invalid="Boolean(errors.hostname)"
-            :aria-describedby="errors.hostname ? 'asset-hostname-error' : undefined"
+          :aria-describedby="errors.hostname ? 'asset-hostname-error' : undefined"
         />
-        <p v-if="errors.hostname" id="asset-hostname-error" role="alert" class="mt-1 text-status-danger">{{ errors.hostname }}</p>
+        <p v-if="errors.hostname" id="asset-hostname-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.hostname }}
+        </p>
       </div>
       <div>
         <label class="text-ink-muted" for="asset-ip">IP 地址 / 域名 *</label>
@@ -132,7 +138,7 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="10.0.1.10"
           :aria-invalid="Boolean(errors.ip)"
-            :aria-describedby="errors.ip ? 'asset-ip-error' : undefined"
+          :aria-describedby="errors.ip ? 'asset-ip-error' : undefined"
         />
         <p v-if="errors.ip" id="asset-ip-error" role="alert" class="mt-1 text-status-danger">{{ errors.ip }}</p>
       </div>
@@ -146,7 +152,7 @@ async function save(): Promise<void> {
           max="65535"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.port)"
-            :aria-describedby="errors.port ? 'asset-port-error' : undefined"
+          :aria-describedby="errors.port ? 'asset-port-error' : undefined"
         />
         <p v-if="errors.port" id="asset-port-error" role="alert" class="mt-1 text-status-danger">{{ errors.port }}</p>
       </div>
@@ -161,7 +167,11 @@ async function save(): Promise<void> {
       </div>
       <div>
         <label class="text-ink-muted" for="asset-group">所属集群分组</label>
-        <input id="asset-group" v-model.trim="form.group_name" class="cyber-input mt-1 w-full rounded-control px-3 py-2" />
+        <input
+          id="asset-group"
+          v-model.trim="form.group_name"
+          class="cyber-input mt-1 w-full rounded-control px-3 py-2"
+        />
       </div>
       <div>
         <label class="text-ink-muted" for="asset-region">所在地域</label>
@@ -183,14 +193,14 @@ async function save(): Promise<void> {
           v-model.trim="form.ssh_user"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.ssh_user)"
-            :aria-describedby="errors.ssh_user ? 'asset-ssh_user-error' : undefined"
+          :aria-describedby="errors.ssh_user ? 'asset-ssh_user-error' : undefined"
         />
-        <p v-if="errors.ssh_user" id="asset-ssh_user-error" role="alert" class="mt-1 text-status-danger">{{ errors.ssh_user }}</p>
+        <p v-if="errors.ssh_user" id="asset-ssh_user-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.ssh_user }}
+        </p>
       </div>
       <div v-if="form.auth_type === 'password'">
-        <label class="text-ink-muted" for="asset-password">
-          SSH 密码 {{ editing ? '(留空保持原密码)' : '*' }}
-        </label>
+        <label class="text-ink-muted" for="asset-password"> SSH 密码 {{ editing ? '(留空保持原密码)' : '*' }} </label>
         <input
           id="asset-password"
           v-model="form.ssh_password"
@@ -199,9 +209,11 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="••••••••"
           :aria-invalid="Boolean(errors.ssh_password)"
-            :aria-describedby="errors.ssh_password ? 'asset-ssh_password-error' : undefined"
+          :aria-describedby="errors.ssh_password ? 'asset-ssh_password-error' : undefined"
         />
-        <p v-if="errors.ssh_password" id="asset-ssh_password-error" role="alert" class="mt-1 text-status-danger">{{ errors.ssh_password }}</p>
+        <p v-if="errors.ssh_password" id="asset-ssh_password-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.ssh_password }}
+        </p>
         <p v-else-if="editing" class="mt-1 text-[11px] text-ink-subtle">留空表示保持原密码不变。</p>
       </div>
       <div v-else-if="form.auth_type === 'key'" class="col-span-1 sm:col-span-2">
@@ -215,9 +227,11 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2 font-mono text-[11px]"
           placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
           :aria-invalid="Boolean(errors.ssh_key)"
-            :aria-describedby="errors.ssh_key ? 'asset-ssh_key-error' : undefined"
+          :aria-describedby="errors.ssh_key ? 'asset-ssh_key-error' : undefined"
         ></textarea>
-        <p v-if="errors.ssh_key" id="asset-ssh_key-error" role="alert" class="mt-1 text-status-danger">{{ errors.ssh_key }}</p>
+        <p v-if="errors.ssh_key" id="asset-ssh_key-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.ssh_key }}
+        </p>
       </div>
       <div v-else-if="form.auth_type === 'simulated'" class="info-callout col-span-1 text-[11px] sm:col-span-2">
         演示模拟节点 (simulated)：遥测数据由后端仿真生成，无需 SSH 凭据，不对应真实主机。
@@ -231,9 +245,11 @@ async function save(): Promise<void> {
           min="0"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.cpu_cores)"
-            :aria-describedby="errors.cpu_cores ? 'asset-cpu_cores-error' : undefined"
+          :aria-describedby="errors.cpu_cores ? 'asset-cpu_cores-error' : undefined"
         />
-        <p v-if="errors.cpu_cores" id="asset-cpu_cores-error" role="alert" class="mt-1 text-status-danger">{{ errors.cpu_cores }}</p>
+        <p v-if="errors.cpu_cores" id="asset-cpu_cores-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.cpu_cores }}
+        </p>
       </div>
       <div>
         <label class="text-ink-muted">内存 (GB) / 磁盘 (GB)</label>
@@ -275,9 +291,11 @@ async function save(): Promise<void> {
           v-model="form.tagsText"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.tagsText)"
-            :aria-describedby="errors.tagsText ? 'asset-tagsText-error' : undefined"
+          :aria-describedby="errors.tagsText ? 'asset-tagsText-error' : undefined"
         />
-        <p v-if="errors.tagsText" id="asset-tagsText-error" role="alert" class="mt-1 text-status-danger">{{ errors.tagsText }}</p>
+        <p v-if="errors.tagsText" id="asset-tagsText-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.tagsText }}
+        </p>
       </div>
       <div class="col-span-1 sm:col-span-2">
         <label class="text-ink-muted" for="asset-desc">备注说明</label>

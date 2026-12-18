@@ -36,7 +36,10 @@ const LEGACY_TABS: Array<{ key: LegacyToolTab; label: string }> = [
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <AlertTriangle class="h-4 w-4 shrink-0" />
-          <span><strong>旧版发布工具</strong> — 旧版，迁移完成后移除。建议新业务统一使用「可视化流水线」与「分层变量管理」。</span>
+          <span
+            ><strong>旧版发布工具</strong> —
+            旧版，迁移完成后移除。建议新业务统一使用「可视化流水线」与「分层变量管理」。</span
+          >
         </div>
         <StatusBadge tone="warning" label="旧版，迁移完成后移除" />
       </div>

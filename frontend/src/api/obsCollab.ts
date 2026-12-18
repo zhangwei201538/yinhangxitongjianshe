@@ -226,12 +226,15 @@ export function fetchObsOncall() {
   return api.get<ObsOncallShift[]>('/obs/oncall')
 }
 
-export function updateObsOncall(shiftDate: string, payload: {
-  primary_name: string
-  secondary_name?: string
-  phone_masked?: string
-  change_note?: string
-}) {
+export function updateObsOncall(
+  shiftDate: string,
+  payload: {
+    primary_name: string
+    secondary_name?: string
+    phone_masked?: string
+    change_note?: string
+  },
+) {
   return api.put<ObsOncallShift>(`/obs/oncall/${encodeURIComponent(shiftDate)}`, payload)
 }
 

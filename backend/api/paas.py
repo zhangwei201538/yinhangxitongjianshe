@@ -12,8 +12,8 @@ from backend.core.database import get_db
 from backend.core.security import get_current_user, require_operator, require_role
 from backend.models.bank_platform import Application
 from backend.models.models import User
-from backend.services.audit_service import record_audit
 from backend.services import paas_integration_service as svc
+from backend.services.audit_service import record_audit
 
 router = APIRouter(prefix="/paas", tags=["PaaS / GitOps 一体化交付 (Gitea + Coolify + Traefik)"])
 

@@ -167,7 +167,11 @@ function startNewPipeline(): void {
 
 function applyTemplate(tpl: PipelineTemplateItem): void {
   pipelineForm.template_key = tpl.template_key
-  if (!selectedPipelineId.value || !pipelineForm.name.trim() || templates.value.some((t) => t.name === pipelineForm.name)) {
+  if (
+    !selectedPipelineId.value ||
+    !pipelineForm.name.trim() ||
+    templates.value.some((t) => t.name === pipelineForm.name)
+  ) {
     pipelineForm.name = tpl.name
   }
   pipelineForm.description = tpl.description
@@ -252,7 +256,9 @@ function moveStep(stageIndex: number, stepIndex: number, delta: -1 | 1): void {
 }
 
 function isGateStep(stepType: string): boolean {
-  return stepType === 'qa_verify_and_freeze' || stepType === 'ops_approval' || Boolean(catalogMap.value[stepType]?.is_gate)
+  return (
+    stepType === 'qa_verify_and_freeze' || stepType === 'ops_approval' || Boolean(catalogMap.value[stepType]?.is_gate)
+  )
 }
 
 function updateActiveStep(nextStep: StepDraft): void {
@@ -279,10 +285,7 @@ async function loadAll(): Promise<void> {
       return
     }
 
-    const [pList, rList] = await Promise.all([
-      listPipelines(appId),
-      listPipelineRuns({ app_id: appId, limit: 20 }),
-    ])
+    const [pList, rList] = await Promise.all([listPipelines(appId), listPipelineRuns({ app_id: appId, limit: 20 })])
     if (!builderLatest.isCurrent(token)) return
     pipelines.value = pList
     runs.value = rList as RunDetailLike[]
@@ -297,9 +300,8 @@ async function loadAll(): Promise<void> {
     if (props.focusRunId) {
       await loadRunDetail(props.focusRunId)
     } else if (rList.length > 0) {
-      const targetRunId = activeRun.value?.id && rList.some((r) => r.id === activeRun.value?.id)
-        ? activeRun.value.id
-        : rList[0].id
+      const targetRunId =
+        activeRun.value?.id && rList.some((r) => r.id === activeRun.value?.id) ? activeRun.value.id : rList[0].id
       await loadRunDetail(targetRunId)
     } else {
       activeRun.value = null
@@ -555,7 +557,11 @@ watch(
             :value="selectedPipelineId ?? ''"
             aria-label="选择已保存流水线"
             class="cyber-input px-3 py-1.5 text-xs font-medium"
-            @change="selectSavedPipeline(pipelines.find((p) => p.id === Number(($event.target as HTMLSelectElement).value)) ?? null)"
+            @change="
+              selectSavedPipeline(
+                pipelines.find((p) => p.id === Number(($event.target as HTMLSelectElement).value)) ?? null,
+              )
+            "
           >
             <option v-for="p in pipelines" :key="p.id" :value="p.id">
               {{ p.name }} ({{ p.execution_mode === 'live' ? '生产挂钩' : '模拟演练' }})
@@ -635,7 +641,9 @@ watch(
           />
         </div>
         <div>
-          <label class="mb-1 block text-[11px] font-semibold text-ink-muted">编排说明（纯鼠标点选，无需手写代码）</label>
+          <label class="mb-1 block text-[11px] font-semibold text-ink-muted"
+            >编排说明（纯鼠标点选，无需手写代码）</label
+          >
           <input
             v-model="pipelineForm.description"
             type="text"

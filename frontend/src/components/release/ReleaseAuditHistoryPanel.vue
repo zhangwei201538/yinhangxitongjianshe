@@ -66,7 +66,9 @@ void loadRuns()
   <div class="space-y-4">
     <div class="table-shell">
       <div class="flex items-center justify-between border-b border-line bg-surface-raised px-4 py-2.5">
-        <span class="text-xs font-medium text-ink-muted">显示最近 {{ runs.length }} 条 / 共 {{ total }} 条 AI 审核记录</span>
+        <span class="text-xs font-medium text-ink-muted"
+          >显示最近 {{ runs.length }} 条 / 共 {{ total }} 条 AI 审核记录</span
+        >
         <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="loadRuns">
           {{ loading ? '刷新中...' : '刷新记录' }}
         </button>
@@ -86,13 +88,17 @@ void loadRuns()
           </thead>
           <tbody class="divide-y divide-line">
             <tr v-if="runs.length === 0">
-              <td colspan="7" class="px-4 py-8 text-center text-ink-subtle">{{ loading ? '加载中...' : '暂无审核记录' }}</td>
+              <td colspan="7" class="px-4 py-8 text-center text-ink-subtle">
+                {{ loading ? '加载中...' : '暂无审核记录' }}
+              </td>
             </tr>
             <tr v-for="item in runs" :key="item.id" class="hover:bg-surface-hover/60">
               <td class="tabular-mono px-4 py-2.5 text-ink-subtle">#{{ item.id }}</td>
               <td class="px-4 py-2.5">
                 <div class="font-medium text-ink-strong">{{ item.service_name }}</div>
-                <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">{{ item.release_date || '未指定日期' }}</div>
+                <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">
+                  {{ item.release_date || '未指定日期' }}
+                </div>
               </td>
               <td class="px-4 py-2.5">
                 <StatusBadge
@@ -125,7 +131,12 @@ void loadRuns()
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          @click="emit('reaudit', { service: selected.service_name, pipeline: selected.pipeline_id ? String(selected.pipeline_id) : undefined })"
+          @click="
+            emit('reaudit', {
+              service: selected.service_name,
+              pipeline: selected.pipeline_id ? String(selected.pipeline_id) : undefined,
+            })
+          "
         >
           以相同服务重新审核
         </button>

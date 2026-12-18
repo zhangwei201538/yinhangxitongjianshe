@@ -3,11 +3,7 @@ import { ref } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ErrorBanner from '@/components/shared/ErrorBanner.vue'
-import {
-  commitVariablesExcelImport,
-  type ExcelImportPreviewResponse,
-  type ExcelPreviewRow,
-} from '@/api/bankPlatform'
+import { commitVariablesExcelImport, type ExcelImportPreviewResponse, type ExcelPreviewRow } from '@/api/bankPlatform'
 import { useUiStore } from '@/stores/ui'
 
 type PreviewRowLike = ExcelPreviewRow & {
@@ -92,7 +88,9 @@ async function handleCommitExcel(): Promise<void> {
     @close="emit('close')"
   >
     <div data-testid="excel-preview-modal" class="space-y-3 text-ink">
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface-raised px-3 py-2 text-xs">
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface-raised px-3 py-2 text-xs"
+      >
         <div>
           文件：<span class="font-semibold text-ink-strong">{{ preview.filename }}</span>
           <span class="ml-2 text-ink-subtle">
@@ -127,29 +125,27 @@ async function handleCommitExcel(): Promise<void> {
           </thead>
           <tbody class="divide-y divide-line">
             <tr
-              v-for="row in (preview.rows as PreviewRowLike[])"
+              v-for="row in preview.rows as PreviewRowLike[]"
               :key="`${previewRowNumber(row)}-${row.key}`"
               :data-testid="`excel-preview-row-${previewRowNumber(row)}`"
               :class="row.action === 'error' ? 'bg-rose-500/5' : ''"
             >
               <td class="tabular-mono px-3 py-2 text-ink-subtle">#{{ previewRowNumber(row) }}</td>
               <td class="px-3 py-2">
-                <StatusBadge
-                  :tone="previewActionMeta(row.action).tone"
-                  :label="previewActionMeta(row.action).label"
-                />
+                <StatusBadge :tone="previewActionMeta(row.action).tone" :label="previewActionMeta(row.action).label" />
               </td>
               <td class="tabular-mono px-3 py-2 font-semibold text-ink-strong">{{ row.key }}</td>
-              <td class="px-3 py-2 text-[11px] text-ink-muted">
-                {{ row.var_type || '—' }} / {{ row.level || '—' }}
-              </td>
+              <td class="px-3 py-2 text-[11px] text-ink-muted">{{ row.var_type || '—' }} / {{ row.level || '—' }}</td>
               <td class="tabular-mono max-w-[140px] truncate px-3 py-2 text-ink-muted">
                 {{ row.old_value ?? '—' }}
               </td>
               <td class="tabular-mono max-w-[140px] truncate px-3 py-2 text-ink">
                 {{ row.new_value ?? '—' }}
               </td>
-              <td class="px-3 py-2 text-[11px]" :class="row.action === 'error' ? 'text-status-danger' : 'text-ink-subtle'">
+              <td
+                class="px-3 py-2 text-[11px]"
+                :class="row.action === 'error' ? 'text-status-danger' : 'text-ink-subtle'"
+              >
                 {{ previewRowMessage(row) || (row.action === 'skip' ? '未变化 / 保留加密态' : '校验通过') }}
               </td>
             </tr>

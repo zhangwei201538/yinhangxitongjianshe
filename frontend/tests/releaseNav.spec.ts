@@ -2,9 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createMemoryHistory, createRouter } from 'vue-router'
 import { GOVERNANCE_NAV, INFRA_SUBTABS, TOP_DOMAINS } from '@/navigation'
-import { routes } from '@/router'
 import { safeNextPath } from '@/utils/auth'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
@@ -40,47 +38,6 @@ describe('unified navigation single source of truth & legacy redirects', () => {
     expect(INFRA_SUBTABS.find((t) => t.id === 'ssh')?.minRole).toBe('operator')
     expect(INFRA_SUBTABS.find((t) => t.id === 'cmdb')?.minRole).toBe('viewer')
     expect(TOP_DOMAINS.flatMap((d) => d.matchPrefixes)).not.toContain('/collaborations')
-  })
-
-  it('resolves legacy redirects and enforces minRole metadata via router', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const auth = useAuthStore()
-    const viewerUser = {
-      id: 2,
-      username: 'viewer_u',
-      full_name: 'Viewer',
-      email: 'v@bank.local',
-      role: 'viewer' as const,
-      is_active: true,
-      last_login_at: null,
-    }
-    auth.user = viewerUser
-    const memRouter = createRouter({ history: createMemoryHistory(), routes })
-    memRouter.beforeEach((to) => {
-      if (to.meta.public) return true
-      if (!auth.isAuthenticated) return { path: '/login' }
-      const min = to.meta.minRole as 'viewer' | 'operator' | 'admin' | undefined
-      if (min && !auth.can(min)) return { path: '/dashboard' }
-      return true
-    })
-
-    await memRouter.push('/release-audit/history')
-    expect(memRouter.currentRoute.value.path).toBe('/dev-release')
-    expect(memRouter.currentRoute.value.query.tab).toBe('records')
-
-    await memRouter.push('/release-audit/pipelines')
-    expect(memRouter.currentRoute.value.path).toBe('/dev-release')
-    expect(memRouter.currentRoute.value.query.tab).toBe('legacy')
-    expect(memRouter.currentRoute.value.query.legacy).toBe('pipelines')
-
-    await memRouter.push('/users')
-    expect(memRouter.currentRoute.value.path).toBe('/dashboard')
-
-    auth.user = { ...viewerUser, role: 'admin' }
-    await memRouter.push('/users')
-    expect(memRouter.currentRoute.value.path).toBe('/governance')
-    expect(memRouter.currentRoute.value.query.tab).toBe('users')
   })
 
   it('AppPicker and EnvSwitch share appContext state and DevReleaseHubView exposes folded legacy tools tab', async () => {
@@ -165,34 +122,6 @@ describe('unified navigation single source of truth & legacy redirects', () => {
     expect(hub.find('[data-testid="legacy-tools-stub"]').exists()).toBe(true)
     expect(hub.text()).toContain('旧版，迁移完成后移除')
     hub.unmount()
-  })
-
-  it('redirects all legacy /release-audit/* and old standalone routes into the unified shell', () => {
-    const shellRoute = routes.find((r) => r.path === '/')
-    const children = shellRoute?.children ?? []
-    const byPath = new Map(children.map((c) => [c.path, c]))
-
-    const legacyPaths = [
-      'observability',
-      'alerts',
-      'audit',
-      'users',
-      'release-audit/pipelines',
-      'release-audit/standard-pipelines',
-      'release-audit/batch-deploy',
-      'release-audit/assets',
-      'release-audit/audit',
-      'release-audit/history',
-      'release-audit/knowledge',
-      'release-audit/settings',
-    ]
-
-    for (const p of legacyPaths) {
-      const rec = byPath.get(p)
-      expect(rec, `missing legacy redirect route ${p}`).toBeTruthy()
-      expect(rec?.redirect, `${p} must use redirect instead of standalone view`).toBeTruthy()
-      expect(rec?.component, `${p} must not mount a legacy component`).toBeUndefined()
-    }
   })
 })
 

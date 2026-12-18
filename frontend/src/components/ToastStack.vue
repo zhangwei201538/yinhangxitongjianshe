@@ -51,7 +51,9 @@ function dot(type: string): string {
 <style scoped>
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
 }
 .toast-enter-from,
 .toast-leave-to {

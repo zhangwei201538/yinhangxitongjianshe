@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Render production compose + Caddyfile from the repository docker-compose.yml.
+
+All credentials remain ${VAR:?err} / ${VAR:-default} interpolations resolved from the
+server-side .env; this script never embeds secrets. Generated compose/tarballs are not tracked.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import os
+import re
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+KINDS = ("aam", "dev", "audit", "infra", "obs")
+LOOPBACK_PORTS = {"aam": 8181, "dev": 8182, "audit": 8183, "infra": 8184, "obs": 8185}
+SERVICE_KEY = {
+    "aam-portal": "aam",
+    "dev-release-hub": "dev",
+    "release-audit": "audit",
+    "infra-ops": "infra",
+    "obs-collab": "obs",
+}
+SECRET_ENV = {
+    "dev": "DEV_AAM_CLIENT_SECRET",
+    "audit": "AUDIT_AAM_CLIENT_SECRET",
+    "infra": "INFRA_AAM_CLIENT_SECRET",
+    "obs": "OBS_AAM_CLIENT_SECRET",
+}
+FWD = "127.0.0.1,172.30.0.0/16"
+
+
+def _domain(value: str) -> str:
+    host = value.strip().lower().rstrip(".")
+    if not host or not re.fullmatch(r"[a-z0-9.-]+", host) or ".." in host:
+        raise ValueError("domain must be a DNS name (no scheme/path/port)")
+    return host
+
+
+def render_compose_dict(compose_doc: dict, domain: str) -> dict:
+    domain = _domain(domain)
+    hosts = {k: f"{k}.{domain}" for k in KINDS}
+    origins = {k: f"https://{h}" for k, h in hosts.items()}
+    origin_list = ",".join(origins[k] for k in KINDS)
+    data = copy.deepcopy(compose_doc)
+    services = data["services"]
+    services.pop("traefik", None)
+    for key in [k for k in data if str(k).startswith("x-")]:
+        data.pop(key)
+    api = services["aether-api"]
+    api["ports"] = ["127.0.0.1:8000:8000"]
+    api_env = api["environment"]
+    api_env["OPS_ENV"] = "production"
+    api_env["OPS_SEED_DEMO"] = "false"
+    api_env["OPS_CORS_ORIGINS"] = origin_list
+    api_env["OPS_FORWARDED_ALLOW_IPS"] = FWD
+    for name, key in SERVICE_KEY.items():
+        service = services[name]
+        env = service["environment"]
+        service["ports"] = [f"127.0.0.1:{LOOPBACK_PORTS[key]}:8000"]
+        env["OPS_ENV"] = "production"
+        env["OPS_SEED_DEMO"] = "false"
+        env["OPS_CORS_ORIGINS"] = origin_list
+        env["OPS_FORWARDED_ALLOW_IPS"] = FWD
+        env["OPS_FRONTEND_DIST"] = (
+            f"/app/frontend/{'dev-release' if key == 'dev' else 'release-audit' if key == 'audit' else key}"
+        )
+        service["build"]["args"] = {
+            "VITE_AAM_URL": origins["aam"],
+            "VITE_DEV_RELEASE_URL": origins["dev"],
+            "VITE_AUDIT_URL": origins["audit"],
+            "VITE_INFRA_URL": origins["infra"],
+            "VITE_OBS_URL": origins["obs"],
+        }
+        if key == "aam":
+            env["OPS_AAM_POST_LOGOUT_REDIRECTS"] = origin_list
+            env["OPS_AAM_DEV_AUTO_APPROVE"] = "${OPS_AAM_DEV_AUTO_APPROVE:-false}"
+            env["OPS_AAM_ENABLED"] = "false"
+        else:
+            env["OPS_AAM_ENABLED"] = "true"
+            env["OPS_AAM_REQUIRED"] = "true"
+            env["OPS_AAM_AUTHORIZATION_URL"] = f"{origins['aam']}/oauth/authorize"
+            env["OPS_AAM_TOKEN_URL"] = "http://aam-portal:8000/oauth/token"
+            env["OPS_AAM_USERINFO_URL"] = "http://aam-portal:8000/oauth/userinfo"
+            env["OPS_AAM_JWKS_URL"] = "http://aam-portal:8000/.well-known/jwks.json"
+            env["OPS_AAM_REDIRECT_URI"] = f"{origins[key]}/api/v1/auth/aam/callback"
+            var = SECRET_ENV[key]
+            env["OPS_AAM_CLIENT_SECRET"] = "${" + var + ":?set " + var + " in .env}"
+    sync = services.get("aam-clients-sync")
+    if sync is not None:
+        senv = sync["environment"]
+        for key, var in SECRET_ENV.items():
+            senv[f"{key.upper()}_AAM_REDIRECT_URI"] = f"{origins[key]}/api/v1/auth/aam/callback"
+            senv[var] = "${" + var + ":?set " + var + " in .env}"
+    return data
+
+
+def render(compose_path: Path, out_dir: Path, domain: str, sha: str = "WORKTREE", *, write: bool = True) -> dict:
+    compose_doc = yaml.safe_load(Path(compose_path).read_text(encoding="utf-8"))
+    rendered = render_compose_dict(compose_doc, domain)
+    compose_text = (
+        "# Rendered by deploy/prod/render_standalone_prod.py for the 5-system standalone topology.\n"
+        f"# Hostnames: {', '.join(f'{k}.{domain}' for k in KINDS)}\n"
+        + yaml.safe_dump(rendered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=100000)
+    )
+    template = (HERE / "Caddyfile.template").read_text(encoding="utf-8")
+    caddy_text = template.replace("{{SUBDOMAIN}}", domain)
+    if write:
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        compose_file = out_dir / f"docker-compose.prod.{sha}.yml"
+        caddy_file = out_dir / "Caddyfile.new"
+        compose_file.write_text(compose_text, encoding="utf-8")
+        caddy_file.write_text(caddy_text, encoding="utf-8")
+        print("wrote", compose_file, "and", caddy_file)
+    return {"compose_text": compose_text, "caddy_text": caddy_text, "services": rendered["services"]}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Render production compose + Caddyfile")
+    parser.add_argument("--domain", default=os.getenv("AETHER_DOMAIN", ""), help="apex domain, e.g. example.invalid")
+    parser.add_argument("--sha", default="WORKTREE")
+    parser.add_argument("--repo", default=str(REPO))
+    parser.add_argument("--out", default=str(HERE))
+    args = parser.parse_args()
+    if not args.domain:
+        parser.error("--domain or AETHER_DOMAIN is required")
+    render(Path(args.repo) / "docker-compose.yml", Path(args.out), args.domain, args.sha)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

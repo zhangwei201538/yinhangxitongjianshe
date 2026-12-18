@@ -8,6 +8,13 @@ import AamPortalView from '@/views/subsystems/AamPortalView.vue'
 import { useAuthStore } from '@/stores/auth'
 
 vi.mock('@/api/aamPortal', () => ({
+  getAamMfaStatus: vi.fn().mockResolvedValue({
+    username: 'admin',
+    enrolled: false,
+    confirmed: false,
+    created_at: null,
+    confirmed_at: null,
+  }),
   fetchAamOverview: vi.fn().mockResolvedValue({
     kpis: {
       active_clients: 4,

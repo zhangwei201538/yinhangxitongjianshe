@@ -48,10 +48,7 @@ function numberOrEmpty(raw: string): number | undefined {
 </script>
 
 <template>
-  <aside
-    data-testid="pipeline-step-drawer"
-    class="surface-card flex flex-col gap-3 p-4 xl:col-span-4"
-  >
+  <aside data-testid="pipeline-step-drawer" class="surface-card flex flex-col gap-3 p-4 xl:col-span-4">
     <div class="flex items-center justify-between border-b border-line pb-2.5">
       <div class="flex items-center gap-1.5">
         <SlidersHorizontal class="h-4 w-4 text-ink-brand" />
@@ -117,7 +114,16 @@ function numberOrEmpty(raw: string): number | undefined {
     </div>
 
     <div
-      v-if="['push_dev_image', 'ai_doc_audit', 'promote_image', 'qa_verify_and_freeze', 'ops_approval', 'paas_or_batch_deploy'].includes(step.step_type) && showConfigKey('target_env')"
+      v-if="
+        [
+          'push_dev_image',
+          'ai_doc_audit',
+          'promote_image',
+          'qa_verify_and_freeze',
+          'ops_approval',
+          'paas_or_batch_deploy',
+        ].includes(step.step_type) && showConfigKey('target_env')
+      "
     >
       <label class="mb-1 block text-xs font-medium text-ink-muted">目标环境</label>
       <select

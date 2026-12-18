@@ -106,7 +106,7 @@ def _ready_pipeline(client: TestClient, suffix: str) -> tuple[int, int, str, str
     app_id = _create_app(client, suffix)
     _seed_variable(client, app_id, "JVM_XMX", "2g")
     names = (f"async_dev_{suffix}", f"async_qa_{suffix}", f"async_ops_{suffix}")
-    for name, role, envs in zip(names, ("dev", "qa", "ops"), ("dev,preprod", "preprod", "preprod,prod")):
+    for name, role, envs in zip(names, ("dev", "qa", "ops"), ("dev,preprod", "preprod", "preprod,prod"), strict=False):
         _grant(app_id, _create_user(name), role, envs)
     resp = client.post(
         "/api/v1/pipelines",

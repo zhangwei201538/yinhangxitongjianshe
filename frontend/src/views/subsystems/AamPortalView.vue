@@ -1,16 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import BankSubsystemShell, {
-  type BankSidebarItem,
-  type BankTabItem,
-} from '@/components/BankSubsystemShell.vue'
-import GovernanceView from '@/views/GovernanceView.vue'
-import UsersView from '@/views/UsersView.vue'
+import BankSubsystemShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankSubsystemShell.vue'
 import { getSubsystemUrlByClientId } from '@/config/subsystems'
 import {
   createAamClient,
+  enrollAamMfa,
   fetchAamOverview,
+  getAamMfaStatus,
   getAamPolicies,
   issueAamTestToken,
   listAamAudit,
@@ -18,12 +15,18 @@ import {
   listAamKeys,
   listAamRbac,
   listAamSessions,
+  purgeAamDemo,
+  resetAamMfa,
   revokeAamSession,
   rotateAamKey,
   saveAamRbac,
   updateAamClient,
   updateAamPolicies,
+  verifyAamAuditChain,
+  verifyAamMfa,
   type AamAuditItem,
+  type AamAuditVerifyResult,
+  type AamMfaStatus,
   type AamOidcClientItem,
   type AamOverviewResponse,
   type AamPolicyConfig,
@@ -31,6 +34,9 @@ import {
   type AamSessionItem,
   type AamSigningKeyItem,
 } from '@/api/aamPortal'
+
+const GovernanceView = defineAsyncComponent(() => import('@/views/GovernanceView.vue'))
+const UsersView = defineAsyncComponent(() => import('@/views/UsersView.vue'))
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { fmtTime } from '@/utils/time'
@@ -74,15 +80,22 @@ const selectedClientId = ref<string>('')
 const overview = ref<AamOverviewResponse | null>(null)
 const clients = ref<AamOidcClientItem[]>([])
 const rbacItems = ref<AamRbacItem[]>([])
+const rbacEnforcementNote = ref('参考模型，不参与运行时鉴权（运行时使用 users.role：viewer/operator/admin）')
 const policy = reactive<AamPolicyConfig>({
   mfa_required: true,
-  mfa_methods: ['totp', 'usb_key'],
+  mfa_methods: ['totp'],
   pkce_s256_required: true,
   session_timeout_minutes: 30,
   idle_lock_minutes: 15,
   max_concurrent_sessions: 3,
   password_rotation_days: 90,
+  password_rotation_enforced: false,
 })
+const mfaStatus = ref<AamMfaStatus | null>(null)
+const mfaEnrollData = ref<{ secret: string; otpauth_uri: string } | null>(null)
+const mfaCodeInput = ref('')
+const mfaResetPassword = ref('')
+const auditVerifyResult = ref<AamAuditVerifyResult | null>(null)
 const keys = ref<AamSigningKeyItem[]>([])
 const sessions = ref<AamSessionItem[]>([])
 const audits = ref<AamAuditItem[]>([])
@@ -143,7 +156,7 @@ const sidebarItems = computed<BankSidebarItem[]>(() =>
 async function loadAll() {
   loading.value = true
   try {
-    const [ov, cl, rb, po, ks, ss, au] = await Promise.all([
+    const [ov, cl, rb, po, ks, ss, au, mfa] = await Promise.all([
       fetchAamOverview(),
       listAamClients(),
       listAamRbac(),
@@ -151,6 +164,7 @@ async function loadAll() {
       listAamKeys(),
       listAamSessions(),
       listAamAudit(auditFilter.value || undefined),
+      typeof getAamMfaStatus === 'function' ? getAamMfaStatus().catch(() => null) : Promise.resolve(null),
     ])
     overview.value = ov
     clients.value = cl.items
@@ -158,10 +172,14 @@ async function loadAll() {
       selectedClientId.value = cl.items[0].client_id
     }
     rbacItems.value = rb.items
+    if (rb.enforcement_note) {
+      rbacEnforcementNote.value = rb.enforcement_note
+    }
     Object.assign(policy, po)
     keys.value = ks.items
     sessions.value = ss.items
     audits.value = au.items
+    mfaStatus.value = mfa
   } catch (err) {
     ui.notify((err as Error).message || '加载 AAM 数据失败', 'error')
   } finally {
@@ -272,11 +290,73 @@ async function handleSaveRbac() {
 
 async function handleSavePolicies() {
   try {
-    const updated = await updateAamPolicies({ ...policy })
+    const updated = await updateAamPolicies({ ...policy, mfa_methods: ['totp'] })
     Object.assign(policy, updated)
     ui.notify('MFA 与会话策略已保存', 'success')
   } catch (err) {
     ui.notify((err as Error).message || '保存策略失败', 'error')
+  }
+}
+
+async function handleEnrollMfa() {
+  try {
+    mfaEnrollData.value = await enrollAamMfa()
+    mfaCodeInput.value = ''
+    ui.notify('已生成 TOTP 密钥，请在认证器录入后输入 6 位验证码确认', 'info')
+  } catch (err) {
+    ui.notify((err as Error).message || '发起 MFA 绑定失败', 'error')
+  }
+}
+
+async function handleVerifyMfa() {
+  try {
+    await verifyAamMfa(mfaCodeInput.value.trim())
+    mfaEnrollData.value = null
+    mfaCodeInput.value = ''
+    ui.notify('TOTP MFA 绑定已生效', 'success')
+    await loadAll()
+  } catch (err) {
+    ui.notify((err as Error).message || 'MFA 验证码无效', 'error')
+  }
+}
+
+async function handleResetMfa() {
+  try {
+    await resetAamMfa({ current_password: mfaResetPassword.value })
+    mfaResetPassword.value = ''
+    mfaEnrollData.value = null
+    ui.notify('MFA 凭据已重置', 'success')
+    await loadAll()
+  } catch (err) {
+    ui.notify((err as Error).message || '重置 MFA 失败', 'error')
+  }
+}
+
+async function handleVerifyAuditChain() {
+  try {
+    auditVerifyResult.value = await verifyAamAuditChain()
+    if (auditVerifyResult.value.ok) {
+      ui.notify(`审计链校验通过（共 ${auditVerifyResult.value.checked} 条）`, 'success')
+    } else {
+      ui.notify(`审计链异常：首个断点 #${auditVerifyResult.value.first_break_id}`, 'error')
+    }
+  } catch (err) {
+    ui.notify((err as Error).message || '校验审计链失败', 'error')
+  }
+}
+
+async function handlePurgeDemo() {
+  try {
+    const dry = await purgeAamDemo(false)
+    if (dry.sessions_to_delete === 0 && dry.audits_to_delete === 0) {
+      ui.notify('当前无演示种子数据需要清理', 'info')
+      return
+    }
+    const res = await purgeAamDemo(true)
+    ui.notify(`已清理演示会话 ${res.deleted_sessions} 条、演示审计 ${res.deleted_audits} 条`, 'success')
+    await loadAll()
+  } catch (err) {
+    ui.notify((err as Error).message || '清理演示数据失败', 'error')
   }
 }
 
@@ -341,7 +421,29 @@ onMounted(() => {
           <p class="bank-kicker">AAM-CORE-01 · 生产身份治理台</p>
           <h1>安全总览与 OIDC 协议端点</h1>
         </div>
-        <button type="button" class="bank-btn" :disabled="loading" @click="loadAll">刷新状态</button>
+        <div class="bank-form-actions">
+          <span class="bank-badge" :class="overview?.data_source === 'live' ? 'is-ok' : 'is-red'">
+            {{
+              overview?.data_source === 'seeded_demo'
+                ? '演示数据'
+                : overview?.data_source === 'mixed'
+                  ? '演示+真实混合'
+                  : '真实数据'
+            }}
+          </span>
+          <span class="bank-badge">
+            MFA 覆盖：{{ overview?.mfa_enrolled_users ?? 0 }} 已绑定 / {{ overview?.mfa_unenrolled_users ?? 0 }} 未绑定
+          </span>
+          <button
+            v-if="isAdmin && overview?.demo_seeded"
+            type="button"
+            class="bank-btn bank-btn-danger"
+            @click="handlePurgeDemo"
+          >
+            清理演示数据
+          </button>
+          <button type="button" class="bank-btn" :disabled="loading" @click="loadAll">刷新状态</button>
+        </div>
       </div>
 
       <div class="bank-kpi-grid">
@@ -428,13 +530,15 @@ onMounted(() => {
         </button>
       </div>
 
+      <div class="bank-alert-box" data-testid="aam-rbac-reference-banner">
+        {{ rbacEnforcementNote }}
+      </div>
+
       <div v-if="!isAdmin" class="bank-alert-box" data-testid="aam-readonly-banner">
         当前账号为只读权限，仅管理员可执行 AAM 客户端注册、密钥轮换与策略配置变更。
       </div>
 
-      <div v-if="issuedSecretBanner" class="bank-alert-box">
-        <strong>凭据提示：</strong>{{ issuedSecretBanner }}
-      </div>
+      <div v-if="issuedSecretBanner" class="bank-alert-box"><strong>凭据提示：</strong>{{ issuedSecretBanner }}</div>
 
       <div class="bank-grid-2">
         <div class="bank-panel">
@@ -525,6 +629,10 @@ onMounted(() => {
         </button>
       </div>
 
+      <div class="bank-alert-box" data-testid="aam-rbac-reference-banner">
+        {{ rbacEnforcementNote }}
+      </div>
+
       <div v-if="!isAdmin" class="bank-alert-box" data-testid="aam-readonly-banner">
         当前账号为只读权限，仅管理员可修改 RBAC 权限矩阵。
       </div>
@@ -586,6 +694,10 @@ onMounted(() => {
         </div>
       </div>
 
+      <div class="bank-alert-box" data-testid="aam-rbac-reference-banner">
+        {{ rbacEnforcementNote }}
+      </div>
+
       <div v-if="!isAdmin" class="bank-alert-box" data-testid="aam-readonly-banner">
         当前账号为只读权限，仅管理员可修改安全策略、签发测试令牌或强制下线会话。
       </div>
@@ -604,7 +716,13 @@ onMounted(() => {
           <div class="bank-row-2">
             <label class="bank-field">
               <span>会话超时（分钟）</span>
-              <input v-model.number="policy.session_timeout_minutes" :disabled="!isAdmin" type="number" min="5" max="1440" />
+              <input
+                v-model.number="policy.session_timeout_minutes"
+                :disabled="!isAdmin"
+                type="number"
+                min="5"
+                max="1440"
+              />
             </label>
             <label class="bank-field">
               <span>空闲锁定（分钟）</span>
@@ -614,17 +732,71 @@ onMounted(() => {
           <div class="bank-row-2">
             <label class="bank-field">
               <span>单人最大并发会话</span>
-              <input v-model.number="policy.max_concurrent_sessions" :disabled="!isAdmin" type="number" min="1" max="20" />
+              <input
+                v-model.number="policy.max_concurrent_sessions"
+                :disabled="!isAdmin"
+                type="number"
+                min="1"
+                max="20"
+              />
             </label>
             <label class="bank-field">
-              <span>口令轮换周期（天）</span>
-              <input v-model.number="policy.password_rotation_days" :disabled="!isAdmin" type="number" min="15" max="365" />
+              <span>口令轮换周期（天 · {{ policy.password_rotation_enforced ? '已执行' : '未执行' }}）</span>
+              <input
+                v-model.number="policy.password_rotation_days"
+                :disabled="!isAdmin"
+                type="number"
+                min="15"
+                max="365"
+              />
             </label>
           </div>
+          <p class="bank-muted">
+            已绑定 MFA：{{ overview?.mfa_enrolled_users ?? 0 }} 人 · 未绑定：{{ overview?.mfa_unenrolled_users ?? 0 }}
+            人（仅支持 TOTP）
+          </p>
           <div v-if="isAdmin" class="bank-form-actions">
             <button type="submit" class="bank-btn bank-btn-primary">保存安全策略</button>
           </div>
         </form>
+
+        <div class="bank-panel bank-form" data-testid="aam-mfa-panel">
+          <h2>我的 TOTP MFA 绑定与重置</h2>
+          <p class="bank-muted">
+            当前状态：
+            <strong v-if="mfaStatus?.confirmed">已绑定 TOTP</strong>
+            <strong v-else>待绑定 MFA（策略开启后未绑定用户令牌 mfa_verified=false）</strong>
+          </p>
+          <div v-if="!mfaStatus?.confirmed" class="bank-form-actions">
+            <button type="button" class="bank-btn bank-btn-primary" @click="handleEnrollMfa">
+              {{ mfaEnrollData ? '重新生成密钥' : '生成 TOTP 绑定密钥' }}
+            </button>
+          </div>
+          <div v-if="mfaEnrollData" class="bank-form">
+            <label class="bank-field">
+              <span>一次性 otpauth URI（请导入认证器）</span>
+              <input :value="mfaEnrollData.otpauth_uri" readonly class="mono" />
+            </label>
+            <div class="bank-row-2">
+              <label class="bank-field">
+                <span>6 位动态口令</span>
+                <input v-model="mfaCodeInput" maxlength="6" placeholder="输入 6 位数字" />
+              </label>
+              <div class="bank-form-actions" style="align-self: end">
+                <button type="button" class="bank-btn bank-btn-primary" @click="handleVerifyMfa">验证并激活</button>
+              </div>
+            </div>
+          </div>
+          <div v-if="mfaStatus?.confirmed" class="bank-row-2">
+            <label class="bank-field">
+              <span>当前登录密码（解除绑定需校验）</span>
+              <input v-model="mfaResetPassword" type="password" placeholder="输入当前密码" />
+            </label>
+            <div class="bank-form-actions" style="align-self: end">
+              <button type="button" class="bank-btn bank-btn-danger" @click="handleResetMfa">重置 MFA</button>
+            </div>
+          </div>
+        </div>
 
         <form v-if="isAdmin" class="bank-panel bank-form" @submit.prevent="handleIssueTestToken">
           <h2>测试令牌签发台（RS256）</h2>
@@ -719,14 +891,13 @@ onMounted(() => {
           <p class="bank-kicker">RS256 签名密钥生命周期</p>
           <h1>密钥与证书管理</h1>
         </div>
-        <button
-          v-if="isAdmin"
-          type="button"
-          class="bank-btn bank-btn-danger"
-          @click="rotateConfirmOpen = true"
-        >
+        <button v-if="isAdmin" type="button" class="bank-btn bank-btn-danger" @click="rotateConfirmOpen = true">
           轮换 RS256 签名密钥
         </button>
+      </div>
+
+      <div class="bank-alert-box" data-testid="aam-rbac-reference-banner">
+        {{ rbacEnforcementNote }}
       </div>
 
       <div v-if="!isAdmin" class="bank-alert-box" data-testid="aam-readonly-banner">
@@ -735,7 +906,8 @@ onMounted(() => {
 
       <div v-if="rotateConfirmOpen" class="bank-alert-box">
         <div>
-          <strong>二次确认：</strong>轮换密钥将立即签发新的 2048-bit RSA 密钥对并将旧密钥标记为 retired（仍保留在 JWKS 中用于平滑验签）。确认执行？
+          <strong>二次确认：</strong>轮换密钥将立即签发新的 2048-bit RSA 密钥对并将旧密钥标记为 retired（仍保留在 JWKS
+          中用于平滑验签）。确认执行？
         </div>
         <div class="bank-form-actions">
           <button type="button" class="bank-btn bank-btn-danger" @click="handleRotateSigningKey">确认轮换</button>
@@ -780,12 +952,22 @@ onMounted(() => {
           <p class="bank-kicker">不可篡改哈希链审计日志</p>
           <h1>登录与身份治理审计</h1>
         </div>
-        <select v-model="auditFilter" class="bank-select" @change="handleAuditFilterChange">
-          <option value="">全部状态</option>
-          <option value="success">成功 (success)</option>
-          <option value="blocked">拦截 (blocked)</option>
-          <option value="failed">失败 (failed)</option>
-        </select>
+        <div class="bank-form-actions">
+          <button v-if="isAdmin" type="button" class="bank-btn" @click="handleVerifyAuditChain">校验审计链</button>
+          <span v-if="auditVerifyResult" class="bank-badge" :class="auditVerifyResult.ok ? 'is-ok' : 'is-red'">
+            {{
+              auditVerifyResult.ok
+                ? `链完整 (${auditVerifyResult.checked} 条)`
+                : `断点 #${auditVerifyResult.first_break_id}`
+            }}
+          </span>
+          <select v-model="auditFilter" class="bank-select" @change="handleAuditFilterChange">
+            <option value="">全部状态</option>
+            <option value="success">成功 (success)</option>
+            <option value="blocked">拦截 (blocked)</option>
+            <option value="failed">失败 (failed)</option>
+          </select>
+        </div>
       </div>
 
       <div class="bank-panel">
@@ -905,6 +1087,7 @@ onMounted(() => {
   border: 1px solid #d1d5db;
   background: #ffffff;
   padding: 14px 16px;
+  overflow-x: auto;
 }
 
 .bank-panel h2 {

@@ -147,6 +147,7 @@ def build_launch_plan(
                     "OPS_AAM_AUTHORIZATION_URL": f"{origins['aam']}/oauth/authorize",
                     "OPS_AAM_TOKEN_URL": f"http://127.0.0.1:{port_base}/oauth/token",
                     "OPS_AAM_USERINFO_URL": f"http://127.0.0.1:{port_base}/oauth/userinfo",
+                    "OPS_AAM_JWKS_URL": f"http://127.0.0.1:{port_base}/.well-known/jwks.json",
                     "OPS_AAM_ISSUER": "",
                     "OPS_AAM_CLIENT_ID": app["client_id"],
                     "OPS_AAM_CLIENT_SECRET": secrets_map[app["client_id"]],

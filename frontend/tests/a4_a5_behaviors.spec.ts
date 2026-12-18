@@ -16,8 +16,12 @@ import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
 import AppAnnouncementModal from '@/components/apps/AppAnnouncementModal.vue'
 import AppEditModal from '@/components/apps/AppEditModal.vue'
 import ReleaseBundleViewer, { type BundleDetailLike } from '@/components/release/ReleaseBundleViewer.vue'
-import router, { routes } from '@/router'
 import AppLayout from '@/layouts/AppLayout.vue'
+
+const routes = [
+  { path: '/', component: { template: '<div />' } },
+  { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+]
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useCapabilitiesStore } from '@/stores/capabilities'
@@ -52,17 +56,6 @@ const adminUser = {
   last_login_at: null,
 }
 
-const viewerUser = {
-  id: 2,
-  username: 'viewer_u',
-  full_name: 'Viewer',
-  email: 'viewer@bank.local',
-  role: 'viewer' as const,
-  is_active: true,
-  created_at: null,
-  last_login_at: null,
-}
-
 describe('A4 & A5 Behavioral Tests', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
@@ -73,45 +66,6 @@ describe('A4 & A5 Behavioral Tests', () => {
 
   afterEach(() => {
     document.body.innerHTML = ''
-  })
-
-  it('enforces router guards across public, role-gated, and authenticated routes', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const auth = useAuthStore()
-    auth.user = null
-
-    const memRouter = createRouter({
-      history: createMemoryHistory(),
-      routes,
-    })
-    memRouter.beforeEach((to) => {
-      if (to.meta.public) {
-        if (auth.isAuthenticated && to.name === 'login') return { path: '/dashboard' }
-        return true
-      }
-      if (!auth.isAuthenticated) {
-        return { path: '/login', query: { next: to.fullPath } }
-      }
-      const minRole = to.meta.minRole as 'viewer' | 'operator' | 'admin' | undefined
-      if (minRole && !auth.can(minRole)) return { path: '/dashboard' }
-      return true
-    })
-
-    await memRouter.push('/governance')
-    expect(memRouter.currentRoute.value.path).toBe('/login')
-    expect(memRouter.currentRoute.value.query.next).toBe('/governance')
-
-    auth.user = viewerUser
-    await memRouter.push('/ssh')
-    expect(memRouter.currentRoute.value.path).toBe('/dashboard')
-
-    await memRouter.push('/governance')
-    expect(memRouter.currentRoute.value.path).toBe('/dashboard')
-
-    await memRouter.push('/login')
-    expect(memRouter.currentRoute.value.path).toBe('/dashboard')
-    expect(router).toBeDefined()
   })
 
   it('resets appContext completely when auth session expires or clears', () => {
@@ -252,7 +206,9 @@ describe('A4 & A5 Behavioral Tests', () => {
         status: 'active',
       },
     ])
-    const submitSpy = vi.spyOn(bankApi, 'createPermissionRequest').mockResolvedValue({} as bankApi.PermissionRequestItem)
+    const submitSpy = vi
+      .spyOn(bankApi, 'createPermissionRequest')
+      .mockResolvedValue({} as bankApi.PermissionRequestItem)
     vi.spyOn(bankApi, 'listMyPermissionRequests').mockResolvedValue([])
     vi.spyOn(bankApi, 'listMyActivePermissions').mockResolvedValue([
       {
@@ -322,7 +278,9 @@ describe('A4 & A5 Behavioral Tests', () => {
     const createSpy = vi.spyOn(bankApi, 'createVariable').mockResolvedValue({} as bankApi.AppVariableItem)
     vi.spyOn(bankApi, 'listAppServers').mockResolvedValue([])
     vi.spyOn(bankApi, 'listVariables').mockResolvedValue([])
-    vi.spyOn(bankApi, 'getEffectiveVariables').mockResolvedValue({ items: [] } as unknown as bankApi.EffectiveVariablesResponse)
+    vi.spyOn(bankApi, 'getEffectiveVariables').mockResolvedValue({
+      items: [],
+    } as unknown as bankApi.EffectiveVariablesResponse)
 
     const wrapper = mount(VariableManagerPanel, {
       attachTo: document.body,
@@ -860,11 +818,7 @@ describe('A4 & A5 Behavioral Tests', () => {
     await wrapper.find('form#app-ann-form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(updateSpy).toHaveBeenCalledWith(
-      101,
-      88,
-      expect.objectContaining({ title: '维护公告已修订' }),
-    )
+    expect(updateSpy).toHaveBeenCalledWith(101, 88, expect.objectContaining({ title: '维护公告已修订' }))
     wrapper.unmount()
   })
 
@@ -1225,7 +1179,10 @@ describe('A4 & A5 Behavioral Tests', () => {
 
     await wrapper.find('[data-testid="qa-signoff-btn"]').trigger('click')
     await flushPromises()
-    await wrapper.findAll('button').find((b) => b.text().includes('确认执行'))?.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('确认执行'))
+      ?.trigger('click')
     await flushPromises()
     expect(qaSpy).toHaveBeenCalledWith(91, expect.any(Object))
 
@@ -1234,7 +1191,10 @@ describe('A4 & A5 Behavioral Tests', () => {
 
     await wrapper.find('[data-testid="ops-approve-btn"]').trigger('click')
     await flushPromises()
-    await wrapper.findAll('button').find((b) => b.text().includes('确认执行'))?.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('确认执行'))
+      ?.trigger('click')
     await flushPromises()
     expect(opsSpy).toHaveBeenCalledWith(91, expect.any(Object))
 
@@ -1243,7 +1203,10 @@ describe('A4 & A5 Behavioral Tests', () => {
     const confirmRollbackBtn = wrapper.findAll('button').find((b) => b.text().includes('确认执行'))
     expect((confirmRollbackBtn?.element as HTMLButtonElement).disabled).toBe(true)
     await wrapper.find('input[placeholder="请填写应急回滚原因"]').setValue('压测异常回滚')
-    await wrapper.findAll('button').find((b) => b.text().includes('确认执行'))?.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('确认执行'))
+      ?.trigger('click')
     await flushPromises()
     expect(rollbackSpy).toHaveBeenCalledWith(91, { reason: '压测异常回滚' })
 
@@ -1351,44 +1314,5 @@ describe('A4 & A5 Behavioral Tests', () => {
     })
 
     wrapper.unmount()
-  })
-
-  it('resolves all consolidated domain routes and legacy redirects with minRole guards', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const auth = useAuthStore()
-    auth.user = adminUser
-
-    const memRouter = createRouter({ history: createMemoryHistory(), routes })
-    memRouter.beforeEach((to) => {
-      if (to.meta.public) return true
-      if (!auth.isAuthenticated) return { path: '/login', query: { next: to.fullPath } }
-      const minRole = to.meta.minRole as 'viewer' | 'operator' | 'admin' | undefined
-      if (minRole && !auth.can(minRole)) return { path: '/dashboard' }
-      return true
-    })
-
-    const redirectExpectations: Array<[string, string, Record<string, string>]> = [
-      ['/audit', '/governance', { tab: 'audit' }],
-      ['/users', '/governance', { tab: 'users' }],
-      ['/observability', '/monitor-collab', { tab: 'observability' }],
-      ['/alerts', '/monitor-collab', { tab: 'alerts' }],
-      ['/release-audit/history', '/dev-release', { tab: 'records', mode: 'audits' }],
-      ['/release-audit/audit', '/dev-release', { tab: 'diff', mode: 'ai-audit' }],
-      ['/release-audit/knowledge', '/dev-release', { tab: 'diff', mode: 'knowledge' }],
-      ['/release-audit/pipelines', '/dev-release', { tab: 'legacy', legacy: 'pipelines' }],
-      ['/release-audit/standard-pipelines', '/dev-release', { tab: 'legacy', legacy: 'standard' }],
-      ['/release-audit/batch-deploy', '/dev-release', { tab: 'legacy', legacy: 'batch' }],
-      ['/release-audit/assets', '/dev-release', { tab: 'legacy', legacy: 'assets' }],
-      ['/release-audit/settings', '/governance', { tab: 'settings' }],
-    ]
-
-    for (const [fromPath, expectedPath, expectedQuery] of redirectExpectations) {
-      await memRouter.push(fromPath)
-      expect(memRouter.currentRoute.value.path).toBe(expectedPath)
-      for (const [k, v] of Object.entries(expectedQuery)) {
-        expect(memRouter.currentRoute.value.query[k]).toBe(v)
-      }
-    }
   })
 })

@@ -1,11 +1,13 @@
 """基础设施与运维中心 (bank-infra-ops) API、RBAC 与审计测试。"""
+
 import uuid
 
 from fastapi.testclient import TestClient
 
 from backend.core.database import SessionLocal
 from backend.core.security import hash_password
-from backend.infra_ops.main import app as infra_app, create_infra_app
+from backend.infra_ops.main import app as infra_app
+from backend.infra_ops.main import create_infra_app
 from backend.infra_ops.seed import DEMO_CLUSTERS, DEMO_HOSTS, seed_infra_demo
 from backend.models.infra_ops import (
     DrDrill,
@@ -116,7 +118,12 @@ def test_infra_rbac_and_full_workflow():
             "status": "online",
         }
         assert client.post("/api/v1/infra/hosts", headers=viewer, json=host_payload).status_code == 403
-        assert client.post("/api/v1/infra/hosts/inspect-batch", headers=viewer, json={"cluster_id": cluster_id}).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/infra/hosts/inspect-batch", headers=viewer, json={"cluster_id": cluster_id}
+            ).status_code
+            == 403
+        )
 
         # operator: host CRUD except delete (admin only)
         created = client.post("/api/v1/infra/hosts", headers=operator, json=host_payload)
@@ -125,20 +132,31 @@ def test_infra_rbac_and_full_workflow():
         host_id = host["id"]
         assert host["status"] == "online"
         assert client.post("/api/v1/infra/hosts", headers=operator, json=host_payload).status_code == 409
-        updated = client.put(f"/api/v1/infra/hosts/{host_id}", headers=operator, json={"role": "核心应用节点", "conn_timeout": 20})
+        updated = client.put(
+            f"/api/v1/infra/hosts/{host_id}", headers=operator, json={"role": "核心应用节点", "conn_timeout": 20}
+        )
         assert updated.status_code == 200, updated.text
         assert updated.json()["role"] == "核心应用节点"
         assert updated.json()["conn_timeout"] == 20
 
         # filtered listing
-        listed = client.get("/api/v1/infra/hosts", headers=viewer, params={"cluster_id": cluster_id, "q": f"t-host-{suffix}"})
+        listed = client.get(
+            "/api/v1/infra/hosts", headers=viewer, params={"cluster_id": cluster_id, "q": f"t-host-{suffix}"}
+        )
         assert listed.status_code == 200
         assert [h["hostname"] for h in listed.json()] == [host_payload["hostname"]]
 
         # inspect single + batch, offline failure
         offline = client.post(
-            "/api/v1/infra/hosts", headers=operator,
-            json={**host_payload, "hostname": f"t-offline-{suffix}", "ip": "10.99.0.12", "status": "offline", "latency_ms": None},
+            "/api/v1/infra/hosts",
+            headers=operator,
+            json={
+                **host_payload,
+                "hostname": f"t-offline-{suffix}",
+                "ip": "10.99.0.12",
+                "status": "offline",
+                "latency_ms": None,
+            },
         )
         assert offline.status_code == 201, offline.text
         offline_id = offline.json()["id"]
@@ -156,12 +174,22 @@ def test_infra_rbac_and_full_workflow():
         history = client.get("/api/v1/infra/inspections", headers=viewer, params={"cluster_id": cluster_id})
         assert history.status_code == 200
         assert len(history.json()) >= 3
-        assert client.get("/api/v1/infra/hosts", headers=viewer, params={"cluster_id": cluster_id}).json()[0]["last_inspected_at"]
+        assert client.get("/api/v1/infra/hosts", headers=viewer, params={"cluster_id": cluster_id}).json()[0][
+            "last_inspected_at"
+        ]
 
         # DR drill: create -> execute -> rollback, invalid transitions
         drill_resp = client.post(
-            "/api/v1/infra/dr-drills", headers=operator,
-            json={"cluster_id": cluster_id, "name": f"灾备演练-{suffix}", "mode": "switchover", "target_rpo_seconds": 5, "target_rto_seconds": 300, "note": "pytest"},
+            "/api/v1/infra/dr-drills",
+            headers=operator,
+            json={
+                "cluster_id": cluster_id,
+                "name": f"灾备演练-{suffix}",
+                "mode": "switchover",
+                "target_rpo_seconds": 5,
+                "target_rto_seconds": 300,
+                "note": "pytest",
+            },
         )
         assert drill_resp.status_code == 201, drill_resp.text
         drill = drill_resp.json()
@@ -181,48 +209,118 @@ def test_infra_rbac_and_full_workflow():
         assert rolled.json()["status"] == "rolled_back"
         assert rolled.json()["steps"][-1]["name"].startswith("演练回切")
         assert client.post(f"/api/v1/infra/dr-drills/{drill['id']}/execute", headers=operator).status_code == 409
-        assert client.post("/api/v1/infra/dr-drills", headers=viewer, json={"cluster_id": cluster_id, "name": "x"}).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/infra/dr-drills", headers=viewer, json={"cluster_id": cluster_id, "name": "x"}
+            ).status_code
+            == 403
+        )
 
         # middleware params: create, validation, update, admin-only delete
         param_payload = {
-            "cluster_id": cluster_id, "component": "Nginx", "instance": "t-nginx-01", "env": "生产",
-            "param_key": "worker_connections", "param_value": "8192", "unit": "连接", "risk_level": "high", "description": "pytest",
+            "cluster_id": cluster_id,
+            "component": "Nginx",
+            "instance": "t-nginx-01",
+            "env": "生产",
+            "param_key": "worker_connections",
+            "param_value": "8192",
+            "unit": "连接",
+            "risk_level": "high",
+            "description": "pytest",
         }
         assert client.post("/api/v1/infra/middleware-params", headers=viewer, json=param_payload).status_code == 403
         p = client.post("/api/v1/infra/middleware-params", headers=operator, json=param_payload)
         assert p.status_code == 201, p.text
         param_id = p.json()["id"]
         assert client.post("/api/v1/infra/middleware-params", headers=operator, json=param_payload).status_code == 409
-        assert client.post("/api/v1/infra/middleware-params", headers=operator, json={**param_payload, "param_value": "not-a-number"}).status_code == 400
-        assert client.post("/api/v1/infra/middleware-params", headers=operator, json={**param_payload, "param_value": "0"}).status_code == 400
-        upd = client.put(f"/api/v1/infra/middleware-params/{param_id}", headers=operator, json={"param_value": "16384", "risk_level": "medium"})
+        assert (
+            client.post(
+                "/api/v1/infra/middleware-params",
+                headers=operator,
+                json={**param_payload, "param_value": "not-a-number"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/v1/infra/middleware-params", headers=operator, json={**param_payload, "param_value": "0"}
+            ).status_code
+            == 400
+        )
+        upd = client.put(
+            f"/api/v1/infra/middleware-params/{param_id}",
+            headers=operator,
+            json={"param_value": "16384", "risk_level": "medium"},
+        )
         assert upd.status_code == 200, upd.text
         assert upd.json()["param_value"] == "16384"
         assert upd.json()["updated_by"] == operator_name
-        assert client.put(f"/api/v1/infra/middleware-params/{param_id}", headers=viewer, json={"param_value": "1"}).status_code == 403
+        assert (
+            client.put(
+                f"/api/v1/infra/middleware-params/{param_id}", headers=viewer, json={"param_value": "1"}
+            ).status_code
+            == 403
+        )
         assert client.delete(f"/api/v1/infra/middleware-params/{param_id}", headers=operator).status_code == 403
 
         # network / gateway policies
         policy_payload = {
-            "cluster_id": cluster_id, "name": f"核心应用访问数据库-{suffix}", "kind": "network",
-            "source": "10.99.0.0/24", "destination": "10.99.1.5", "port": 5236, "protocol": "TCP",
-            "action": "allow", "priority": 10, "description": "pytest",
+            "cluster_id": cluster_id,
+            "name": f"核心应用访问数据库-{suffix}",
+            "kind": "network",
+            "source": "10.99.0.0/24",
+            "destination": "10.99.1.5",
+            "port": 5236,
+            "protocol": "TCP",
+            "action": "allow",
+            "priority": 10,
+            "description": "pytest",
         }
         assert client.post("/api/v1/infra/network-policies", headers=viewer, json=policy_payload).status_code == 403
         pol = client.post("/api/v1/infra/network-policies", headers=operator, json=policy_payload)
         assert pol.status_code == 201, pol.text
         policy_id = pol.json()["id"]
-        assert client.post("/api/v1/infra/network-policies", headers=operator, json={**policy_payload, "kind": "network", "source": ""}).status_code == 400
-        assert client.post("/api/v1/infra/network-policies", headers=operator, json={**policy_payload, "action": "drop"}).status_code == 400
-        assert client.put(f"/api/v1/infra/network-policies/{policy_id}", headers=operator, json={"source": ""}).status_code == 400
+        assert (
+            client.post(
+                "/api/v1/infra/network-policies",
+                headers=operator,
+                json={**policy_payload, "kind": "network", "source": ""},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/v1/infra/network-policies", headers=operator, json={**policy_payload, "action": "drop"}
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(f"/api/v1/infra/network-policies/{policy_id}", headers=operator, json={"source": ""}).status_code
+            == 400
+        )
         toggled = client.put(f"/api/v1/infra/network-policies/{policy_id}", headers=operator, json={"enabled": False})
         assert toggled.status_code == 200 and toggled.json()["enabled"] is False
         gateway = client.post(
-            "/api/v1/infra/network-policies", headers=operator,
-            json={**policy_payload, "name": f"网关入口-{suffix}", "kind": "gateway", "source": "0.0.0.0/0", "destination": "app:8080", "port": 443, "protocol": "HTTPS", "tls_mode": "内部 CA · 自动续期"},
+            "/api/v1/infra/network-policies",
+            headers=operator,
+            json={
+                **policy_payload,
+                "name": f"网关入口-{suffix}",
+                "kind": "gateway",
+                "source": "0.0.0.0/0",
+                "destination": "app:8080",
+                "port": 443,
+                "protocol": "HTTPS",
+                "tls_mode": "内部 CA · 自动续期",
+            },
         )
         assert gateway.status_code == 201, gateway.text
-        assert client.get("/api/v1/infra/network-policies", headers=viewer, params={"cluster_id": cluster_id, "kind": "gateway"}).json()[0]["tls_mode"] == "内部 CA · 自动续期"
+        assert (
+            client.get(
+                "/api/v1/infra/network-policies", headers=viewer, params={"cluster_id": cluster_id, "kind": "gateway"}
+            ).json()[0]["tls_mode"]
+            == "内部 CA · 自动续期"
+        )
 
         # admin-only deletes
         assert client.delete(f"/api/v1/infra/hosts/{host_id}", headers=operator).status_code == 403
@@ -231,14 +329,31 @@ def test_infra_rbac_and_full_workflow():
         assert client.delete(f"/api/v1/infra/middleware-params/{param_id}", headers=admin).status_code == 200
         assert client.delete(f"/api/v1/infra/network-policies/{policy_id}", headers=admin).status_code == 200
         assert client.delete(f"/api/v1/infra/hosts/{host_id}", headers=admin).status_code == 200
-        assert client.get("/api/v1/infra/hosts", headers=viewer, params={"cluster_id": cluster_id}).json()[0]["hostname"] == f"t-offline-{suffix}"
+        assert (
+            client.get("/api/v1/infra/hosts", headers=viewer, params={"cluster_id": cluster_id}).json()[0]["hostname"]
+            == f"t-offline-{suffix}"
+        )
 
     # audit trail written to unified audit_logs
     db = SessionLocal()
     try:
         rows = db.query(AuditLog).filter(AuditLog.module == "INFRA").all()
-        actions = {row.action for row in rows if row.username == operator_name or suffix in row.target or suffix in row.detail}
-        for expected in ("CREATE_HOST", "UPDATE_HOST", "INSPECT_HOST", "CREATE_DR_DRILL", "EXECUTE_DR_DRILL", "ROLLBACK_DR_DRILL", "CREATE_MW_PARAM", "UPDATE_MW_PARAM", "CREATE_NETWORK_POLICY", "UPDATE_NETWORK_POLICY", "DELETE_HOST"):
+        actions = {
+            row.action for row in rows if row.username == operator_name or suffix in row.target or suffix in row.detail
+        }
+        for expected in (
+            "CREATE_HOST",
+            "UPDATE_HOST",
+            "INSPECT_HOST",
+            "CREATE_DR_DRILL",
+            "EXECUTE_DR_DRILL",
+            "ROLLBACK_DR_DRILL",
+            "CREATE_MW_PARAM",
+            "UPDATE_MW_PARAM",
+            "CREATE_NETWORK_POLICY",
+            "UPDATE_NETWORK_POLICY",
+            "DELETE_HOST",
+        ):
             assert expected in actions, f"missing INFRA audit action {expected}"
         # host 被删除时其巡检记录级联清理；离线主机仍保留单机 + 批量两条记录。
         assert db.query(HostInspection).filter(HostInspection.cluster_id == cluster_id).count() >= 2
@@ -268,8 +383,12 @@ def test_infra_app_mounts_legacy_routes_and_hosts_own_spa(tmp_path):
     with TestClient(app) as client:
         # Old infrastructure pages' APIs are exposed (401 without login, never 404/SPA HTML).
         for path in (
-            "/api/v1/cmdb/assets", "/api/v1/cmdb/meta", "/api/v1/batch/jobs",
-            "/api/v1/release-audit/assets", "/api/v1/apps/my", "/api/v1/notifications",
+            "/api/v1/cmdb/assets",
+            "/api/v1/cmdb/meta",
+            "/api/v1/batch/jobs",
+            "/api/v1/release-audit/assets",
+            "/api/v1/apps/my",
+            "/api/v1/notifications",
         ):
             resp = client.get(path)
             assert resp.status_code == 401, (path, resp.status_code, resp.text[:80])
@@ -328,3 +447,21 @@ def test_infra_app_missing_dist_returns_explicit_build_hint_without_swallowing_a
     api = client.get("/api/v1/infra/overview")
     assert api.status_code == 401
     assert client.get("/api/v1/does-not-exist").status_code == 404
+
+
+def test_infra_docs_disabled_in_production_and_enabled_in_test(tmp_path, monkeypatch):
+    from backend.core.config import settings
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    app = create_infra_app(tmp_path / "dist")
+    client = TestClient(app)
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        resp = client.get(path)
+        assert resp.status_code == 404, path
+        assert "swagger" not in resp.text.lower() and "<html" not in resp.text.lower()
+    assert client.get("/api/v1/infra/overview").status_code == 401
+    assert client.get("/health").status_code == 200
+    monkeypatch.setattr(settings, "DOCS_ENABLED", True)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+    dev_app = create_infra_app(tmp_path / "dist")
+    assert TestClient(dev_app).get("/docs").status_code == 200

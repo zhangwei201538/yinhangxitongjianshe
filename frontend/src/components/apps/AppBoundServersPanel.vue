@@ -87,9 +87,7 @@ function serverStatusTone(status: string): 'success' | 'warning' | 'danger' | 'n
         </thead>
         <tbody class="divide-y divide-line">
           <tr v-if="filteredServers.length === 0">
-            <td colspan="5" class="px-4 py-8 text-center text-ink-subtle">
-              当前应用暂无绑定的 CMDB 服务器节点
-            </td>
+            <td colspan="5" class="px-4 py-8 text-center text-ink-subtle">当前应用暂无绑定的 CMDB 服务器节点</td>
           </tr>
           <tr v-for="srv in filteredServers" :key="srv.binding_id" class="hover:bg-surface-hover/60">
             <td class="px-4 py-2.5">
@@ -114,12 +112,7 @@ function serverStatusTone(status: string): 'success' | 'warning' | 'danger' | 'n
               <button type="button" class="btn btn-secondary btn-sm" @click="emit('jumpObservability', srv)">
                 监控
               </button>
-              <button
-                v-if="isOperator"
-                type="button"
-                class="btn btn-secondary btn-sm"
-                @click="emit('jumpSsh', srv)"
-              >
+              <button v-if="isOperator" type="button" class="btn btn-secondary btn-sm" @click="emit('jumpSsh', srv)">
                 <Terminal class="h-3 w-3" />
                 <span>Web SSH</span>
               </button>

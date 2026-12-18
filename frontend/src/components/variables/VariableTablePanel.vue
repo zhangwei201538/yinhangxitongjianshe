@@ -64,9 +64,7 @@ function varTypeTone(vt: string): 'info' | 'success' | 'warning' | 'neutral' {
               <template v-if="canMutateScope">
                 当前筛选条件下暂无变量定义，可点击「新增变量」或通过 Excel 批量导入。
               </template>
-              <template v-else>
-                当前筛选条件下暂无变量定义（只读视角）。
-              </template>
+              <template v-else> 当前筛选条件下暂无变量定义（只读视角）。 </template>
             </td>
           </tr>
           <tr v-for="item in variables" :key="item.id" class="hover:bg-surface-hover/60">
@@ -101,12 +99,7 @@ function varTypeTone(vt: string): 'info' | 'success' | 'warning' | 'neutral' {
             </td>
             <td class="whitespace-nowrap px-3 py-2.5 text-right">
               <template v-if="canMutateScope">
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-sm"
-                  title="编辑变量"
-                  @click="emit('edit', item)"
-                >
+                <button type="button" class="btn btn-ghost btn-sm" title="编辑变量" @click="emit('edit', item)">
                   <Edit3 class="h-3.5 w-3.5" />
                 </button>
                 <button

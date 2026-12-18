@@ -1,8 +1,8 @@
 """Standalone FastAPI entrypoint for 基础设施与运维中心 (bank-infra-ops)."""
+
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-
 from pathlib import Path
 from typing import Optional
 
@@ -17,7 +17,7 @@ from backend.infra_ops.router import router as infra_router
 from backend.infra_ops.seed import seed_infra_demo
 from backend.models.models import User
 from backend.services.seed_service import seed_initial_data
-from backend.services.subsystem_hosting import install_subsystem_frontend, install_subsystem_http
+from backend.services.subsystem_hosting import api_docs_kwargs, install_subsystem_frontend, install_subsystem_http
 
 
 @asynccontextmanager
@@ -44,12 +44,20 @@ def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
             "以及并入的旧 CMDB / 批量运维 / Web SSH 终端；通过 AAM OIDC/PKCE 登录并执行 RBAC 鉴权。"
         ),
         lifespan=lifespan,
+        **api_docs_kwargs(),
     )
     install_subsystem_http(instance)
     instance.include_router(auth.router, prefix=settings.API_PREFIX)
     instance.include_router(infra_router, prefix=settings.API_PREFIX)
     # 旧基础设施页面（CMDB / 批量运维 / Web SSH / 环境资产纳管）所需路由。
-    for router in (cmdb.router, batch.router, release_audit.router, apps.router, collaborations.notifications_router, system.router):
+    for router in (
+        cmdb.router,
+        batch.router,
+        release_audit.router,
+        apps.router,
+        collaborations.notifications_router,
+        system.router,
+    ):
         instance.include_router(router, prefix=settings.API_PREFIX)
     # WebSocket 路由不带 /api/v1 前缀：/ws/ssh/{asset_id}（以及同源 /api/v1 版 ws-ticket 由 auth 提供）。
     instance.include_router(ssh.router)

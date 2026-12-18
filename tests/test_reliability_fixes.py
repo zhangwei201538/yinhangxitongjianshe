@@ -3,11 +3,10 @@ import asyncio
 import json
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError
@@ -41,7 +40,7 @@ def _admin(client: TestClient) -> dict:
 
 
 def _utc_naive(offset_seconds: int = 0) -> datetime:
-    return (datetime.now(timezone.utc) + timedelta(seconds=offset_seconds)).replace(tzinfo=None)
+    return (datetime.now(UTC) + timedelta(seconds=offset_seconds)).replace(tzinfo=None)
 
 
 # ---------- 1. Windows compatibility & local PTY explicit error ----------

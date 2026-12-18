@@ -152,7 +152,9 @@ class BatchJob(Base):
     execution_type = Column(String(32), default="command")  # command / script
     command = Column(Text, nullable=False)
     target_asset_ids = Column(Text, default="[]")  # JSON list
-    status = Column(String(32), index=True, default="pending")  # pending / running / completed / partial_failed / failed
+    status = Column(
+        String(32), index=True, default="pending"
+    )  # pending / running / completed / partial_failed / failed
     total_targets = Column(Integer, default=0)
     success_count = Column(Integer, default=0)
     failed_count = Column(Integer, default=0)
@@ -193,6 +195,28 @@ class AuditLog(Base):
     detail = Column(Text, default="")
     client_ip = Column(String(64), default="127.0.0.1")
     status = Column(String(16), default="success")  # success / failed
+    prev_hash = Column(String(64), nullable=True)
+    entry_hash = Column(String(64), nullable=True)
     # The application an entry concerns, when there is one; lets audit logs be filtered per app.
     app_id = Column(Integer, ForeignKey("applications.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=utc_now, index=True)
+
+
+class AuditChainHead(Base):
+    """Single-row head pointer for the tamper-evident audit hash chain."""
+
+    __tablename__ = "audit_chain_head"
+
+    id = Column(Integer, primary_key=True)
+    last_hash = Column(String(64), nullable=False, default="0" * 64)
+    last_id = Column(Integer, nullable=True)
+
+
+class OpsSeedLock(Base):
+    """Single-row cross-process lock serializing first-start demo seeding."""
+
+    __tablename__ = "ops_seed_lock"
+
+    id = Column(Integer, primary_key=True)
+    acquired_at = Column(DateTime, nullable=True)
+    owner = Column(String(128), nullable=True)

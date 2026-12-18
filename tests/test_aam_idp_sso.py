@@ -38,7 +38,8 @@ def _form(client_id: str = "bank-dev-release-hub", **extra) -> dict:
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
     with TestClient(aam_app, follow_redirects=False) as test_client:
         yield test_client
 

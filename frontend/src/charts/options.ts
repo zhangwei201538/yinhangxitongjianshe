@@ -212,7 +212,7 @@ export function topologyOption(
 ): EChartsOption {
   const p = getPalette(theme)
   const nodes = topology.nodes.map((node) => {
-    const color = node.category === 0 ? p.cpu : p.statusColors[node.status] ?? p.statusColors.unknown
+    const color = node.category === 0 ? p.cpu : (p.statusColors[node.status] ?? p.statusColors.unknown)
     return {
       ...node,
       itemStyle: {
@@ -235,7 +235,8 @@ export function topologyOption(
     backgroundColor: 'transparent',
     tooltip: {
       ...tooltipBase(p, 'item'),
-      formatter: (params: unknown) => topologyTooltip(params as Parameters<typeof topologyTooltip>[0], resolveTheme(theme)),
+      formatter: (params: unknown) =>
+        topologyTooltip(params as Parameters<typeof topologyTooltip>[0], resolveTheme(theme)),
     },
     series: [
       {
@@ -371,9 +372,33 @@ export function nodeMetricsOption(
       },
     ],
     series: [
-      { name: 'CPU %', type: 'line', smooth: true, symbol: 'none', data: rows.map((row) => row.cpu_usage), itemStyle: { color: p.cpu }, lineStyle: { width: 2 } },
-      { name: '内存 %', type: 'line', smooth: true, symbol: 'none', data: rows.map((row) => row.mem_usage), itemStyle: { color: p.mem }, lineStyle: { width: 2 } },
-      { name: '磁盘 %', type: 'line', smooth: true, symbol: 'none', data: rows.map((row) => row.disk_usage), itemStyle: { color: p.net }, lineStyle: { width: 2 } },
+      {
+        name: 'CPU %',
+        type: 'line',
+        smooth: true,
+        symbol: 'none',
+        data: rows.map((row) => row.cpu_usage),
+        itemStyle: { color: p.cpu },
+        lineStyle: { width: 2 },
+      },
+      {
+        name: '内存 %',
+        type: 'line',
+        smooth: true,
+        symbol: 'none',
+        data: rows.map((row) => row.mem_usage),
+        itemStyle: { color: p.mem },
+        lineStyle: { width: 2 },
+      },
+      {
+        name: '磁盘 %',
+        type: 'line',
+        smooth: true,
+        symbol: 'none',
+        data: rows.map((row) => row.disk_usage),
+        itemStyle: { color: p.net },
+        lineStyle: { width: 2 },
+      },
       {
         name: '磁盘 IO MB/s',
         type: 'bar',

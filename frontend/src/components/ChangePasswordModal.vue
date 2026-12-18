@@ -46,7 +46,11 @@ async function submit(): Promise<void> {
   <BaseModal title="修改当前账号密码" :close-on-overlay="false" focus-selector="input" @close="emit('close')">
     <form class="space-y-3" @submit.prevent="submit">
       <p class="text-ink-muted">修改成功后将自动退出，请使用新密码重新登录。</p>
-      <div v-if="serverError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
+      <div
+        v-if="serverError"
+        role="alert"
+        class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger"
+      >
         {{ serverError }}
       </div>
       <div>
@@ -58,9 +62,11 @@ async function submit(): Promise<void> {
           autocomplete="current-password"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.old_password)"
-            :aria-describedby="errors.old_password ? 'cp-old_password-error' : undefined"
+          :aria-describedby="errors.old_password ? 'cp-old_password-error' : undefined"
         />
-        <p v-if="errors.old_password" id="cp-old_password-error" role="alert" class="mt-1 text-status-danger">{{ errors.old_password }}</p>
+        <p v-if="errors.old_password" id="cp-old_password-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.old_password }}
+        </p>
       </div>
       <div>
         <label class="text-ink-muted" for="cp-new">新密码 * (至少8位，含字母与数字/符号)</label>
@@ -71,9 +77,11 @@ async function submit(): Promise<void> {
           autocomplete="new-password"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.new_password)"
-            :aria-describedby="errors.new_password ? 'cp-new_password-error' : undefined"
+          :aria-describedby="errors.new_password ? 'cp-new_password-error' : undefined"
         />
-        <p v-if="errors.new_password" id="cp-new_password-error" role="alert" class="mt-1 text-status-danger">{{ errors.new_password }}</p>
+        <p v-if="errors.new_password" id="cp-new_password-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.new_password }}
+        </p>
       </div>
       <div>
         <label class="text-ink-muted" for="cp-confirm">确认新密码 *</label>
@@ -84,9 +92,11 @@ async function submit(): Promise<void> {
           autocomplete="new-password"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.confirm_password)"
-            :aria-describedby="errors.confirm_password ? 'cp-confirm_password-error' : undefined"
+          :aria-describedby="errors.confirm_password ? 'cp-confirm_password-error' : undefined"
         />
-        <p v-if="errors.confirm_password" id="cp-confirm_password-error" role="alert" class="mt-1 text-status-danger">{{ errors.confirm_password }}</p>
+        <p v-if="errors.confirm_password" id="cp-confirm_password-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.confirm_password }}
+        </p>
       </div>
       <div class="flex justify-end gap-2 pt-1">
         <button type="button" class="btn btn-secondary" @click="emit('close')">取消</button>

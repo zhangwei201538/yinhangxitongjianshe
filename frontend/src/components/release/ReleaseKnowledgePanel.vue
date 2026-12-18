@@ -118,7 +118,13 @@ void loadDocs()
           </div>
           <label class="field-label">
             规范内容
-            <textarea v-model="form.content" rows="4" class="cyber-input w-full px-3 py-2 text-xs" maxlength="20000" required></textarea>
+            <textarea
+              v-model="form.content"
+              rows="4"
+              class="cyber-input w-full px-3 py-2 text-xs"
+              maxlength="20000"
+              required
+            ></textarea>
           </label>
           <button type="submit" class="btn btn-primary btn-sm" :disabled="saving">
             {{ saving ? '写入中...' : '写入知识库' }}
@@ -155,7 +161,9 @@ void loadDocs()
           >
             <div class="text-xs font-medium text-ink-strong">
               {{ index + 1 }}. [{{ hit.category }}] {{ hit.title }}
-              <span class="tabular-mono ml-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted">
+              <span
+                class="tabular-mono ml-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-muted"
+              >
                 RRF {{ hit.rrf_score }} · BM25 {{ hit.bm25_score }} · Cos {{ hit.cosine_score }}
               </span>
             </div>

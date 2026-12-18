@@ -8,10 +8,7 @@ const SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 
 const REQUIRED_REGISTRATIONS: Array<[module: string, names: string[]]> = [
   ['echarts/charts', ['LineChart', 'BarChart', 'HeatmapChart', 'GraphChart']],
-  [
-    'echarts/components',
-    ['GridComponent', 'TooltipComponent', 'LegendComponent', 'VisualMapContinuousComponent'],
-  ],
+  ['echarts/components', ['GridComponent', 'TooltipComponent', 'LegendComponent', 'VisualMapContinuousComponent']],
   ['echarts/renderers', ['CanvasRenderer']],
 ]
 
@@ -61,7 +58,12 @@ function importedNames(source: string, moduleName: string): string[] {
   const pattern = new RegExp(`import\\s+(?:type\\s+)?\\{([^}]+)\\}\\s*from\\s*["']${moduleName}["']`, 'g')
   return [...source.matchAll(pattern)]
     .flatMap((match) => (match[1] ?? '').split(','))
-    .map((specifier) => specifier.trim().split(/\s+as\s+/)[0]!.trim())
+    .map((specifier) =>
+      specifier
+        .trim()
+        .split(/\s+as\s+/)[0]!
+        .trim(),
+    )
     .filter(Boolean)
 }
 
@@ -75,18 +77,14 @@ describe('echarts bundling', () => {
 
     expect(importedNames(registration, 'echarts/core')).toEqual(expect.arrayContaining(['use']))
     for (const [moduleName, names] of REQUIRED_REGISTRATIONS) {
-      expect(importedNames(registration, moduleName), `${moduleName} imports`).toEqual(
-        expect.arrayContaining(names),
-      )
+      expect(importedNames(registration, moduleName), `${moduleName} imports`).toEqual(expect.arrayContaining(names))
     }
 
     const useCall = /use\(\s*\[([\s\S]*?)\]\s*\)/.exec(registration)
     expect(useCall, 'registration module must call use([...])').not.toBeNull()
     for (const [, names] of REQUIRED_REGISTRATIONS) {
       for (const name of names) {
-        expect(useCall?.[1] ?? '', `use([...]) must include ${name}`).toMatch(
-          new RegExp(`\\b${name}\\b`),
-        )
+        expect(useCall?.[1] ?? '', `use([...]) must include ${name}`).toMatch(new RegExp(`\\b${name}\\b`))
       }
     }
 
@@ -100,9 +98,7 @@ describe('echarts bundling', () => {
     const options = readFileSync(join(SRC_DIR, 'charts', 'options.ts'), 'utf8')
     const panel = readFileSync(join(SRC_DIR, 'components', 'ChartPanel.vue'), 'utf8')
 
-    expect(options).toMatch(
-      /import\s*\{[^}]*\bgraphic\b[^}]*\}\s*from\s*['"]@\/charts\/echarts['"]/,
-    )
+    expect(options).toMatch(/import\s*\{[^}]*\bgraphic\b[^}]*\}\s*from\s*['"]@\/charts\/echarts['"]/)
     expect(panel).toMatch(/import\s*\{[^}]*\binit\b[^}]*\}\s*from\s*['"]@\/charts\/echarts['"]/)
   })
 })

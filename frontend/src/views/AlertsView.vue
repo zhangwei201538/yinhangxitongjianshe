@@ -95,13 +95,7 @@ function dispatchStatusLabel(status: string): string {
   return raw.replace(/\bOK\b/g, '已发送').replace(/\bFAIL\b/g, '发送失败')
 }
 
-const {
-  page,
-  pageSize,
-  toggleSort,
-  sortIndicator,
-  buildBaseParams,
-} = useListQuery({
+const { page, pageSize, toggleSort, sortIndicator, buildBaseParams } = useListQuery({
   initialSortBy: 'fired_at',
   initialSortOrder: 'desc',
   defaultNewSortOrder: 'desc',
@@ -362,13 +356,21 @@ void loadAll()
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <template v-if="subTab === 'events'">
-          <select v-model="eventFilter.status" class="cyber-input rounded-control px-2.5 py-1.5 text-xs" aria-label="按告警状态筛选">
+          <select
+            v-model="eventFilter.status"
+            class="cyber-input rounded-control px-2.5 py-1.5 text-xs"
+            aria-label="按告警状态筛选"
+          >
             <option value="ALL">全部状态</option>
             <option value="firing">触发中 (firing)</option>
             <option value="acknowledged">已确认 (acknowledged)</option>
             <option value="resolved">已解决 (resolved)</option>
           </select>
-          <select v-model="eventFilter.severity" class="cyber-input rounded-control px-2.5 py-1.5 text-xs" aria-label="按告警级别筛选">
+          <select
+            v-model="eventFilter.severity"
+            class="cyber-input rounded-control px-2.5 py-1.5 text-xs"
+            aria-label="按告警级别筛选"
+          >
             <option value="ALL">全部级别</option>
             <option value="critical">严重 (critical)</option>
             <option value="warning">警告 (warning)</option>
@@ -465,7 +467,9 @@ void loadAll()
                 <div class="text-ink-muted">{{ event.rule_name }}</div>
               </td>
               <td class="max-w-md px-4 py-3 text-ink">{{ event.message }}</td>
-              <td class="whitespace-nowrap px-4 py-3 text-ink-muted">{{ dispatchStatusLabel(event.dispatch_status) }}</td>
+              <td class="whitespace-nowrap px-4 py-3 text-ink-muted">
+                {{ dispatchStatusLabel(event.dispatch_status) }}
+              </td>
               <td class="whitespace-nowrap px-4 py-3 font-mono text-ink-subtle">{{ fmtTime(event.fired_at) }}</td>
               <td class="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
                 <button
@@ -514,7 +518,10 @@ void loadAll()
           <div class="mt-3 h-4 w-2/3 rounded bg-surface-raised"></div>
         </div>
       </template>
-      <div v-else-if="rules.length === 0" class="surface-card rounded-card p-8 text-center text-xs text-ink-muted md:col-span-2">
+      <div
+        v-else-if="rules.length === 0"
+        class="surface-card rounded-card p-8 text-center text-xs text-ink-muted md:col-span-2"
+      >
         尚未配置告警规则
       </div>
       <div v-for="rule in rules" :key="rule.id" class="surface-card space-y-2.5 rounded-card p-4">
@@ -539,13 +546,7 @@ void loadAll()
             </span>
           </div>
           <div v-if="auth.isOperator" class="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm"
-              @click="openEditRule(rule)"
-            >
-              编辑
-            </button>
+            <button type="button" class="btn btn-secondary btn-sm" @click="openEditRule(rule)">编辑</button>
             <button
               type="button"
               class="btn btn-secondary btn-sm disabled:opacity-50"
@@ -589,22 +590,30 @@ void loadAll()
 
     <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <template v-if="listsLoading && channels.length === 0">
-        <div v-for="index in 4" :key="`channel-skeleton-${index}`" class="surface-card flex animate-pulse items-center justify-between rounded-card p-4">
+        <div
+          v-for="index in 4"
+          :key="`channel-skeleton-${index}`"
+          class="surface-card flex animate-pulse items-center justify-between rounded-card p-4"
+        >
           <div class="h-8 w-40 rounded bg-surface-sunken"></div>
           <div class="h-6 w-16 rounded bg-surface-raised"></div>
         </div>
       </template>
-      <div v-else-if="channels.length === 0" class="surface-card rounded-card p-8 text-center text-xs text-ink-muted md:col-span-2">
+      <div
+        v-else-if="channels.length === 0"
+        class="surface-card rounded-card p-8 text-center text-xs text-ink-muted md:col-span-2"
+      >
         尚未配置告警通知渠道
       </div>
-      <div v-for="channel in channels" :key="channel.id" class="surface-card flex items-center justify-between gap-3 rounded-card p-4">
+      <div
+        v-for="channel in channels"
+        :key="channel.id"
+        class="surface-card flex items-center justify-between gap-3 rounded-card p-4"
+      >
         <div class="min-w-0">
           <div class="flex items-center gap-2">
             <span class="truncate text-sm font-semibold text-ink-strong">{{ channel.name }}</span>
-            <span
-              class="status-badge"
-              :class="channel.enabled ? 'status-badge-success' : 'status-badge-neutral'"
-            >
+            <span class="status-badge" :class="channel.enabled ? 'status-badge-success' : 'status-badge-neutral'">
               {{ channel.enabled ? '已启用' : '已停用' }}
             </span>
           </div>
@@ -622,13 +631,7 @@ void loadAll()
           >
             测试
           </button>
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            @click="openEditChannel(channel)"
-          >
-            编辑
-          </button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="openEditChannel(channel)">编辑</button>
           <button
             v-if="auth.isAdmin"
             type="button"

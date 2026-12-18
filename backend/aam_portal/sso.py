@@ -11,7 +11,12 @@ from fastapi import Request, Response
 from sqlalchemy.orm import Session
 
 from backend.aam_portal.models import AamPolicyConfig, AamSession
-from backend.aam_portal.service import record_aam_audit
+from backend.aam_portal.service import (
+    enforce_max_concurrent_sessions,
+    get_default_policy,
+    is_session_idle_expired,
+    record_aam_audit,
+)
 from backend.core.config import settings
 from backend.core.security import hash_password, verify_password
 from backend.core.time_utils import utc_now
@@ -62,9 +67,24 @@ def authenticate_local_user(db: Session, username: str, password: str) -> Option
     return user
 
 
-def create_sso_session(db: Session, user: User, request: Request) -> tuple[str, int]:
+def create_sso_session(
+    db: Session,
+    user: User,
+    request: Request,
+    *,
+    mfa_verified: bool = False,
+) -> tuple[str, int]:
     """Persist an active AAM SSO session; returns (cookie value, max-age seconds)."""
+    ip = request.client.host if request.client else "127.0.0.1"
+    enforce_max_concurrent_sessions(
+        db,
+        user.username,
+        client_id=SSO_CLIENT_ID,
+        actor=user.username,
+        ip_address=ip,
+    )
     minutes = sso_timeout_minutes(db)
+    now = utc_now()
     session_id = f"{SSO_SESSION_PREFIX}{secrets.token_urlsafe(32)}"
     db.add(
         AamSession(
@@ -74,12 +94,14 @@ def create_sso_session(db: Session, user: User, request: Request) -> tuple[str, 
             display_name=user.full_name or user.username,
             role=user.role,
             client_id=SSO_CLIENT_ID,
-            ip_address=request.client.host if request.client else "127.0.0.1",
+            ip_address=ip,
             user_agent=request.headers.get("user-agent", "Browser")[:250],
-            mfa_verified=True,
+            mfa_verified=mfa_verified,
             status="active",
-            created_at=utc_now(),
-            expires_at=utc_now() + timedelta(minutes=minutes),
+            created_at=now,
+            last_seen_at=now,
+            expires_at=now + timedelta(minutes=minutes),
+            seeded_demo=False,
         )
     )
     return session_id, minutes * 60
@@ -107,15 +129,33 @@ def clear_sso_cookie(response: Response, request: Request) -> None:
     )
 
 
-def current_sso_user(db: Session, request: Request) -> Optional[User]:
-    """The local user behind a valid `aam_sso` cookie, else None."""
+def current_sso_session(db: Session, request: Request) -> Optional[AamSession]:
+    """Return the active, non-expired, non-idle-locked `aam_sso` session, else None."""
     raw = request.cookies.get(SSO_COOKIE_NAME)
     if not raw or not raw.startswith(SSO_SESSION_PREFIX):
         return None
     sess = db.query(AamSession).filter(AamSession.session_id == raw).first()
     if sess is None or sess.client_id != SSO_CLIENT_ID or sess.status != "active":
         return None
-    if sess.expires_at < utc_now():
+    now = utc_now()
+    if sess.expires_at < now:
+        return None
+    policy = get_default_policy(db)
+    if is_session_idle_expired(sess, policy, now=now):
+        sess.status = "revoked"
+        sess.revoked_at = now
+        sess.revoked_by = "policy:idle_lock"
+        db.commit()
+        return None
+    sess.last_seen_at = now
+    db.commit()
+    return sess
+
+
+def current_sso_user(db: Session, request: Request) -> Optional[User]:
+    """The local user behind a valid `aam_sso` cookie, else None."""
+    sess = current_sso_session(db, request)
+    if sess is None:
         return None
     user = db.query(User).filter(User.username == sess.username).first()
     if user is None or not user.is_active:
@@ -188,12 +228,20 @@ def render_login_page(
     client_name: str,
     error: str = "",
     username: str = "",
+    show_otp: bool = False,
 ) -> str:
     hidden = "".join(
         f'<input type="hidden" name="{name}" value="{html.escape(fields.get(name) or "", quote=True)}">'
         for name in FORM_FIELDS
     )
     error_html = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
+    otp_html = (
+        "<label for=\"otp\">\u52a8\u6001\u53e3\u4ee4 (TOTP)</label>"
+        "<input id=\"otp\" name=\"otp\" type=\"text\" inputmode=\"numeric\" "
+        "autocomplete=\"one-time-code\" maxlength=\"6\" placeholder=\"6\u4f4d\u6570\u5b57\" required>"
+        if show_otp
+        else ""
+    )
     return (
         "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -208,6 +256,7 @@ def render_login_page(
         f"<input id=\"username\" name=\"username\" type=\"text\" autocomplete=\"username\" required autofocus value=\"{html.escape(username, quote=True)}\">"
         "<label for=\"password\">\u5bc6\u7801</label>"
         "<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>"
+        f"{otp_html}"
         "<button type=\"submit\">\u767b\u5f55</button></form>"
         "<p class=\"foot\">\u5728\u6b64\u767b\u5f55\u4e00\u6b21\uff0c\u5373\u53ef\u514d\u5bc6\u8fdb\u5165\u5176\u5b83\u5b50\u7cfb\u7edf</p>"
         "</main></body></html>"

@@ -9,12 +9,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
 import { useUiStore } from '@/stores/ui'
 import { canExecOn } from '@/utils/display'
-import {
-  parseWsSessionRevoked,
-  shouldReconnectWs,
-  WS_SESSION_REVOKED_CODE,
-  wsCloseMessage,
-} from '@/utils/wsSession'
+import { parseWsSessionRevoked, shouldReconnectWs, WS_SESSION_REVOKED_CODE, wsCloseMessage } from '@/utils/wsSession'
 
 const route = useRoute()
 const auth = useAuthStore()
@@ -293,7 +288,10 @@ function assetIdFromRoute(): number | null {
 /** 进入页面只选中，不再自动连接首台主机；URL 带 asset_id 时也仅预选中并提示点击连接。 */
 async function initializeSelection(): Promise<void> {
   const wanted = assetIdFromRoute()
-  if (wanted && cmdb.allAssets.some((asset) => asset.id === wanted && canExecOn(asset, auth.isOperator, auth.isAdmin))) {
+  if (
+    wanted &&
+    cmdb.allAssets.some((asset) => asset.id === wanted && canExecOn(asset, auth.isOperator, auth.isAdmin))
+  ) {
     selectedAssetId.value = wanted
     ui.notify(`已选中目标节点，点击「连接」建立 SSH 会话`, 'info')
   } else if (!selectedAssetId.value) {
@@ -369,15 +367,17 @@ onBeforeUnmount(() => {
       />
       <div class="max-h-[420px] space-y-1.5 overflow-y-auto">
         <div v-if="visibleAssets.length === 0" class="py-6 text-center text-xs text-ink-muted">没有匹配的主机</div>
-        <div
-          v-for="asset in visibleAssets"
-          :key="asset.id"
-          class="flex items-center gap-1.5"
-        >
+        <div v-for="asset in visibleAssets" :key="asset.id" class="flex items-center gap-1.5">
           <button
             type="button"
             class="min-w-0 flex-1 rounded-control border p-2.5 text-left text-xs transition"
-            :class="connectedAssetId === asset.id ? 'border-status-success bg-emerald-500/10' : selectedAssetId === asset.id ? 'border-brand-600 bg-brand-600/10' : 'border-line hover:bg-surface-hover'"
+            :class="
+              connectedAssetId === asset.id
+                ? 'border-status-success bg-emerald-500/10'
+                : selectedAssetId === asset.id
+                  ? 'border-brand-600 bg-brand-600/10'
+                  : 'border-line hover:bg-surface-hover'
+            "
             @click="selectOnly(asset.id)"
           >
             <div class="flex items-center justify-between gap-1.5">
@@ -408,7 +408,10 @@ onBeforeUnmount(() => {
     <div class="flex flex-col gap-3 min-w-0 lg:col-span-8">
       <div class="surface-card flex flex-wrap items-center justify-between gap-2 rounded-card px-4 py-2.5">
         <div class="flex items-center gap-2 text-xs">
-          <span class="pulse-dot" :class="connected ? 'bg-emerald-600 text-emerald-600' : 'bg-rose-600 text-rose-600'"></span>
+          <span
+            class="pulse-dot"
+            :class="connected ? 'bg-emerald-600 text-emerald-600' : 'bg-rose-600 text-rose-600'"
+          ></span>
           <span class="font-mono text-ink-strong">{{ statusText }}</span>
         </div>
         <div class="flex flex-wrap gap-1.5">
@@ -450,7 +453,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="ssh-terminal-box h-[calc(100vh-14rem)] min-h-[400px] rounded-card">
+      <div class="ssh-terminal-box ssh-terminal-height min-h-[400px] rounded-card">
         <div ref="container" class="ssh-xterm"></div>
       </div>
       <div class="text-[10px] text-ink-subtle">
@@ -459,3 +462,10 @@ onBeforeUnmount(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+.ssh-terminal-height {
+  height: calc(100vh - 14rem);
+  height: calc(100dvh - 14rem);
+}
+</style>

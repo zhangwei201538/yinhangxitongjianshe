@@ -136,7 +136,7 @@ class Settings:
     )
 
     # Security / Auth. There is deliberately no built-in signing/encryption key.
-    ENVIRONMENT: str = (os.getenv("OPS_ENV", "production").strip().lower() or "production")
+    ENVIRONMENT: str = os.getenv("OPS_ENV", "production").strip().lower() or "production"
     SECRET_KEY: str = os.getenv("OPS_SECRET_KEY", "").strip()
     # Legacy knob kept for backward compatibility of create_access_token's default TTL.
     TOKEN_EXPIRE_MINUTES: int = int(os.getenv("OPS_TOKEN_EXPIRE_MINUTES", "720"))
@@ -187,9 +187,7 @@ class Settings:
     # 默认 5140 而不是 514：容器以非 root 运行，无法绑定特权端口。
     SYSLOG_PORT: int = _env_port("OPS_SYSLOG_PORT", 5140)
     # CIDR 白名单（逗号分隔）；留空时仅接受已纳管资产的 IP。
-    SYSLOG_ALLOWED_CIDRS: list = [
-        c.strip() for c in os.getenv("OPS_SYSLOG_ALLOWED_CIDRS", "").split(",") if c.strip()
-    ]
+    SYSLOG_ALLOWED_CIDRS: list = [c.strip() for c in os.getenv("OPS_SYSLOG_ALLOWED_CIDRS", "").split(",") if c.strip()]
     # 单来源令牌桶速率上限（条/秒）。
     SYSLOG_RATE_LIMIT_PER_SOURCE: int = _env_int("OPS_SYSLOG_RATE_LIMIT_PER_SOURCE", 200)
     # TCP 最大并发连接数，超出后新连接立即关闭。
@@ -230,9 +228,7 @@ class Settings:
     AAM_ROLE_MAP: str = os.getenv("OPS_AAM_ROLE_MAP", "{}").strip()
     AAM_DEFAULT_ROLE: str = os.getenv("OPS_AAM_DEFAULT_ROLE", "viewer").strip().lower()
     AAM_ALLOWED_EMAIL_DOMAINS: list = [
-        d.strip().lower().lstrip("@")
-        for d in os.getenv("OPS_AAM_ALLOWED_EMAIL_DOMAINS", "").split(",")
-        if d.strip()
+        d.strip().lower().lstrip("@") for d in os.getenv("OPS_AAM_ALLOWED_EMAIL_DOMAINS", "").split(",") if d.strip()
     ]
     AAM_HTTP_TIMEOUT: int = _env_int("OPS_AAM_HTTP_TIMEOUT", 10)
     AAM_VERIFY_TLS: bool = _env_bool("OPS_AAM_VERIFY_TLS", True)
@@ -242,21 +238,22 @@ class Settings:
     # AAM identity-provider side: the `auto_approve=true` authorize shortcut (smoke scripts/tests
     # only, never production) and the origins allowed as `post_logout_redirect_uri`.
     AAM_DEV_AUTO_APPROVE: bool = _env_bool("OPS_AAM_DEV_AUTO_APPROVE", False)
-    AAM_POST_LOGOUT_REDIRECTS: list = (
-        _env_list("OPS_AAM_POST_LOGOUT_REDIRECTS")
-        or [
-            "http://aam.localhost",
-            "http://dev.localhost",
-            "http://audit.localhost",
-            "http://infra.localhost",
-            "http://obs.localhost",
-            "http://aam.localhost:8181",
-            "http://dev.localhost:8182",
-            "http://audit.localhost:8183",
-            "http://infra.localhost:8184",
-            "http://obs.localhost:8185",
-        ]
-    )
+    # RS256 ID/access token verification (JWKS). Empty JWKS URL falls back to issuer discovery.
+    AAM_JWKS_URL: str = os.getenv("OPS_AAM_JWKS_URL", "").strip()
+    # Bind local refresh sessions to the verified AAM session ``sid`` (AAM logins only).
+    AAM_SESSION_BINDING: bool = _env_bool("OPS_AAM_SESSION_BINDING", True)
+    AAM_POST_LOGOUT_REDIRECTS: list = _env_list("OPS_AAM_POST_LOGOUT_REDIRECTS") or [
+        "http://aam.localhost",
+        "http://dev.localhost",
+        "http://audit.localhost",
+        "http://infra.localhost",
+        "http://obs.localhost",
+        "http://aam.localhost:8181",
+        "http://dev.localhost:8182",
+        "http://audit.localhost:8183",
+        "http://infra.localhost:8184",
+        "http://obs.localhost:8185",
+    ]
 
     # Hardening
     DATA_KEY: str = os.getenv("OPS_DATA_KEY", "").strip()
@@ -266,9 +263,7 @@ class Settings:
     ALLOW_LOCAL_EXEC: bool = _env_bool("OPS_ALLOW_LOCAL_EXEC", False)
     # CORS is an explicit allowlist. Wildcard is rejected in production by fatal_security_error().
     CORS_ORIGINS: list = [
-        o.strip()
-        for o in os.getenv("OPS_CORS_ORIGINS", "http://127.0.0.1:8000").split(",")
-        if o.strip()
+        o.strip() for o in os.getenv("OPS_CORS_ORIGINS", "http://127.0.0.1:8000").split(",") if o.strip()
     ]
     DOCS_ENABLED: bool = _env_bool("OPS_DOCS_ENABLED", True)
     # Independent scrape credential; ordinary bearer tokens are accepted only from active admins.
@@ -327,8 +322,7 @@ class Settings:
     def aam_configured(self) -> bool:
         has_client = bool(self.AAM_CLIENT_ID and self.AAM_REDIRECT_URI)
         has_endpoints = bool(
-            self.AAM_ISSUER
-            or (self.AAM_AUTHORIZATION_URL and self.AAM_TOKEN_URL and self.AAM_USERINFO_URL)
+            self.AAM_ISSUER or (self.AAM_AUTHORIZATION_URL and self.AAM_TOKEN_URL and self.AAM_USERINFO_URL)
         )
         return has_client and has_endpoints
 
@@ -342,14 +336,10 @@ class Settings:
             return "启动被拒绝：OPS_ENV 必须是 production、development 或 test。"
         if self.is_production():
             if self.secret_key_is_default():
-                return (
-                    "启动被拒绝：生产模式必须设置强随机 OPS_SECRET_KEY（至少 32 字符，"
-                    "不得为公开占位值或缺失）。"
-                )
+                return "启动被拒绝：生产模式必须设置强随机 OPS_SECRET_KEY（至少 32 字符，不得为公开占位值或缺失）。"
             if self.data_key_is_default():
                 return (
-                    "启动被拒绝：生产模式必须设置独立、强随机的 OPS_DATA_KEY（至少 32 字符，"
-                    "不得为公开占位值或缺失）。"
+                    "启动被拒绝：生产模式必须设置独立、强随机的 OPS_DATA_KEY（至少 32 字符，不得为公开占位值或缺失）。"
                 )
             if self.DATA_KEY == self.SECRET_KEY:
                 return "启动被拒绝：生产模式 OPS_DATA_KEY 必须与 OPS_SECRET_KEY 不同。"
@@ -364,6 +354,8 @@ class Settings:
                 return "启动被拒绝：生产模式 OPS_CORS_ORIGINS 禁止使用通配符 *。"
             if self.AAM_DEV_AUTO_APPROVE:
                 return "启动被拒绝：生产模式不得启用 OPS_AAM_DEV_AUTO_APPROVE=true。"
+            if self.AAM_REQUIRED and not self.AAM_CLIENT_SECRET:
+                return "启动被拒绝：已强制 AAM 登录但缺少 OPS_AAM_CLIENT_SECRET，生产模式必须显式配置客户端密钥。"
         if self.ALLOW_INSECURE_WEBHOOK_DEV and self.is_production():
             return "启动被拒绝：OPS_ALLOW_INSECURE_WEBHOOK_DEV 仅允许在本地开发/测试模式启用。"
         if self.aam_active() and not self.aam_configured():
@@ -372,10 +364,7 @@ class Settings:
                 "OPS_AAM_REDIRECT_URI，以及 OPS_AAM_ISSUER 或完整的授权/令牌/用户信息端点。"
             )
         if self.AAM_TOKEN_AUTH_METHOD not in {"client_secret_basic", "client_secret_post"}:
-            return (
-                "启动被拒绝：OPS_AAM_TOKEN_AUTH_METHOD 只能是 "
-                "client_secret_basic 或 client_secret_post。"
-            )
+            return "启动被拒绝：OPS_AAM_TOKEN_AUTH_METHOD 只能是 client_secret_basic 或 client_secret_post。"
         if self.AAM_DEFAULT_ROLE not in {"viewer", "operator", "admin"}:
             return "启动被拒绝：OPS_AAM_DEFAULT_ROLE 必须是 viewer、operator 或 admin。"
         if not self.SMTP_ALLOWED_PORTS:
@@ -400,14 +389,10 @@ class Settings:
         if "*" in self.CORS_ORIGINS:
             warns.append("CORS 允许所有来源 (OPS_CORS_ORIGINS=*)")
         if self.SEED_DEMO:
-            warns.append(
-                "OPS_SEED_DEMO=true：已启用演示业务数据种子（不会创建固定口令账号）；"
-                "仅限显式演示/测试环境。"
-            )
+            warns.append("OPS_SEED_DEMO=true：已启用演示业务数据种子（不会创建固定口令账号）；仅限显式演示/测试环境。")
         if self.ALLOW_LOCAL_EXEC:
             warns.append(
-                "OPS_ALLOW_LOCAL_EXEC=true：admin 可在管控机本机执行命令/打开本机 shell，"
-                "生产环境建议关闭 (false)"
+                "OPS_ALLOW_LOCAL_EXEC=true：admin 可在管控机本机执行命令/打开本机 shell，生产环境建议关闭 (false)"
             )
         if not self.METRICS_TOKEN:
             warns.append("OPS_METRICS_TOKEN 未配置：/metrics 将拒绝所有抓取请求")
@@ -437,10 +422,7 @@ class Settings:
                 "如需强制 AAM 登录，请设置 OPS_AAM_REQUIRED=true"
             )
         if self.aam_active() and not self.AAM_ALLOWED_EMAIL_DOMAINS:
-            warns.append(
-                "OPS_AAM_ALLOWED_EMAIL_DOMAINS 为空：将接受 AAM 返回的任意邮箱域，"
-                "建议限制为企业受信域"
-            )
+            warns.append("OPS_AAM_ALLOWED_EMAIL_DOMAINS 为空：将接受 AAM 返回的任意邮箱域，建议限制为企业受信域")
         return warns
 
 

@@ -110,6 +110,7 @@ def test_paas_service_config_masking_and_preservation(monkeypatch):
 
 def test_paas_service_overview_degrades_gracefully_and_triggers_deploy(monkeypatch):
     import httpx
+
     from backend.services import paas_integration_service as svc
 
     db = SessionLocal()
@@ -162,6 +163,7 @@ def _auth_headers(client, username: str, password: str) -> dict:
 
 def test_paas_api_rbac_app_permission_and_audit(monkeypatch):
     from fastapi.testclient import TestClient
+
     from backend.main import app as fastapi_app
     from backend.models.bank_platform import Application
     from backend.services import paas_integration_service as svc
@@ -237,6 +239,7 @@ def test_paas_api_rbac_app_permission_and_audit(monkeypatch):
 
 def test_live_pipeline_paas_deploy_triggers_coolify_and_simulation_skips(monkeypatch):
     import json
+
     from backend.models.bank_platform import Application, PipelineRun, PipelineStepRun
     from backend.models.models import User
     from backend.services import paas_integration_service as svc

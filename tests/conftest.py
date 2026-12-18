@@ -14,10 +14,14 @@ from pathlib import Path
 
 import pytest
 
-_TEST_DIR = Path(tempfile.mkdtemp(prefix="aether_ops_pytest_"))
-_TEST_DB = _TEST_DIR / "ops_center_test.db"
-
-os.environ["OPS_DATABASE_URL"] = f"sqlite:///{_TEST_DB.as_posix()}"
+_PG_TEST_URL = os.environ.get("OPS_TEST_DATABASE_URL", "").strip()
+if _PG_TEST_URL:
+    _TEST_DIR = None
+    os.environ["OPS_DATABASE_URL"] = _PG_TEST_URL
+else:
+    _TEST_DIR = Path(tempfile.mkdtemp(prefix="aether_ops_pytest_"))
+    _TEST_DB = _TEST_DIR / "ops_center_test.db"
+    os.environ["OPS_DATABASE_URL"] = f"sqlite:///{_TEST_DB.as_posix()}"
 os.environ["OPS_ENV"] = "test"
 os.environ["OPS_SECRET_KEY"] = "pytest-only-secret-key-do-not-use-in-production"
 os.environ["OPS_DATA_KEY"] = "pytest-only-data-key-do-not-use-in-production"
@@ -28,11 +32,13 @@ os.environ["OPS_SEED_DEMO"] = "false"
 # Several existing suites exercise admin batch/SSH behavior on the seeded local asset.
 os.environ["OPS_ALLOW_LOCAL_EXEC"] = "true"
 os.environ.pop("OPS_METRICS_TOKEN", None)
-os.environ.pop("OPS_REDIS_URL", None)
+if not os.environ.get("OPS_REDIS_URL", "").strip():
+    os.environ.pop("OPS_REDIS_URL", None)
 
 
 def _cleanup() -> None:
-    shutil.rmtree(_TEST_DIR, ignore_errors=True)
+    if _TEST_DIR is not None:
+        shutil.rmtree(_TEST_DIR, ignore_errors=True)
 
 
 atexit.register(_cleanup)

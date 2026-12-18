@@ -52,9 +52,7 @@ function appendMentionToken(handle: string): void {
 
 <template>
   <div class="surface-card flex flex-col gap-4 p-4 xl:col-span-7">
-    <div v-if="loading && !collab" class="py-16 text-center text-xs text-ink-subtle">
-      加载协同详情中...
-    </div>
+    <div v-if="loading && !collab" class="py-16 text-center text-xs text-ink-subtle">加载协同详情中...</div>
     <div v-else-if="!collab" class="py-16 text-center text-xs text-ink-subtle">
       请从左侧选择一条协同处理单查看详情并发送 @ 排障评论。
     </div>
@@ -76,7 +74,7 @@ function appendMentionToken(handle: string): void {
 
         <div class="flex flex-wrap items-center gap-1.5">
           <button
-            v-for="st in (['open', 'investigating', 'resolved'] as CollabStatus[])"
+            v-for="st in ['open', 'investigating', 'resolved'] as CollabStatus[]"
             :key="st"
             type="button"
             :data-testid="`collab-status-${st}`"
@@ -97,15 +95,21 @@ function appendMentionToken(handle: string): void {
           v-if="collab.alert_event"
           class="mt-2 grid grid-cols-2 gap-2 border-t border-line pt-2 text-[11px] sm:grid-cols-4"
         >
-          <div>主机: <span class="tabular-mono text-ink-strong">{{ collab.alert_event.hostname }}</span></div>
-          <div>规则: <span class="text-ink-strong">{{ collab.alert_event.rule_name }}</span></div>
+          <div>
+            主机: <span class="tabular-mono text-ink-strong">{{ collab.alert_event.hostname }}</span>
+          </div>
+          <div>
+            规则: <span class="text-ink-strong">{{ collab.alert_event.rule_name }}</span>
+          </div>
           <div>
             当前值:
             <span class="tabular-mono font-semibold text-status-danger">
               {{ collab.alert_event.current_value }}
             </span>
           </div>
-          <div>阈值: <span class="tabular-mono">{{ collab.alert_event.threshold }}</span></div>
+          <div>
+            阈值: <span class="tabular-mono">{{ collab.alert_event.threshold }}</span>
+          </div>
         </div>
       </div>
 
@@ -117,11 +121,7 @@ function appendMentionToken(handle: string): void {
           </div>
           <div v-if="collab.promoted_wiki_id" class="flex items-center gap-2">
             <StatusBadge tone="success" :label="`已沉淀 Wiki #${collab.promoted_wiki_id}`" />
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm"
-              @click="emit('jumpToPromotedWiki', collab)"
-            >
+            <button type="button" class="btn btn-secondary btn-sm" @click="emit('jumpToPromotedWiki', collab)">
               <span>打开复盘文档</span>
               <ExternalLink class="h-3 w-3" />
             </button>
@@ -151,9 +151,7 @@ function appendMentionToken(handle: string): void {
 
       <div class="space-y-2.5">
         <div class="flex items-center justify-between">
-          <h4 class="text-xs font-semibold text-ink-strong">
-            排障协同记录 ({{ collab.comments?.length ?? 0 }})
-          </h4>
+          <h4 class="text-xs font-semibold text-ink-strong">排障协同记录 ({{ collab.comments?.length ?? 0 }})</h4>
           <div v-if="mentionCandidates.length > 0" class="flex flex-wrap items-center gap-1 text-[11px]">
             <span class="text-ink-subtle">快捷 @:</span>
             <button
@@ -171,10 +169,7 @@ function appendMentionToken(handle: string): void {
         </div>
 
         <div class="max-h-64 space-y-2 overflow-y-auto rounded-card border border-line bg-surface-raised p-3">
-          <div
-            v-if="!collab.comments || collab.comments.length === 0"
-            class="py-6 text-center text-xs text-ink-subtle"
-          >
+          <div v-if="!collab.comments || collab.comments.length === 0" class="py-6 text-center text-xs text-ink-subtle">
             暂无排障评论，发送首条评论并 @用户名 可立即触发站内消息提醒。
           </div>
           <div
@@ -188,10 +183,7 @@ function appendMentionToken(handle: string): void {
             </div>
             <p class="mt-1 whitespace-pre-wrap text-ink">
               <template v-for="(seg, sIdx) in splitMentions(c.content)" :key="sIdx">
-                <span
-                  v-if="seg.isMention"
-                  class="rounded bg-brand-600/15 px-1 font-mono font-semibold text-ink-brand"
-                >
+                <span v-if="seg.isMention" class="rounded bg-brand-600/15 px-1 font-mono font-semibold text-ink-brand">
                   {{ seg.text }}
                 </span>
                 <template v-else>{{ seg.text }}</template>

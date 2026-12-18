@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import BankSubsystemShell, {
-  type BankSidebarItem,
-  type BankTabItem,
-} from '@/components/BankSubsystemShell.vue'
-import AuditView from '@/views/AuditView.vue'
-import ReleaseSettingsView from '@/views/ReleaseSettingsView.vue'
+import BankSubsystemShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankSubsystemShell.vue'
+
+const AuditView = defineAsyncComponent(() => import('@/views/AuditView.vue'))
+const ReleaseSettingsView = defineAsyncComponent(() => import('@/views/ReleaseSettingsView.vue'))
 import {
   freezeReleaseBundle,
   listPipelineRuns,
@@ -368,8 +366,8 @@ watch(
               </span>
             </div>
             <p class="mono">
-              文档变量: {{ diffReport.summary.doc_keys_count }} · 匹配: {{ diffReport.summary.matched_count }} ·
-              不一致: {{ diffReport.summary.mismatched_count }} · 缺失: {{ diffReport.summary.missing_in_platform_count }}
+              文档变量: {{ diffReport.summary.doc_keys_count }} · 匹配: {{ diffReport.summary.matched_count }} · 不一致:
+              {{ diffReport.summary.mismatched_count }} · 缺失: {{ diffReport.summary.missing_in_platform_count }}
             </p>
           </div>
           <p v-else class="bank-muted">点击左侧“执行二次比对”查看变量一致性报告。</p>
@@ -571,6 +569,7 @@ watch(
   border: 1px solid #d1d5db;
   background: #ffffff;
   padding: 14px 16px;
+  overflow-x: auto;
 }
 
 .bank-panel h2 {

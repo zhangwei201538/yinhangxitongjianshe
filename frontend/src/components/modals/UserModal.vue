@@ -42,7 +42,11 @@ async function save(): Promise<void> {
 <template>
   <BaseModal title="创建新用户" :close-on-overlay="false" focus-selector="input" @close="emit('close')">
     <form id="user-form" class="space-y-3" @submit.prevent="save">
-      <div v-if="serverError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
+      <div
+        v-if="serverError"
+        role="alert"
+        class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger"
+      >
         {{ serverError }}
       </div>
       <div>
@@ -53,9 +57,11 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="ops_zhang"
           :aria-invalid="Boolean(errors.username)"
-            :aria-describedby="errors.username ? 'user-username-error' : undefined"
+          :aria-describedby="errors.username ? 'user-username-error' : undefined"
         />
-        <p v-if="errors.username" id="user-username-error" role="alert" class="mt-1 text-status-danger">{{ errors.username }}</p>
+        <p v-if="errors.username" id="user-username-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.username }}
+        </p>
       </div>
       <div>
         <label class="text-ink-muted" for="user-password">初始密码 * (至少8位，含字母与数字/符号)</label>
@@ -67,14 +73,21 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="••••••••"
           :aria-invalid="Boolean(errors.password)"
-            :aria-describedby="errors.password ? 'user-password-error' : undefined"
+          :aria-describedby="errors.password ? 'user-password-error' : undefined"
         />
-        <p v-if="errors.password" id="user-password-error" role="alert" class="mt-1 text-status-danger">{{ errors.password }}</p>
+        <p v-if="errors.password" id="user-password-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.password }}
+        </p>
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div>
           <label class="text-ink-muted" for="user-fullname">姓名</label>
-          <input id="user-fullname" v-model.trim="form.full_name" class="cyber-input mt-1 w-full rounded-control px-3 py-2" placeholder="张工" />
+          <input
+            id="user-fullname"
+            v-model.trim="form.full_name"
+            class="cyber-input mt-1 w-full rounded-control px-3 py-2"
+            placeholder="张工"
+          />
         </div>
         <div>
           <label class="text-ink-muted" for="user-role">RBAC 角色</label>
@@ -94,7 +107,7 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="user@bank.local"
           :aria-invalid="Boolean(errors.email)"
-            :aria-describedby="errors.email ? 'user-email-error' : undefined"
+          :aria-describedby="errors.email ? 'user-email-error' : undefined"
         />
         <p v-if="errors.email" id="user-email-error" role="alert" class="mt-1 text-status-danger">{{ errors.email }}</p>
       </div>

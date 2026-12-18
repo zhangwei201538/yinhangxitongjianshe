@@ -1,7 +1,7 @@
 """SQLAlchemy models for the standalone AAM Unified Identity & Authentication Center."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, JSON, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Text
 
 from backend.core.database import Base
 from backend.core.time_utils import utc_now
@@ -53,7 +53,7 @@ class AamPolicyConfig(Base):
     id = Column(Integer, primary_key=True, index=True)
     policy_key = Column(String(64), unique=True, nullable=False, default="default")
     mfa_required = Column(Boolean, nullable=False, default=True)
-    mfa_methods = Column(JSON, nullable=False, default=lambda: ["totp", "usb_key"])
+    mfa_methods = Column(JSON, nullable=False, default=lambda: ["totp"])
     pkce_s256_required = Column(Boolean, nullable=False, default=True)
     session_timeout_minutes = Column(Integer, nullable=False, default=30)
     idle_lock_minutes = Column(Integer, nullable=False, default=15)
@@ -100,6 +100,7 @@ class AamAuthCode(Base):
     code_challenge = Column(String(128), nullable=True)
     code_challenge_method = Column(String(16), nullable=True)
     consumed = Column(Boolean, nullable=False, default=False)
+    mfa_verified = Column(Boolean, nullable=False, default=False)
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, nullable=False, default=utc_now)
 
@@ -118,12 +119,14 @@ class AamSession(Base):
     client_id = Column(String(96), nullable=False, default="aam-portal")
     ip_address = Column(String(64), nullable=False, default="127.0.0.1")
     user_agent = Column(String(255), nullable=False, default="BankBrowser/1.0")
-    mfa_verified = Column(Boolean, nullable=False, default=True)
+    mfa_verified = Column(Boolean, nullable=False, default=False)
     status = Column(String(24), nullable=False, default="active")  # active | revoked
     created_at = Column(DateTime, nullable=False, default=utc_now)
+    last_seen_at = Column(DateTime, nullable=True, default=utc_now)
     expires_at = Column(DateTime, nullable=False)
     revoked_at = Column(DateTime, nullable=True)
     revoked_by = Column(String(64), nullable=True)
+    seeded_demo = Column(Boolean, nullable=False, default=False)
 
 
 class AamAuditLog(Base):
@@ -141,4 +144,18 @@ class AamAuditLog(Base):
     detail = Column(Text, nullable=False, default="")
     prev_hash = Column(String(64), nullable=False, default="0" * 64)
     entry_hash = Column(String(64), nullable=False)
+    seeded_demo = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+
+
+class AamMfaCredential(Base):
+    """TOTP MFA secret and anti-replay state per user."""
+
+    __tablename__ = "aam_mfa_credentials"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), unique=True, nullable=False, index=True)
+    secret_encrypted = Column(Text, nullable=False)
+    confirmed_at = Column(DateTime, nullable=True)
+    last_used_step = Column(Integer, nullable=False, default=-1)
     created_at = Column(DateTime, nullable=False, default=utc_now)

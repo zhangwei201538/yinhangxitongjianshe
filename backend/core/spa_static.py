@@ -24,9 +24,11 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
+
+from backend.core.config import settings
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -123,6 +125,13 @@ def content_security_policy(request: Request) -> str:
     return "; ".join(directives)
 
 
+def api_docs_kwargs() -> dict[str, Optional[str]]:
+    """Disable FastAPI Swagger/ReDoc/OpenAPI routes when docs are disabled."""
+    if settings.docs_enabled():
+        return {}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
 def install_security_and_gzip(app: FastAPI) -> None:
     """gzip first (innermost), then the security-headers middleware wrapping it."""
     app.add_middleware(
@@ -133,7 +142,14 @@ def install_security_and_gzip(app: FastAPI) -> None:
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
-        response = await call_next(request)
+        path = request.url.path
+        if not settings.docs_enabled() and (
+            path in ("/docs", "/redoc", "/openapi.json")
+            or path.startswith(("/docs/", "/redoc/"))
+        ):
+            response: Response = JSONResponse({"detail": "Not Found"}, status_code=404)
+        else:
+            response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

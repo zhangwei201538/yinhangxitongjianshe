@@ -7,7 +7,6 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import * as bankApi from '@/api/bankPlatform'
 import ReleaseBundleViewer from '@/components/release/ReleaseBundleViewer.vue'
 import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
-import { routes } from '@/router'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useCapabilitiesStore } from '@/stores/capabilities'
@@ -15,6 +14,11 @@ import DevReleaseHubView from '@/views/DevReleaseHubView.vue'
 import ImageRegistryView from '@/views/ImageRegistryView.vue'
 import MonitorCollabView from '@/views/MonitorCollabView.vue'
 import ReleaseSettingsView from '@/views/ReleaseSettingsView.vue'
+
+const routes = [
+  { path: '/', component: { template: '<div />' } },
+  { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+]
 
 const adminUser = {
   id: 1,

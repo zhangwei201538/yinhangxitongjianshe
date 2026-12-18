@@ -25,7 +25,7 @@ from backend.obs_collab.router import router as obs_collab_router
 from backend.core.config import BASE_DIR, settings
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
-from backend.core.security import get_current_user, get_optional_user, role_at_least
+from backend.core.security import get_optional_user, role_at_least
 from backend.core.state_store import state_backend_is_shared
 from backend.models.models import User
 from backend.services.log_service import log_relay_loop

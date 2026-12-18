@@ -59,9 +59,12 @@ describe('PaasGitopsPanel', () => {
         },
       ],
     })
-    const deploySpy = vi
-      .spyOn(paasApi, 'triggerCoolifyDeploy')
-      .mockResolvedValue({ ok: true, app_uuid: 'lqsq22crgpw5ox3wzepqdnfx', deployment_uuid: 'dep-99', message: 'queued' })
+    const deploySpy = vi.spyOn(paasApi, 'triggerCoolifyDeploy').mockResolvedValue({
+      ok: true,
+      app_uuid: 'lqsq22crgpw5ox3wzepqdnfx',
+      deployment_uuid: 'dep-99',
+      message: 'queued',
+    })
 
     const wrapper = mount(PaasGitopsPanel)
     await flushPromises()
@@ -80,11 +83,12 @@ describe('PaasGitopsPanel', () => {
 
   it('calls /api/v1/paas/* without duplicated /api/v1 prefix', async () => {
     vi.restoreAllMocks()
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
     )
 
     await paasApi.getPaasConfig()

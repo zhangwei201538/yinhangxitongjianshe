@@ -1,0 +1,46 @@
+# AETHER-OPS production Caddyfile template for the 5 standalone subsystems.
+# Set SUBDOMAIN (apex domain) via render_standalone_prod.py; Caddy handles ACME HTTPS.
+
+{{SUBDOMAIN}} {
+	redir https://aam.{{SUBDOMAIN}}{uri} permanent
+}
+
+aam.{{SUBDOMAIN}} {
+	encode zstd gzip
+	header {
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8181
+}
+
+dev.{{SUBDOMAIN}} {
+	encode zstd gzip
+	header {
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8182
+}
+
+audit.{{SUBDOMAIN}} {
+	encode zstd gzip
+	header {
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8183
+}
+
+infra.{{SUBDOMAIN}} {
+	encode zstd gzip
+	header {
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8184
+}
+
+obs.{{SUBDOMAIN}} {
+	encode zstd gzip
+	header {
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8185
+}

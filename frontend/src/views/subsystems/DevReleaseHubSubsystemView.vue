@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import BankSubsystemShell, {
-  type BankSidebarItem,
-  type BankTabItem,
-} from '@/components/BankSubsystemShell.vue'
-import AppCenterView from '@/views/AppCenterView.vue'
-import DevReleaseHubView from '@/views/DevReleaseHubView.vue'
-import ImageRegistryView from '@/views/ImageRegistryView.vue'
-import SoftwarePackagesView from '@/views/SoftwarePackagesView.vue'
+import BankSubsystemShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankSubsystemShell.vue'
 import VariableManagerPanel from '@/components/VariableManagerPanel.vue'
 import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
 import PaasGitopsPanel from '@/components/PaasGitopsPanel.vue'
+
+const AppCenterView = defineAsyncComponent(() => import('@/views/AppCenterView.vue'))
+const DevReleaseHubView = defineAsyncComponent(() => import('@/views/DevReleaseHubView.vue'))
+const ImageRegistryView = defineAsyncComponent(() => import('@/views/ImageRegistryView.vue'))
+const SoftwarePackagesView = defineAsyncComponent(() => import('@/views/SoftwarePackagesView.vue'))
 import {
   listPackages,
   listPipelineRuns,
@@ -102,8 +100,7 @@ const filteredApps = computed(() => {
       app.name.toLowerCase().includes(kw) ||
       app.code.toLowerCase().includes(kw) ||
       (app.department || '').toLowerCase().includes(kw)
-    const matchTier =
-      tierFilter.value === 'all' || (app.tier || '').toLowerCase() === tierFilter.value.toLowerCase()
+    const matchTier = tierFilter.value === 'all' || (app.tier || '').toLowerCase() === tierFilter.value.toLowerCase()
     return matchKw && matchTier
   })
 })
@@ -239,12 +236,7 @@ watch(
   >
     <template #sidebar-tools>
       <div class="hub-rail-tools">
-        <input
-          v-model="searchKeyword"
-          class="hub-rail-input"
-          type="search"
-          placeholder="检索应用名称或编号"
-        />
+        <input v-model="searchKeyword" class="hub-rail-input" type="search" placeholder="检索应用名称或编号" />
         <select v-model="tierFilter" class="hub-rail-input">
           <option value="all">全部等级</option>
           <option value="tier1">一级应用 (Tier1)</option>
@@ -263,7 +255,7 @@ watch(
         </div>
         <div class="hub-env-pills">
           <button
-            v-for="env in (['dev', 'preprod', 'prod'] as BankEnv[])"
+            v-for="env in ['dev', 'preprod', 'prod'] as BankEnv[]"
             :key="env"
             type="button"
             class="bank-btn"
@@ -319,11 +311,7 @@ watch(
           <div class="hub-gitops-grid">
             <label class="hub-field">
               <span>Gitea 仓库 (owner/repo)</span>
-              <input
-                v-model="gitopsForm.gitea_repo"
-                data-testid="gitops-gitea-repo"
-                placeholder="gitadmin/paas-demo"
-              />
+              <input v-model="gitopsForm.gitea_repo" data-testid="gitops-gitea-repo" placeholder="gitadmin/paas-demo" />
             </label>
             <label class="hub-field">
               <span>Coolify 应用 UUID</span>
@@ -343,7 +331,12 @@ watch(
             </label>
           </div>
           <div class="hub-form-actions">
-            <button type="submit" class="bank-btn bank-btn-primary" :disabled="gitopsSaving" data-testid="gitops-save-btn">
+            <button
+              type="submit"
+              class="bank-btn bank-btn-primary"
+              :disabled="gitopsSaving"
+              data-testid="gitops-save-btn"
+            >
               {{ gitopsSaving ? '保存中...' : '保存绑定' }}
             </button>
             <button type="button" class="bank-btn" data-testid="gitops-cancel-btn" @click="cancelGitopsEditor">
@@ -572,6 +565,7 @@ watch(
   border: 1px solid #d1d5db;
   background: #ffffff;
   padding: 14px 16px;
+  overflow-x: auto;
 }
 
 .bank-panel h2 {

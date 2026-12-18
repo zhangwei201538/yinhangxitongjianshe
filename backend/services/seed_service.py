@@ -2,6 +2,8 @@ import json
 import logging
 import platform
 import random
+import threading
+from contextlib import contextmanager
 from datetime import timedelta
 
 import psutil
@@ -15,6 +17,7 @@ from backend.models.models import (
     AuditLog,
     MetricSnapshot,
     NotificationChannel,
+    OpsSeedLock,
     ServerAsset,
     SystemLog,
 )
@@ -27,6 +30,63 @@ from backend.services.account_bootstrap import bootstrap_account_security
 from backend.services.bank_seed_service import seed_bank_platform_data
 
 logger = logging.getLogger("uvicorn.error")
+_SEED_PROCESS_LOCK = threading.RLock()
+
+
+@contextmanager
+def _acquire_seed_lock(db: Session):
+    """Serialize first-start seeding across threads/processes.
+
+    PostgreSQL holds a SELECT ... FOR UPDATE row lock on a dedicated connection;
+    SQLite uses the in-process writer lock. The lock row is always cleared.
+    """
+    owner = f"{platform.node()}:{threading.get_ident()}"
+    with _SEED_PROCESS_LOCK:
+        bind = db.get_bind()
+        dialect = bind.dialect.name if bind is not None else ""
+        if dialect == "postgresql":
+            from sqlalchemy import text
+
+            engine = bind.engine if hasattr(bind, "engine") else bind
+            lock_conn = engine.connect()
+            try:
+                lock_conn.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS ops_seed_lock ("
+                        "id INTEGER PRIMARY KEY, acquired_at TIMESTAMP NULL, owner VARCHAR(128) NULL)"
+                    )
+                )
+                lock_conn.execute(text("INSERT INTO ops_seed_lock (id) VALUES (1) ON CONFLICT (id) DO NOTHING"))
+                lock_conn.commit()
+                lock_conn.execute(text("SELECT id FROM ops_seed_lock WHERE id=1 FOR UPDATE"))
+                lock_conn.execute(
+                    text("UPDATE ops_seed_lock SET acquired_at=CURRENT_TIMESTAMP, owner=:o WHERE id=1"),
+                    {"o": owner},
+                )
+                yield
+            finally:
+                try:
+                    lock_conn.execute(text("UPDATE ops_seed_lock SET acquired_at=NULL, owner=NULL WHERE id=1"))
+                    lock_conn.commit()
+                finally:
+                    lock_conn.close()
+        else:
+            row = db.query(OpsSeedLock).filter(OpsSeedLock.id == 1).first()
+            if row is None:
+                row = OpsSeedLock(id=1)
+                db.add(row)
+            try:
+                row.acquired_at = utc_now()
+                row.owner = owner
+                db.commit()
+                yield
+            finally:
+                row = db.query(OpsSeedLock).filter(OpsSeedLock.id == 1).first()
+                if row is not None:
+                    row.acquired_at = None
+                    row.owner = None
+                    db.commit()
+
 
 DEMO_ASSET_HOSTNAMES = (
     "control-plane-local",
@@ -57,12 +117,8 @@ DEMO_RULE_NAMES = (
 
 def warn_existing_demo_artifacts(db: Session) -> None:
     """Non-demo mode: report (never delete/modify) recognizable demo fixtures."""
-    asset_count = (
-        db.query(ServerAsset).filter(ServerAsset.hostname.in_(DEMO_ASSET_HOSTNAMES)).count()
-    )
-    channel_count = (
-        db.query(NotificationChannel).filter(NotificationChannel.name.in_(DEMO_CHANNEL_NAMES)).count()
-    )
+    asset_count = db.query(ServerAsset).filter(ServerAsset.hostname.in_(DEMO_ASSET_HOSTNAMES)).count()
+    channel_count = db.query(NotificationChannel).filter(NotificationChannel.name.in_(DEMO_CHANNEL_NAMES)).count()
     rule_count = db.query(AlertRule).filter(AlertRule.name.in_(DEMO_RULE_NAMES)).count()
     if asset_count or channel_count or rule_count:
         logger.warning(
@@ -78,7 +134,7 @@ def warn_existing_demo_artifacts(db: Session) -> None:
         )
 
 
-def seed_initial_data(db: Session):
+def _seed_initial_data_unlocked(db: Session):
     # 1. Account bootstrap / default-credential elimination (runs on every startup; idempotent).
     bootstrap_account_security(db)
     # Release-audit settings are configuration defaults, not demo business data.
@@ -93,8 +149,8 @@ def seed_initial_data(db: Session):
 
     # 2. Server Assets (1 Real Local Host + 9 Enterprise Cluster Nodes)
     if db.query(ServerAsset).count() == 0:
-        local_mem = round(psutil.virtual_memory().total / (1024 ** 3), 1)
-        local_disk = round(psutil.disk_usage("/").total / (1024 ** 3), 1)
+        local_mem = round(psutil.virtual_memory().total / (1024**3), 1)
+        local_disk = round(psutil.disk_usage("/").total / (1024**3), 1)
         local_cpu = psutil.cpu_count(logical=True) or 4
         local_os = f"{platform.system()} {platform.release()} {platform.machine()}"
 
@@ -361,13 +417,20 @@ def seed_initial_data(db: Session):
             NotificationChannel(
                 name="SRE 钉钉机器人群",
                 channel_type="dingtalk",
-                config_json=json.dumps({"webhook_url": "https://oapi.dingtalk.com/robot/send?access_token=demo_token", "secret": "SEC_DEMO"}),
+                config_json=json.dumps(
+                    {
+                        "webhook_url": "https://oapi.dingtalk.com/robot/send?access_token=demo_token",
+                        "secret": "SEC_DEMO",
+                    }
+                ),
                 enabled=True,
             ),
             NotificationChannel(
                 name="运维值班企业微信",
                 channel_type="wecom",
-                config_json=json.dumps({"webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo_key"}),
+                config_json=json.dumps(
+                    {"webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo_key"}
+                ),
                 enabled=True,
             ),
             NotificationChannel(
@@ -379,7 +442,9 @@ def seed_initial_data(db: Session):
             NotificationChannel(
                 name="值班告警邮件组",
                 channel_type="email",
-                config_json=json.dumps({"smtp_host": "smtp.aether-ops.internal", "smtp_port": 465, "recipients": ["oncall@aether-ops.io"]}),
+                config_json=json.dumps(
+                    {"smtp_host": "smtp.aether-ops.internal", "smtp_port": 465, "recipients": ["oncall@aether-ops.io"]}
+                ),
                 enabled=True,
             ),
         ]
@@ -511,14 +576,62 @@ def seed_initial_data(db: Session):
     if db.query(SystemLog).count() == 0:
         now = utc_now()
         sample_logs = [
-            ("control-plane-local", "aether-api", "INFO", "AETHER-OPS 管控引擎启动完成，Prometheus 指标端点 /metrics 已就绪", "/var/log/aether-ops/api.log"),
-            ("k8s-master-sh-01", "kube-apiserver", "INFO", "Pod scheduling latency p99=14.2ms, cluster quorum healthy (3/3 etcd members)", "/var/log/kubernetes/apiserver.log"),
-            ("k8s-worker-sh-02", "kubelet", "WARN", "Node CPU throttling detected on namespace=order-service, current usage 86.7%", "/var/log/syslog"),
-            ("gpu-train-bj-02", "nccl-rdma", "ERROR", "GPU-04 thermal throttling warning: temp=84C, memory utilization 91.5%", "/var/log/nvidia/dcgm.log"),
-            ("db-pg-primary-01", "postgresql-16", "INFO", "Checkpoint complete: wrote 4128 buffers (2.5%); WAL archive sync OK", "/var/log/postgresql/pg.log"),
-            ("edge-gw-sz-01", "waf-engine", "WARN", "Blocked 42 SQLi/XSS probe packets from 185.220.101.x within 10s window", "/var/log/nginx/waf.log"),
-            ("backup-nas-hz-01", "ceph-osd", "CRITICAL", "Heartbeat timeout exceeded (30s) for host 10.20.9.200; marking node OFFLINE", "/var/log/ceph/osd.log"),
-            ("iot-hardware-gw-03", "modbus-bridge", "INFO", "Rack-A03 PDU power draw=4.2kW, intake temp=21.8C, humidity=45%", "/var/log/iot/sensor.log"),
+            (
+                "control-plane-local",
+                "aether-api",
+                "INFO",
+                "AETHER-OPS 管控引擎启动完成，Prometheus 指标端点 /metrics 已就绪",
+                "/var/log/aether-ops/api.log",
+            ),
+            (
+                "k8s-master-sh-01",
+                "kube-apiserver",
+                "INFO",
+                "Pod scheduling latency p99=14.2ms, cluster quorum healthy (3/3 etcd members)",
+                "/var/log/kubernetes/apiserver.log",
+            ),
+            (
+                "k8s-worker-sh-02",
+                "kubelet",
+                "WARN",
+                "Node CPU throttling detected on namespace=order-service, current usage 86.7%",
+                "/var/log/syslog",
+            ),
+            (
+                "gpu-train-bj-02",
+                "nccl-rdma",
+                "ERROR",
+                "GPU-04 thermal throttling warning: temp=84C, memory utilization 91.5%",
+                "/var/log/nvidia/dcgm.log",
+            ),
+            (
+                "db-pg-primary-01",
+                "postgresql-16",
+                "INFO",
+                "Checkpoint complete: wrote 4128 buffers (2.5%); WAL archive sync OK",
+                "/var/log/postgresql/pg.log",
+            ),
+            (
+                "edge-gw-sz-01",
+                "waf-engine",
+                "WARN",
+                "Blocked 42 SQLi/XSS probe packets from 185.220.101.x within 10s window",
+                "/var/log/nginx/waf.log",
+            ),
+            (
+                "backup-nas-hz-01",
+                "ceph-osd",
+                "CRITICAL",
+                "Heartbeat timeout exceeded (30s) for host 10.20.9.200; marking node OFFLINE",
+                "/var/log/ceph/osd.log",
+            ),
+            (
+                "iot-hardware-gw-03",
+                "modbus-bridge",
+                "INFO",
+                "Rack-A03 PDU power draw=4.2kW, intake temp=21.8C, humidity=45%",
+                "/var/log/iot/sensor.log",
+            ),
         ]
         for idx, (host, svc, lvl, msg, src) in enumerate(sample_logs):
             db.add(
@@ -537,10 +650,46 @@ def seed_initial_data(db: Session):
     if db.query(AuditLog).count() == 0:
         now = utc_now()
         audits = [
-            AuditLog(username="system", module="SYSTEM", action="INIT_CLUSTER", target="AETHER-OPS", detail="初始化默认集群资产 (10台) 与告警规则引擎 (5条)", client_ip="127.0.0.1", status="success", created_at=now - timedelta(minutes=30)),
-            AuditLog(username="admin", module="AUTH", action="USER_LOGIN", target="admin", detail="管理员通过 JWT 认证登录管控中心", client_ip="10.20.0.10", status="success", created_at=now - timedelta(minutes=25)),
-            AuditLog(username="ops-demo", module="CMDB", action="PROBE_HEALTH", target="K8s 容器集群", detail="执行集群批量健康状态与端口存活探测", client_ip="10.20.0.18", status="success", created_at=now - timedelta(minutes=15)),
-            AuditLog(username="admin", module="ALERT", action="UPDATE_RULE", target="CPU 负载严重超限 (>90%)", detail="调整降噪窗口为 180 秒并绑定钉钉与企业微信通知渠道", client_ip="10.20.0.10", status="success", created_at=now - timedelta(minutes=5)),
+            AuditLog(
+                username="system",
+                module="SYSTEM",
+                action="INIT_CLUSTER",
+                target="AETHER-OPS",
+                detail="初始化默认集群资产 (10台) 与告警规则引擎 (5条)",
+                client_ip="127.0.0.1",
+                status="success",
+                created_at=now - timedelta(minutes=30),
+            ),
+            AuditLog(
+                username="admin",
+                module="AUTH",
+                action="USER_LOGIN",
+                target="admin",
+                detail="管理员通过 JWT 认证登录管控中心",
+                client_ip="10.20.0.10",
+                status="success",
+                created_at=now - timedelta(minutes=25),
+            ),
+            AuditLog(
+                username="ops-demo",
+                module="CMDB",
+                action="PROBE_HEALTH",
+                target="K8s 容器集群",
+                detail="执行集群批量健康状态与端口存活探测",
+                client_ip="10.20.0.18",
+                status="success",
+                created_at=now - timedelta(minutes=15),
+            ),
+            AuditLog(
+                username="admin",
+                module="ALERT",
+                action="UPDATE_RULE",
+                target="CPU 负载严重超限 (>90%)",
+                detail="调整降噪窗口为 180 秒并绑定钉钉与企业微信通知渠道",
+                client_ip="10.20.0.10",
+                status="success",
+                created_at=now - timedelta(minutes=5),
+            ),
         ]
         db.add_all(audits)
         db.commit()
@@ -557,3 +706,8 @@ def seed_initial_data(db: Session):
 
     seed_infra_demo(db)
     seed_obs_demo(db)
+
+
+def seed_initial_data(db: Session):
+    with _acquire_seed_lock(db):
+        _seed_initial_data_unlocked(db)

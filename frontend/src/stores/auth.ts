@@ -37,7 +37,7 @@ export const useAuthStore = defineStore('auth', () => {
   const initialized = ref(false)
 
   const isAuthenticated = computed(() => user.value !== null)
-  const roleLevel = computed(() => (user.value ? ROLE_LEVEL[user.value.role] ?? 0 : 0))
+  const roleLevel = computed(() => (user.value ? (ROLE_LEVEL[user.value.role] ?? 0) : 0))
   const isOperator = computed(() => roleLevel.value >= ROLE_LEVEL.operator)
   const isAdmin = computed(() => roleLevel.value >= ROLE_LEVEL.admin)
 

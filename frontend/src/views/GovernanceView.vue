@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Check, ClipboardCheck, FileSearch, KeyRound, RefreshCw, ShieldCheck, Sliders, Users, XCircle } from '@lucide/vue'
+import {
+  Check,
+  ClipboardCheck,
+  FileSearch,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+  Sliders,
+  Users,
+  XCircle,
+} from '@lucide/vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import AuditView from '@/views/AuditView.vue'
@@ -85,9 +95,7 @@ async function loadActiveGrants(token: number): Promise<void> {
     return
   }
   try {
-    const results = await Promise.all(
-      targetAppIds.map((appId) => listAppPermissionGrants(appId).catch(() => [])),
-    )
+    const results = await Promise.all(targetAppIds.map((appId) => listAppPermissionGrants(appId).catch(() => [])))
     if (pendingLatest.isCurrent(token)) {
       activeGrants.value = results.flat()
     }
@@ -181,7 +189,10 @@ async function handleRevokeActiveGrant(perm: ActivePermissionItem & { username?:
   busyPermIds.value.add(perm.id)
   try {
     await revokePermissionGrant(perm.id)
-    ui.notify(`已回收 ${perm.username || `User#${perm.user_id}`} 的「${perm.app_name || perm.app_code}」授权`, 'success')
+    ui.notify(
+      `已回收 ${perm.username || `User#${perm.user_id}`} 的「${perm.app_name || perm.app_code}」授权`,
+      'success',
+    )
     await loadPendingRequests()
     void appContext.refreshApps()
   } catch (err) {
@@ -340,9 +351,7 @@ void loadPendingRequests()
               <tr v-for="req in pendingRequests" :key="req.id" class="hover:bg-surface-hover/60">
                 <td class="px-4 py-3">
                   <div class="font-semibold text-ink-strong">{{ req.app_name || `App #${req.app_id}` }}</div>
-                  <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">
-                    #{{ req.id }} · {{ req.app_code }}
-                  </div>
+                  <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">#{{ req.id }} · {{ req.app_code }}</div>
                 </td>
                 <td class="px-4 py-3">
                   <div class="font-semibold text-ink-strong">{{ req.applicant_username }}</div>
@@ -438,7 +447,9 @@ void loadPendingRequests()
             </thead>
             <tbody class="divide-y divide-line">
               <tr v-for="perm in activeGrants" :key="perm.id" class="hover:bg-surface-hover/60">
-                <td class="px-4 py-2.5 font-semibold text-ink-strong">{{ perm.username || `User #${perm.user_id}` }}</td>
+                <td class="px-4 py-2.5 font-semibold text-ink-strong">
+                  {{ perm.username || `User #${perm.user_id}` }}
+                </td>
                 <td class="px-4 py-2.5">
                   <span class="font-medium text-ink-strong">{{ perm.app_name || `App #${perm.app_id}` }}</span>
                   <span class="tabular-mono ml-1 text-[11px] text-ink-subtle">{{ perm.app_code }}</span>

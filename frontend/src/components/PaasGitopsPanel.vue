@@ -1,16 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import {
-  Activity,
-  ExternalLink,
-  GitBranch,
-  Play,
-  RefreshCw,
-  Rocket,
-  RotateCw,
-  Settings,
-  Server,
-} from '@lucide/vue'
+import { Activity, ExternalLink, GitBranch, Play, RefreshCw, Rocket, RotateCw, Settings, Server } from '@lucide/vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
   dispatchGiteaAction,
@@ -46,7 +36,11 @@ const deployments = ref<CoolifyDeploymentItem[]>([])
 const configModalOpen = ref(false)
 const savingConfig = ref(false)
 const testingConfig = ref(false)
-const testResult = ref<{ gitea: { ok: boolean; detail: string }; coolify: { ok: boolean; detail: string }; traefik: { ok: boolean; detail: string } } | null>(null)
+const testResult = ref<{
+  gitea: { ok: boolean; detail: string }
+  coolify: { ok: boolean; detail: string }
+  traefik: { ok: boolean; detail: string }
+} | null>(null)
 const configForm = reactive({
   gitea_url: '',
   gitea_token: '',
@@ -210,7 +204,7 @@ onMounted(() => {
             </span>
             <StatusBadge
               :tone="overview?.gitea.ok ? 'success' : 'warning'"
-              :label="overview?.gitea.ok ? '已连接' : (overview?.gitea.configured ? '异常' : '未配置')"
+              :label="overview?.gitea.ok ? '已连接' : overview?.gitea.configured ? '异常' : '未配置'"
             />
           </div>
           <p class="mt-1 truncate font-mono text-[11px] text-ink-subtle">
@@ -226,7 +220,7 @@ onMounted(() => {
             </span>
             <StatusBadge
               :tone="overview?.coolify.ok ? 'success' : 'warning'"
-              :label="overview?.coolify.ok ? '已连接' : (overview?.coolify.configured ? '异常' : '未配置')"
+              :label="overview?.coolify.ok ? '已连接' : overview?.coolify.configured ? '异常' : '未配置'"
             />
           </div>
           <p class="mt-1 truncate font-mono text-[11px] text-ink-subtle">
@@ -241,7 +235,7 @@ onMounted(() => {
               Traefik 路由探活
             </span>
             <StatusBadge
-              :tone="(overview?.apps.some((a) => a.health.ok)) ? 'success' : 'neutral'"
+              :tone="overview?.apps.some((a) => a.health.ok) ? 'success' : 'neutral'"
               :label="`${overview?.apps.filter((a) => a.health.ok).length ?? 0} / ${overview?.apps.length ?? 0} 在线`"
             />
           </div>
@@ -255,13 +249,12 @@ onMounted(() => {
     <!-- Managed PaaS Applications -->
     <div class="surface-card p-4 space-y-3">
       <div class="flex items-center justify-between">
-        <h4 class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">
-          纳管 PaaS 应用与实时交付状态
-        </h4>
+        <h4 class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">纳管 PaaS 应用与实时交付状态</h4>
       </div>
 
       <div v-if="!overview || overview.apps.length === 0" class="py-8 text-center text-xs text-ink-subtle">
-        暂无绑定 Gitea / Coolify / Traefik 的应用。请在「应用档案 → 编辑 GitOps 绑定」中配置 `gitea_repo`、`coolify_app_uuid` 或 `traefik_domain`。
+        暂无绑定 Gitea / Coolify / Traefik 的应用。请在「应用档案 → 编辑 GitOps 绑定」中配置
+        `gitea_repo`、`coolify_app_uuid` 或 `traefik_domain`。
       </div>
 
       <div v-else class="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -307,14 +300,10 @@ onMounted(() => {
           <!-- Recent Gitea Actions -->
           <div v-if="item.recent_actions.length > 0" class="space-y-1 border-t border-line/60 pt-2">
             <div class="text-[10px] font-medium text-ink-subtle">最近 Gitea Actions 运行</div>
-            <div
-              v-for="run in item.recent_actions"
-              :key="run.id"
-              class="flex items-center justify-between text-[11px]"
-            >
+            <div v-for="run in item.recent_actions" :key="run.id" class="flex items-center justify-between text-[11px]">
               <span class="truncate text-ink">{{ run.name }} ({{ run.head_branch }} · {{ run.head_sha }})</span>
               <StatusBadge
-                :tone="run.conclusion === 'success' ? 'success' : (run.status === 'running' ? 'info' : 'warning')"
+                :tone="run.conclusion === 'success' ? 'success' : run.status === 'running' ? 'info' : 'warning'"
                 :label="run.conclusion || run.status || 'unknown'"
               />
             </div>
@@ -368,9 +357,7 @@ onMounted(() => {
     <!-- Coolify Deployments List -->
     <div v-if="activeDeployAppUuid" class="surface-card p-4 space-y-2">
       <div class="flex items-center justify-between">
-        <h4 class="text-xs font-semibold text-ink-strong">
-          Coolify 部署记录 ({{ activeDeployAppUuid }})
-        </h4>
+        <h4 class="text-xs font-semibold text-ink-strong">Coolify 部署记录 ({{ activeDeployAppUuid }})</h4>
         <button type="button" class="btn btn-ghost btn-sm" @click="activeDeployAppUuid = ''">关闭</button>
       </div>
       <div v-if="deploymentsLoading" class="py-4 text-xs text-ink-subtle">加载中...</div>
@@ -388,10 +375,7 @@ onMounted(() => {
     </div>
 
     <!-- Admin Config Modal -->
-    <div
-      v-if="configModalOpen"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-    >
+    <div v-if="configModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div class="surface-card w-full max-w-lg space-y-4 p-5">
         <div class="flex items-center justify-between border-b border-line pb-2">
           <h3 class="text-sm font-semibold text-ink-strong">PaaS / GitOps 集成配置</h3>
@@ -404,7 +388,12 @@ onMounted(() => {
           </div>
           <div>
             <label class="mb-1 block text-ink-subtle">Gitea API Token</label>
-            <input v-model="configForm.gitea_token" type="password" class="input-field w-full" placeholder="留空或保持 ****** 不修改" />
+            <input
+              v-model="configForm.gitea_token"
+              type="password"
+              class="input-field w-full"
+              placeholder="留空或保持 ****** 不修改"
+            />
           </div>
           <div>
             <label class="mb-1 block text-ink-subtle">Coolify URL</label>
@@ -412,11 +401,20 @@ onMounted(() => {
           </div>
           <div>
             <label class="mb-1 block text-ink-subtle">Coolify API Token</label>
-            <input v-model="configForm.coolify_token" type="password" class="input-field w-full" placeholder="留空或保持 ****** 不修改" />
+            <input
+              v-model="configForm.coolify_token"
+              type="password"
+              class="input-field w-full"
+              placeholder="留空或保持 ****** 不修改"
+            />
           </div>
           <div>
             <label class="mb-1 block text-ink-subtle">Traefik API URL (可选)</label>
-            <input v-model="configForm.traefik_api_url" class="input-field w-full" placeholder="http://localhost:8080" />
+            <input
+              v-model="configForm.traefik_api_url"
+              class="input-field w-full"
+              placeholder="http://localhost:8080"
+            />
           </div>
         </div>
         <div v-if="testResult" class="rounded border border-line bg-surface-subtle p-2.5 text-[11px] space-y-1">
@@ -425,7 +423,12 @@ onMounted(() => {
           <div>Traefik: {{ testResult.traefik.ok ? '正常' : '未连接' }} — {{ testResult.traefik.detail }}</div>
         </div>
         <div class="flex items-center justify-end gap-2 pt-2">
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="testingConfig" @click="handleTestConnectivity">
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            :disabled="testingConfig"
+            @click="handleTestConnectivity"
+          >
             {{ testingConfig ? '测试中...' : '测试连通性' }}
           </button>
           <button type="button" class="btn btn-primary btn-sm" :disabled="savingConfig" @click="handleSaveConfig">

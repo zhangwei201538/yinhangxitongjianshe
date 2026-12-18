@@ -79,7 +79,11 @@ async function save(): Promise<void> {
     @close="emit('close')"
   >
     <form id="channel-form" class="space-y-3" @submit.prevent="save">
-      <div v-if="serverError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
+      <div
+        v-if="serverError"
+        role="alert"
+        class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger"
+      >
         {{ serverError }}
       </div>
       <div>
@@ -89,7 +93,7 @@ async function save(): Promise<void> {
           v-model.trim="form.name"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.name)"
-            :aria-describedby="errors.name ? 'channel-name-error' : undefined"
+          :aria-describedby="errors.name ? 'channel-name-error' : undefined"
         />
         <p v-if="errors.name" id="channel-name-error" role="alert" class="mt-1 text-status-danger">{{ errors.name }}</p>
       </div>
@@ -117,9 +121,11 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           placeholder="https://..."
           :aria-invalid="Boolean(errors.webhook_url)"
-            :aria-describedby="errors.webhook_url ? 'channel-webhook_url-error' : undefined"
+          :aria-describedby="errors.webhook_url ? 'channel-webhook_url-error' : undefined"
         />
-        <p v-if="errors.webhook_url" id="channel-webhook_url-error" role="alert" class="mt-1 text-status-danger">{{ errors.webhook_url }}</p>
+        <p v-if="errors.webhook_url" id="channel-webhook_url-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.webhook_url }}
+        </p>
       </div>
       <template v-if="form.channel_type === 'email'">
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -131,9 +137,11 @@ async function save(): Promise<void> {
               class="cyber-input mt-1 w-full rounded-control px-3 py-2"
               placeholder="smtp.example.com"
               :aria-invalid="Boolean(errors.smtp_host)"
-            :aria-describedby="errors.smtp_host ? 'channel-smtp_host-error' : undefined"
+              :aria-describedby="errors.smtp_host ? 'channel-smtp_host-error' : undefined"
             />
-            <p v-if="errors.smtp_host" id="channel-smtp_host-error" role="alert" class="mt-1 text-status-danger">{{ errors.smtp_host }}</p>
+            <p v-if="errors.smtp_host" id="channel-smtp_host-error" role="alert" class="mt-1 text-status-danger">
+              {{ errors.smtp_host }}
+            </p>
           </div>
           <div>
             <label class="text-ink-muted" for="channel-port">端口</label>
@@ -143,9 +151,11 @@ async function save(): Promise<void> {
               type="number"
               class="cyber-input mt-1 w-full rounded-control px-2 py-2"
               :aria-invalid="Boolean(errors.smtp_port)"
-            :aria-describedby="errors.smtp_port ? 'channel-smtp_port-error' : undefined"
+              :aria-describedby="errors.smtp_port ? 'channel-smtp_port-error' : undefined"
             />
-            <p v-if="errors.smtp_port" id="channel-smtp_port-error" role="alert" class="mt-1 text-status-danger">{{ errors.smtp_port }}</p>
+            <p v-if="errors.smtp_port" id="channel-smtp_port-error" role="alert" class="mt-1 text-status-danger">
+              {{ errors.smtp_port }}
+            </p>
           </div>
         </div>
         <div>
@@ -158,7 +168,9 @@ async function save(): Promise<void> {
             :aria-invalid="Boolean(errors.recipients)"
             :aria-describedby="errors.recipients ? 'channel-recipients-error' : undefined"
           />
-          <p v-if="errors.recipients" id="channel-recipients-error" role="alert" class="mt-1 text-status-danger">{{ errors.recipients }}</p>
+          <p v-if="errors.recipients" id="channel-recipients-error" role="alert" class="mt-1 text-status-danger">
+            {{ errors.recipients }}
+          </p>
         </div>
         <div>
           <label class="text-ink-muted" for="channel-sender">发件人地址 (sender)</label>
@@ -170,7 +182,9 @@ async function save(): Promise<void> {
             :aria-invalid="Boolean(errors.sender)"
             :aria-describedby="errors.sender ? 'channel-sender-error' : undefined"
           />
-          <p v-if="errors.sender" id="channel-sender-error" role="alert" class="mt-1 text-status-danger">{{ errors.sender }}</p>
+          <p v-if="errors.sender" id="channel-sender-error" role="alert" class="mt-1 text-status-danger">
+            {{ errors.sender }}
+          </p>
         </div>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div>
@@ -192,9 +206,7 @@ async function save(): Promise<void> {
               class="cyber-input mt-1 w-full rounded-control px-3 py-2"
               placeholder="••••••••"
             />
-            <p v-if="editing" class="mt-1 text-[11px] text-ink-subtle">
-              保持 ****** 表示不修改；清空并保存表示清除。
-            </p>
+            <p v-if="editing" class="mt-1 text-[11px] text-ink-subtle">保持 ****** 表示不修改；清空并保存表示清除。</p>
           </div>
         </div>
       </template>

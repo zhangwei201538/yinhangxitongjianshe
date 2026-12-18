@@ -1,4 +1,5 @@
 """REST API for 基础设施与运维中心 (bank-infra-ops)."""
+
 from __future__ import annotations
 
 import json
@@ -70,6 +71,42 @@ def _audit(db: Session, user: User, request: Request, action: str, target: str, 
     )
 
 
+def _infra_data_source(db: Session, host_total: int, host_online: int) -> tuple[str, bool]:
+    from backend.infra_ops.seed import DEMO_CLUSTERS, DEMO_DRILLS, DEMO_HOSTS, DEMO_MW_PARAMS, DEMO_POLICIES
+
+    seeded = 0
+    total = 0
+    hostnames = {row[0] for row in DEMO_HOSTS}
+    rows = db.query(InfraHost.hostname).all()
+    total += len(rows)
+    seeded += sum(1 for (name,) in rows if name in hostnames)
+    cluster_codes = {row[0] for row in DEMO_CLUSTERS}
+    rows = db.query(InfraCluster.code).all()
+    total += len(rows)
+    seeded += sum(1 for (code,) in rows if code in cluster_codes)
+    mw_keys = {(row[0], row[1], row[2], row[4], row[5]) for row in DEMO_MW_PARAMS}
+    for row in db.query(MiddlewareParam).all():
+        total += 1
+        cluster = db.get(InfraCluster, row.cluster_id)
+        code = cluster.code if cluster is not None else ""
+        if (code, row.component, row.instance, row.param_key, row.param_value) in mw_keys:
+            seeded += 1
+    policy_names = {row[1] for row in DEMO_POLICIES}
+    for (name,) in db.query(NetworkPolicy.name).all():
+        total += 1
+        seeded += int(name in policy_names)
+    drill_names = {row["name"] for row in DEMO_DRILLS}
+    for code, name in db.query(DrDrill.code, DrDrill.name).all():
+        total += 1
+        seeded += int(name in drill_names or code in {"DR-2026-001", "DR-2026-002"})
+    real = total - seeded
+    if seeded > 0 and real == 0:
+        return "seeded_demo", True
+    if seeded > 0 and real > 0:
+        return "mixed", True
+    return "live", False
+
+
 def _get_cluster(db: Session, cluster_id: int) -> InfraCluster:
     cluster = db.get(InfraCluster, cluster_id)
     if cluster is None:
@@ -88,6 +125,7 @@ def _loads(raw: Optional[str], fallback: Any) -> Any:
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
+
 
 class ClusterCreate(BaseModel):
     code: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
@@ -204,6 +242,7 @@ class NetworkPolicyUpdate(BaseModel):
 # ---------------------------------------------------------------------------
 # Serializers
 # ---------------------------------------------------------------------------
+
 
 def _serialize_cluster(cluster: InfraCluster, host_count: int = 0, online_count: int = 0) -> dict:
     return {
@@ -325,6 +364,7 @@ def _serialize_policy(row: NetworkPolicy) -> dict:
 # Clusters & overview
 # ---------------------------------------------------------------------------
 
+
 @router.get("/overview")
 def infra_overview(
     cluster_id: Optional[int] = Query(None),
@@ -346,6 +386,7 @@ def infra_overview(
     drill_q = db.query(DrDrill)
     if cluster_id is not None:
         drill_q = drill_q.filter(DrDrill.cluster_id == cluster_id)
+    data_source, demo_seeded = _infra_data_source(db, len(hosts), online)
     return {
         "hosts_total": len(hosts),
         "hosts_online": online,
@@ -354,30 +395,27 @@ def infra_overview(
         "key_alerts": key_alerts,
         "gateway_routes": policy_q.filter(NetworkPolicy.kind == "gateway").count(),
         "network_policies": policy_q.filter(NetworkPolicy.kind == "network").count(),
-        "middleware_params": db.query(MiddlewareParam).filter(
-            MiddlewareParam.cluster_id == cluster_id
-        ).count() if cluster_id is not None else db.query(MiddlewareParam).count(),
+        "middleware_params": db.query(MiddlewareParam).filter(MiddlewareParam.cluster_id == cluster_id).count()
+        if cluster_id is not None
+        else db.query(MiddlewareParam).count(),
         "drills_total": drill_q.count(),
         "drills_completed": drill_q.filter(DrDrill.status == "completed").count(),
+        "data_source": data_source,
+        "demo_seeded": demo_seeded,
     }
 
 
 @router.get("/clusters")
 def list_clusters(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
     clusters = db.query(InfraCluster).order_by(InfraCluster.id.asc()).all()
-    counts = dict(
-        db.query(InfraHost.cluster_id, func.count(InfraHost.id)).group_by(InfraHost.cluster_id).all()
-    )
+    counts = dict(db.query(InfraHost.cluster_id, func.count(InfraHost.id)).group_by(InfraHost.cluster_id).all())
     online_counts = dict(
         db.query(InfraHost.cluster_id, func.count(InfraHost.id))
         .filter(InfraHost.status == "online")
         .group_by(InfraHost.cluster_id)
         .all()
     )
-    return [
-        _serialize_cluster(c, int(counts.get(c.id, 0)), int(online_counts.get(c.id, 0)))
-        for c in clusters
-    ]
+    return [_serialize_cluster(c, int(counts.get(c.id, 0)), int(online_counts.get(c.id, 0))) for c in clusters]
 
 
 @router.post("/clusters", status_code=status.HTTP_201_CREATED)
@@ -401,6 +439,7 @@ def create_cluster(
 # Hosts & inspection
 # ---------------------------------------------------------------------------
 
+
 @router.get("/hosts")
 def list_hosts(
     cluster_id: Optional[int] = Query(None),
@@ -423,9 +462,7 @@ def list_hosts(
         query = query.filter(InfraHost.status == status_filter)
     if q and q.strip():
         like = f"%{q.strip()}%"
-        query = query.filter(
-            InfraHost.hostname.ilike(like) | InfraHost.ip.ilike(like) | InfraHost.role.ilike(like)
-        )
+        query = query.filter(InfraHost.hostname.ilike(like) | InfraHost.ip.ilike(like) | InfraHost.role.ilike(like))
     rows = query.order_by(InfraHost.cluster_id.asc(), InfraHost.id.asc()).all()
     return [_serialize_host(h) for h in rows]
 
@@ -590,7 +627,11 @@ def inspect_hosts_batch(
     for row in rows:
         db.refresh(row)
     _audit(
-        db, user, request, "INSPECT_HOSTS", f"cluster:{payload.cluster_id or 'selected'}",
+        db,
+        user,
+        request,
+        "INSPECT_HOSTS",
+        f"cluster:{payload.cluster_id or 'selected'}",
         f"巡检 {len(rows)} 台主机: " + ", ".join(f"{r.hostname}={r.status}" for r in rows),
     )
     return {"total": len(rows), "items": [_serialize_inspection(r) for r in rows]}
@@ -635,6 +676,7 @@ def list_inspections(
 # DR drills
 # ---------------------------------------------------------------------------
 
+
 @router.get("/dr-drills")
 def list_drills(
     cluster_id: Optional[int] = Query(None),
@@ -668,7 +710,9 @@ def create_drill(
         status="planned",
         target_rpo_seconds=payload.target_rpo_seconds,
         target_rto_seconds=payload.target_rto_seconds,
-        steps_json=json.dumps([{"name": s, "status": "pending", "at_seconds": None} for s in steps], ensure_ascii=False),
+        steps_json=json.dumps(
+            [{"name": s, "status": "pending", "at_seconds": None} for s in steps], ensure_ascii=False
+        ),
         note=payload.note.strip(),
         created_by=user.username,
         created_at=now,
@@ -676,7 +720,9 @@ def create_drill(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "CREATE_DR_DRILL", row.code, f"创建灾备演练 {row.name}，目标 RTO={row.target_rto_seconds}s")
+    _audit(
+        db, user, request, "CREATE_DR_DRILL", row.code, f"创建灾备演练 {row.name}，目标 RTO={row.target_rto_seconds}s"
+    )
     return _serialize_drill(row)
 
 
@@ -702,7 +748,9 @@ def execute_drill(
         step["status"] = "done"
         step["at_seconds"] = elapsed
     actual_rto = elapsed
-    actual_rpo = 0 if row.target_rpo_seconds == 0 else min(row.target_rpo_seconds, (row.id * 3) % (row.target_rpo_seconds + 1))
+    actual_rpo = (
+        0 if row.target_rpo_seconds == 0 else min(row.target_rpo_seconds, (row.id * 3) % (row.target_rpo_seconds + 1))
+    )
     row.status = "completed"
     row.steps_json = json.dumps(steps, ensure_ascii=False)
     row.actual_rto_seconds = actual_rto
@@ -713,7 +761,11 @@ def execute_drill(
     db.commit()
     db.refresh(row)
     _audit(
-        db, user, request, "EXECUTE_DR_DRILL", row.code,
+        db,
+        user,
+        request,
+        "EXECUTE_DR_DRILL",
+        row.code,
         f"执行灾备切换演练 {row.name}，实际 RTO={actual_rto}s，RPO={actual_rpo}s，目标 RTO={row.target_rto_seconds}s",
     )
     return _serialize_drill(row)
@@ -732,7 +784,13 @@ def rollback_drill(
     if row.status != "completed":
         raise HTTPException(status_code=409, detail="仅已完成的演练可执行回切")
     steps = _loads(row.steps_json, [])
-    steps.append({"name": "演练回切：恢复主集群并校验业务", "status": "done", "at_seconds": (steps[-1].get("at_seconds") or 0) + 15 if steps else 15})
+    steps.append(
+        {
+            "name": "演练回切：恢复主集群并校验业务",
+            "status": "done",
+            "at_seconds": (steps[-1].get("at_seconds") or 0) + 15 if steps else 15,
+        }
+    )
     row.steps_json = json.dumps(steps, ensure_ascii=False)
     row.status = "rolled_back"
     row.finished_at = utc_now()
@@ -745,6 +803,7 @@ def rollback_drill(
 # ---------------------------------------------------------------------------
 # Middleware parameters
 # ---------------------------------------------------------------------------
+
 
 def _validate_param_value(key: str, value: str) -> str:
     value = value.strip()
@@ -777,7 +836,9 @@ def list_params(
         query = query.filter(MiddlewareParam.component == component)
     if env:
         query = query.filter(MiddlewareParam.env == env)
-    rows = query.order_by(MiddlewareParam.cluster_id.asc(), MiddlewareParam.component.asc(), MiddlewareParam.id.asc()).all()
+    rows = query.order_by(
+        MiddlewareParam.cluster_id.asc(), MiddlewareParam.component.asc(), MiddlewareParam.id.asc()
+    ).all()
     return [_serialize_param(r) for r in rows]
 
 
@@ -813,7 +874,14 @@ def create_param(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "CREATE_MW_PARAM", f"{row.component}/{row.instance}/{row.param_key}", f"新增参数值 {row.param_value}{row.unit}")
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_MW_PARAM",
+        f"{row.component}/{row.instance}/{row.param_key}",
+        f"新增参数值 {row.param_value}{row.unit}",
+    )
     return _serialize_param(row)
 
 
@@ -843,7 +911,14 @@ def update_param(
     row.updated_by = user.username
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "UPDATE_MW_PARAM", f"{row.component}/{row.instance}/{row.param_key}", f"{old_value} → {row.param_value}{row.unit}；环境={row.env}")
+    _audit(
+        db,
+        user,
+        request,
+        "UPDATE_MW_PARAM",
+        f"{row.component}/{row.instance}/{row.param_key}",
+        f"{old_value} → {row.param_value}{row.unit}；环境={row.env}",
+    )
     return _serialize_param(row)
 
 
@@ -867,6 +942,7 @@ def delete_param(
 # ---------------------------------------------------------------------------
 # Network & gateway policies
 # ---------------------------------------------------------------------------
+
 
 def _validate_policy_fields(data: dict, existing: Optional[NetworkPolicy] = None) -> None:
     if "kind" in data and data["kind"] not in POLICY_KINDS:
@@ -911,7 +987,14 @@ def create_policy(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "CREATE_NETWORK_POLICY", row.name, f"{row.kind} {row.action} {row.source} → {row.destination}:{row.port or '*'} {row.protocol}")
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_NETWORK_POLICY",
+        row.name,
+        f"{row.kind} {row.action} {row.source} → {row.destination}:{row.port or '*'} {row.protocol}",
+    )
     return _serialize_policy(row)
 
 
@@ -935,7 +1018,9 @@ def update_policy(
     row.updated_by = user.username
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "UPDATE_NETWORK_POLICY", row.name, f"更新策略: {sorted(data.keys())}；enabled={row.enabled}")
+    _audit(
+        db, user, request, "UPDATE_NETWORK_POLICY", row.name, f"更新策略: {sorted(data.keys())}；enabled={row.enabled}"
+    )
     return _serialize_policy(row)
 
 

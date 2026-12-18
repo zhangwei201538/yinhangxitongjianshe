@@ -7,7 +7,7 @@ from backend.core.config import settings
 from backend.core.database import SessionLocal
 from backend.core.security import hash_password
 from backend.main import app
-from backend.models.bank_platform import AppPermission, Application
+from backend.models.bank_platform import Application, AppPermission
 from backend.models.models import User
 from backend.services.release_bundle_service import _redact_secrets_in_text, redact_change_doc
 

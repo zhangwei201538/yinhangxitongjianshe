@@ -42,10 +42,7 @@ const items = computed<Array<{ value: BankEnvScope; label: string; activeClass: 
     { value: 'prod', label: 'PROD', activeClass: 'env-pill-prod' },
   ]
   if (props.includeAll) {
-    return [
-      { value: 'all', label: '全部', activeClass: 'border-brand-600 bg-brand-600 text-white' },
-      ...base,
-    ]
+    return [{ value: 'all', label: '全部', activeClass: 'border-brand-600 bg-brand-600 text-white' }, ...base]
   }
   return base
 })
@@ -78,7 +75,10 @@ export type EnvSwitchValue = BankEnvScope | BankEnv
       "
       @click="selectEnv(item.value)"
     >
-      {{ item.label }}<span v-if="counts && counts[item.value] !== undefined" class="ml-1 tabular-mono">({{ counts[item.value] }})</span>
+      {{ item.label
+      }}<span v-if="counts && counts[item.value] !== undefined" class="ml-1 tabular-mono"
+        >({{ counts[item.value] }})</span
+      >
     </button>
   </div>
 </template>

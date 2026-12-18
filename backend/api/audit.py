@@ -132,6 +132,14 @@ def audit_stats(db: Session = Depends(get_db), _: User = Depends(require_admin))
     }
 
 
+@router.get("/verify")
+def verify_chain(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """Admin-only tamper-evident audit hash-chain verification."""
+    from backend.services.audit_service import verify_audit_chain
+
+    return verify_audit_chain(db)
+
+
 def _safe_csv_cell(val) -> str:
     """Prevent CSV formula injection in spreadsheet tools."""
     s = "" if val is None else str(val)
@@ -160,24 +168,28 @@ def _audit_csv_stream(
         )
         buf.write("\ufeff")  # UTF-8 BOM for Excel compatibility with Chinese characters
         writer = csv.writer(buf)
-        writer.writerow(["ID", "Time(UTC)", "Username", "Module", "Action", "Target", "Detail", "ClientIP", "Status", "AppID"])
+        writer.writerow(
+            ["ID", "Time(UTC)", "Username", "Module", "Action", "Target", "Detail", "ClientIP", "Status", "AppID"]
+        )
         yield buf.getvalue()
         buf.seek(0)
         buf.truncate(0)
 
         for r in rows:
-            writer.writerow([
-                r.id,
-                utc_iso_z(r.created_at) or "",
-                _safe_csv_cell(r.username),
-                _safe_csv_cell(r.module),
-                _safe_csv_cell(r.action),
-                _safe_csv_cell(r.target),
-                _safe_csv_cell(r.detail),
-                _safe_csv_cell(r.client_ip),
-                _safe_csv_cell(r.status),
-                r.app_id or "",
-            ])
+            writer.writerow(
+                [
+                    r.id,
+                    utc_iso_z(r.created_at) or "",
+                    _safe_csv_cell(r.username),
+                    _safe_csv_cell(r.module),
+                    _safe_csv_cell(r.action),
+                    _safe_csv_cell(r.target),
+                    _safe_csv_cell(r.detail),
+                    _safe_csv_cell(r.client_ip),
+                    _safe_csv_cell(r.status),
+                    r.app_id or "",
+                ]
+            )
             if buf.tell() > 32_768:
                 yield buf.getvalue()
                 buf.seek(0)

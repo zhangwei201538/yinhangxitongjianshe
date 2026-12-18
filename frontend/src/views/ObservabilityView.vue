@@ -65,7 +65,10 @@ function applyRouteSelection(): void {
   selectedAssetId.value = first ? first.id : null
 }
 
-watch(() => route.query.asset_id, () => applyRouteSelection())
+watch(
+  () => route.query.asset_id,
+  () => applyRouteSelection(),
+)
 watch(
   () => route.query.hostname,
   () => applyRouteSelection(),
@@ -100,7 +103,8 @@ async function loadNodeMetrics(): Promise<void> {
     if (!metricsLatest.isCurrent(token) || selectedAssetId.value !== assetId) return
     metricRows.value = rows
   } catch (error) {
-    if (metricsLatest.isCurrent(token) && selectedAssetId.value === assetId) metricError.value = (error as Error).message
+    if (metricsLatest.isCurrent(token) && selectedAssetId.value === assetId)
+      metricError.value = (error as Error).message
   } finally {
     if (metricsLatest.isCurrent(token)) metricLoading.value = false
   }
@@ -161,7 +165,8 @@ function matchesFilter(item: SystemLog): boolean {
   if (logFilter.hostname !== 'ALL' && item.hostname !== logFilter.hostname) return false
   if (logFilter.level !== 'ALL' && item.level !== logFilter.level) return false
   if (logFilter.service.trim() && item.service !== logFilter.service.trim()) return false
-  if (logFilter.keyword.trim() && !item.message.toLowerCase().includes(logFilter.keyword.trim().toLowerCase())) return false
+  if (logFilter.keyword.trim() && !item.message.toLowerCase().includes(logFilter.keyword.trim().toLowerCase()))
+    return false
   return true
 }
 
@@ -324,7 +329,10 @@ async function ingestLog(): Promise<void> {
   }
 }
 
-watch(() => [logFilter.hostname, logFilter.level], () => void loadLogs())
+watch(
+  () => [logFilter.hostname, logFilter.level],
+  () => void loadLogs(),
+)
 
 // Free-text filters debounce 300 ms so typing does not issue one request per key.
 let logFilterTimer: ReturnType<typeof setTimeout> | undefined
@@ -398,7 +406,11 @@ onBeforeUnmount(() => {
           <span v-if="selectedAsset" :class="telemetrySourceBadgeClass(selectedAsset.auth_type)">
             {{ telemetrySourceLabel(selectedAsset.auth_type) }}
           </span>
-          <select v-model.number="metricLimit" class="cyber-input rounded-control px-2 py-1 text-xs" aria-label="查询点数">
+          <select
+            v-model.number="metricLimit"
+            class="cyber-input rounded-control px-2 py-1 text-xs"
+            aria-label="查询点数"
+          >
             <option :value="30">最近 30 点</option>
             <option :value="60">最近 60 点</option>
             <option :value="120">最近 120 点</option>
@@ -412,7 +424,11 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div v-if="metricError" role="alert" class="mb-2 rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger">
+      <div
+        v-if="metricError"
+        role="alert"
+        class="mb-2 rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger"
+      >
         {{ metricError }}
       </div>
       <ChartPanel
@@ -431,28 +447,26 @@ onBeforeUnmount(() => {
           <span
             class="status-badge"
             :class="
-              logWsRevoked
-                ? 'status-badge-danger'
-                : logWsConnected
-                  ? 'status-badge-success'
-                  : 'status-badge-neutral'
+              logWsRevoked ? 'status-badge-danger' : logWsConnected ? 'status-badge-success' : 'status-badge-neutral'
             "
           >
-            {{
-              logWsRevoked
-                ? WS_SESSION_REVOKED_MESSAGE
-                : logWsConnected
-                  ? '实时推流中'
-                  : '重连中 / 未连接'
-            }}
+            {{ logWsRevoked ? WS_SESSION_REVOKED_MESSAGE : logWsConnected ? '实时推流中' : '重连中 / 未连接' }}
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <select v-model="logFilter.hostname" class="cyber-input rounded-control px-2.5 py-1 text-xs" aria-label="按主机筛选日志">
+          <select
+            v-model="logFilter.hostname"
+            class="cyber-input rounded-control px-2.5 py-1 text-xs"
+            aria-label="按主机筛选日志"
+          >
             <option value="ALL">全部主机</option>
             <option v-for="host in logHostOptions" :key="host" :value="host">{{ host }}</option>
           </select>
-          <select v-model="logFilter.level" class="cyber-input rounded-control px-2.5 py-1 text-xs" aria-label="按级别筛选日志">
+          <select
+            v-model="logFilter.level"
+            class="cyber-input rounded-control px-2.5 py-1 text-xs"
+            aria-label="按级别筛选日志"
+          >
             <option value="ALL">全部级别</option>
             <option value="INFO">INFO</option>
             <option value="WARN">WARN</option>
@@ -474,11 +488,7 @@ onBeforeUnmount(() => {
             @keyup.enter="flushLogFilters"
           />
           <button type="button" class="btn btn-primary btn-sm" @click="flushLogFilters">查询</button>
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm inline-flex items-center gap-1"
-            @click="toggleLogPause"
-          >
+          <button type="button" class="btn btn-secondary btn-sm inline-flex items-center gap-1" @click="toggleLogPause">
             <component :is="logPaused ? Play : Pause" class="h-3 w-3" aria-hidden="true" />
             {{ logPaused ? `恢复滚动${pendingPausedCount ? ` (${pendingPausedCount} 条待查看)` : ''}` : '暂停滚动' }}
           </button>
@@ -508,12 +518,21 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="logError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger">
+      <div
+        v-if="logError"
+        role="alert"
+        class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs text-status-danger"
+      >
         {{ logError }}
       </div>
 
-      <div class="h-80 space-y-1.5 overflow-y-auto rounded-card border border-line bg-surface-raised p-3 font-mono text-xs">
-        <div v-if="logPaused && pausedBuffer.length > 0" class="sticky top-0 -mx-1 mb-1 rounded-control border border-status-warning/40 bg-surface px-3 py-1 text-center text-[11px] text-status-warning shadow-card">
+      <div
+        class="h-80 space-y-1.5 overflow-y-auto rounded-card border border-line bg-surface-raised p-3 font-mono text-xs"
+      >
+        <div
+          v-if="logPaused && pausedBuffer.length > 0"
+          class="sticky top-0 -mx-1 mb-1 rounded-control border border-status-warning/40 bg-surface px-3 py-1 text-center text-[11px] text-status-warning shadow-card"
+        >
           滚动已暂停，新增 {{ pausedBuffer.length }} 条日志暂存中（上限 {{ PAUSED_BUFFER_LIMIT }} 条）
         </div>
         <div v-if="logLoading && logs.length === 0" class="animate-pulse py-10 text-center text-ink-muted">

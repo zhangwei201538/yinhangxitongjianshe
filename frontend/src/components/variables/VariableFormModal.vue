@@ -170,11 +170,7 @@ async function submitVariable(): Promise<void> {
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label class="mb-1 block text-xs font-medium text-ink-muted">粒度层级 *</label>
-          <select
-            v-model="form.level"
-            class="cyber-input w-full px-3 py-1.5 text-xs"
-            :disabled="Boolean(editingVar)"
-          >
+          <select v-model="form.level" class="cyber-input w-full px-3 py-1.5 text-xs" :disabled="Boolean(editingVar)">
             <option value="common">公共级 (common)</option>
             <option value="node">节点级 (node)</option>
           </select>

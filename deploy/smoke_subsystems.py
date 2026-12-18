@@ -392,6 +392,18 @@ def run(args: argparse.Namespace) -> int:
             aam_logout.status_code in (302, 303) and "aam_sso" not in client.jar(aam_netloc).store and (not logout_loc or logout_loc.startswith(dev_origin)),
             f"status={aam_logout.status_code} location={logout_loc[:160]} jars={list(client.jar(aam_netloc).store)}",
         )
+        # D-1: after AAM global logout every relying party's refresh is rejected (end-session binding).
+        for key in BUSINESS_KEYS:
+            business_origin = client.origin(apps[key])
+            after_logout = client.send(
+                business_origin, "POST", "/api/v1/auth/refresh", json={},
+                headers={"Origin": business_origin, "Content-Type": "application/json"},
+            )
+            checker.check(
+                f"[{key}] AAM 登出后本系统 refresh → 401",
+                after_logout.status_code == 401,
+                f"status={after_logout.status_code} body={after_logout.text[:120]}",
+            )
         # 重新取一个 authorize URL 验证已回登录页
         fresh = client.origin(apps["audit"])
         fresh_netloc = urlsplit(fresh).netloc

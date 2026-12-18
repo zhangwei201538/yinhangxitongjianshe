@@ -69,81 +69,343 @@ vi.mock('@/api/obsCollab', () => ({
 }))
 
 const clusters: infraApi.InfraCluster[] = [
-  { id: 1, code: 'CL-CORE', name: '核心账务集群', description: '账务批处理与核心数据库', region: '张江 / 亦庄', host_count: 2, online_count: 1 },
-  { id: 2, code: 'CL-PAY', name: '支付网关集群', description: '支付网关与开放接口', region: '张江 / 亦庄', host_count: 1, online_count: 1 },
+  {
+    id: 1,
+    code: 'CL-CORE',
+    name: '核心账务集群',
+    description: '账务批处理与核心数据库',
+    region: '张江 / 亦庄',
+    host_count: 2,
+    online_count: 1,
+  },
+  {
+    id: 2,
+    code: 'CL-PAY',
+    name: '支付网关集群',
+    description: '支付网关与开放接口',
+    region: '张江 / 亦庄',
+    host_count: 1,
+    online_count: 1,
+  },
 ]
 const hosts: infraApi.InfraHost[] = [
   {
-    id: 11, cluster_id: 1, hostname: 'core-batch-01', role: '核心批处理', ip: '10.20.32.21', port: 22, ssh_user: 'ops',
-    conn_timeout: 10, tofu_policy: 'record', idc: '张江', env: '生产', spec: '32C / 256G', os_info: 'Kylin V10',
-    key_state: 'trusted', fingerprint: 'b41e7c0d8a2f6935e1c4b7d0a9f26e33', latency_ms: 8, status: 'online',
-    cpu_usage: 46, mem_usage: 61, disk_usage: 58, last_inspected_at: '2026-12-17T00:00:00Z',
-    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-12-17T00:00:00Z',
+    id: 11,
+    cluster_id: 1,
+    hostname: 'core-batch-01',
+    role: '核心批处理',
+    ip: '10.20.32.21',
+    port: 22,
+    ssh_user: 'ops',
+    conn_timeout: 10,
+    tofu_policy: 'record',
+    idc: '张江',
+    env: '生产',
+    spec: '32C / 256G',
+    os_info: 'Kylin V10',
+    key_state: 'trusted',
+    fingerprint: 'b41e7c0d8a2f6935e1c4b7d0a9f26e33',
+    latency_ms: 8,
+    status: 'online',
+    cpu_usage: 46,
+    mem_usage: 61,
+    disk_usage: 58,
+    last_inspected_at: '2026-12-17T00:00:00Z',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-12-17T00:00:00Z',
   },
   {
-    id: 12, cluster_id: 1, hostname: 'cache-redis-01', role: '缓存集群', ip: '10.20.35.8', port: 22, ssh_user: 'ops',
-    conn_timeout: 10, tofu_policy: 'reject', idc: '张江', env: '生产', spec: '8C / 32G', os_info: 'Anolis 23',
-    key_state: 'expired', fingerprint: 'c95e0a47f3d18b6e27a4c0f9d5b81372', latency_ms: 5, status: 'degraded',
-    cpu_usage: 71, mem_usage: 84, disk_usage: 72, last_inspected_at: null, created_at: null, updated_at: null,
+    id: 12,
+    cluster_id: 1,
+    hostname: 'cache-redis-01',
+    role: '缓存集群',
+    ip: '10.20.35.8',
+    port: 22,
+    ssh_user: 'ops',
+    conn_timeout: 10,
+    tofu_policy: 'reject',
+    idc: '张江',
+    env: '生产',
+    spec: '8C / 32G',
+    os_info: 'Anolis 23',
+    key_state: 'expired',
+    fingerprint: 'c95e0a47f3d18b6e27a4c0f9d5b81372',
+    latency_ms: 5,
+    status: 'degraded',
+    cpu_usage: 71,
+    mem_usage: 84,
+    disk_usage: 72,
+    last_inspected_at: null,
+    created_at: null,
+    updated_at: null,
   },
 ]
 const infraOverview: infraApi.InfraOverview = {
-  hosts_total: 2, hosts_online: 1, hosts_degraded: 1, hosts_offline: 0, key_alerts: 1,
-  gateway_routes: 4, network_policies: 3, middleware_params: 1, drills_total: 1, drills_completed: 0,
+  hosts_total: 2,
+  hosts_online: 1,
+  hosts_degraded: 1,
+  hosts_offline: 0,
+  key_alerts: 1,
+  gateway_routes: 4,
+  network_policies: 3,
+  middleware_params: 1,
+  drills_total: 1,
+  drills_completed: 0,
 }
 const inspections: infraApi.HostInspection[] = [
-  { id: 31, host_id: 11, cluster_id: 1, hostname: 'core-batch-01', status: 'passed', summary: '巡检通过：连通性、SSH 指纹与资源水位均正常', metrics: { cpu_usage: 46, mem_usage: 61, disk_usage: 58 }, issues: [], inspected_by: 'admin', inspected_at: '2026-12-17T00:00:00Z' },
+  {
+    id: 31,
+    host_id: 11,
+    cluster_id: 1,
+    hostname: 'core-batch-01',
+    status: 'passed',
+    summary: '巡检通过：连通性、SSH 指纹与资源水位均正常',
+    metrics: { cpu_usage: 46, mem_usage: 61, disk_usage: 58 },
+    issues: [],
+    inspected_by: 'admin',
+    inspected_at: '2026-12-17T00:00:00Z',
+  },
 ]
 const drills: infraApi.DrDrill[] = [
   {
-    id: 21, code: 'DR-2026-001', cluster_id: 1, name: '核心账务同城双活切换演练', mode: 'switchover', status: 'planned',
-    target_rpo_seconds: 0, target_rto_seconds: 300, actual_rpo_seconds: null, actual_rto_seconds: null,
-    steps: [{ name: '冻结生产写入并校验主备数据一致性', status: 'pending', at_seconds: null }, { name: '切换 DNS / 负载均衡流量至灾备', status: 'pending', at_seconds: null }],
-    note: '待评审', created_by: 'admin', started_by: '', started_at: null, finished_at: null, created_at: '2026-12-16T00:00:00Z',
+    id: 21,
+    code: 'DR-2026-001',
+    cluster_id: 1,
+    name: '核心账务同城双活切换演练',
+    mode: 'switchover',
+    status: 'planned',
+    target_rpo_seconds: 0,
+    target_rto_seconds: 300,
+    actual_rpo_seconds: null,
+    actual_rto_seconds: null,
+    steps: [
+      { name: '冻结生产写入并校验主备数据一致性', status: 'pending', at_seconds: null },
+      { name: '切换 DNS / 负载均衡流量至灾备', status: 'pending', at_seconds: null },
+    ],
+    note: '待评审',
+    created_by: 'admin',
+    started_by: '',
+    started_at: null,
+    finished_at: null,
+    created_at: '2026-12-16T00:00:00Z',
   },
 ]
 const params: infraApi.MiddlewareParam[] = [
-  { id: 41, cluster_id: 1, component: 'Nginx', instance: 'core-gw-01', env: '生产', param_key: 'worker_connections', param_value: '8192', unit: '连接', risk_level: 'high', description: '单 worker 最大并发连接数', updated_by: 'admin', created_at: null, updated_at: '2026-12-17T00:00:00Z' },
+  {
+    id: 41,
+    cluster_id: 1,
+    component: 'Nginx',
+    instance: 'core-gw-01',
+    env: '生产',
+    param_key: 'worker_connections',
+    param_value: '8192',
+    unit: '连接',
+    risk_level: 'high',
+    description: '单 worker 最大并发连接数',
+    updated_by: 'admin',
+    created_at: null,
+    updated_at: '2026-12-17T00:00:00Z',
+  },
 ]
 const policies: infraApi.NetworkPolicy[] = [
-  { id: 51, cluster_id: 1, name: '核心区应用访问达梦主库', kind: 'network', source: '10.20.32.0/24', destination: '10.20.33.5', port: 5236, protocol: 'TCP', action: 'allow', priority: 10, tls_mode: '', enabled: true, description: '仅允许核心批处理网段访问', updated_by: 'admin', created_at: null, updated_at: null },
-  { id: 52, cluster_id: 1, name: 'batch.bank.internal 网关入口', kind: 'gateway', source: '0.0.0.0/0', destination: 'batch-scheduler:8082', port: 443, protocol: 'HTTPS', action: 'allow', priority: 100, tls_mode: '内部 CA · 自动续期', enabled: true, description: '', updated_by: 'admin', created_at: null, updated_at: null },
+  {
+    id: 51,
+    cluster_id: 1,
+    name: '核心区应用访问达梦主库',
+    kind: 'network',
+    source: '10.20.32.0/24',
+    destination: '10.20.33.5',
+    port: 5236,
+    protocol: 'TCP',
+    action: 'allow',
+    priority: 10,
+    tls_mode: '',
+    enabled: true,
+    description: '仅允许核心批处理网段访问',
+    updated_by: 'admin',
+    created_at: null,
+    updated_at: null,
+  },
+  {
+    id: 52,
+    cluster_id: 1,
+    name: 'batch.bank.internal 网关入口',
+    kind: 'gateway',
+    source: '0.0.0.0/0',
+    destination: 'batch-scheduler:8082',
+    port: 443,
+    protocol: 'HTTPS',
+    action: 'allow',
+    priority: 100,
+    tls_mode: '内部 CA · 自动续期',
+    enabled: true,
+    description: '',
+    updated_by: 'admin',
+    created_at: null,
+    updated_at: null,
+  },
 ]
 
 const overview: obsApi.ObsOverview = {
-  rules_total: 8, rules_enabled: 7, rules_firing: 3, rule_health_rate: 57.14, firing_by_severity: { P1: 2, P2: 1 },
-  routing_rules_enabled: 3, logs_total: 12, traces_total: 3, open_incidents: 1, wiki_docs: 1,
-  today_oncall: { id: 1, shift_date: '2026-12-17', day_label: '周四', primary_name: '周珂', secondary_name: '林默', phone_masked: '136****7731', shift_range: '09:00 – 次日 09:00', changed: false, change_note: '', changed_by: '', updated_at: null },
+  rules_total: 8,
+  rules_enabled: 7,
+  rules_firing: 3,
+  rule_health_rate: 57.14,
+  firing_by_severity: { P1: 2, P2: 1 },
+  routing_rules_enabled: 3,
+  logs_total: 12,
+  traces_total: 3,
+  open_incidents: 1,
+  wiki_docs: 1,
+  today_oncall: {
+    id: 1,
+    shift_date: '2026-12-17',
+    day_label: '周四',
+    primary_name: '周珂',
+    secondary_name: '林默',
+    phone_masked: '136****7731',
+    shift_range: '09:00 – 次日 09:00',
+    changed: false,
+    change_note: '',
+    changed_by: '',
+    updated_at: null,
+  },
 }
 const rules: obsApi.ObsAlertRule[] = [
-  { id: 61, code: 'R-CBS-P99', name: '核心账务 P99 延迟', target: 'CBS', metric: 'http_request_duration_seconds_p99', operator: '>', threshold: 300, unit: 'ms', duration_seconds: 300, severity: 'P1', enabled: true, state: 'firing', channels: ['钉钉', '企微'], last_fired_at: '2026-12-17T01:00:00Z', created_by: 'admin', created_at: null, updated_at: null },
-  { id: 62, code: 'R-DW-DISK', name: '数据仓库磁盘水位', target: 'DW', metric: 'node_filesystem_used_percent', operator: '>', threshold: 80, unit: '%', duration_seconds: 600, severity: 'P2', enabled: true, state: 'ok', channels: ['企微'], last_fired_at: null, created_by: 'admin', created_at: null, updated_at: null },
+  {
+    id: 61,
+    code: 'R-CBS-P99',
+    name: '核心账务 P99 延迟',
+    target: 'CBS',
+    metric: 'http_request_duration_seconds_p99',
+    operator: '>',
+    threshold: 300,
+    unit: 'ms',
+    duration_seconds: 300,
+    severity: 'P1',
+    enabled: true,
+    state: 'firing',
+    channels: ['钉钉', '企微'],
+    last_fired_at: '2026-12-17T01:00:00Z',
+    created_by: 'admin',
+    created_at: null,
+    updated_at: null,
+  },
+  {
+    id: 62,
+    code: 'R-DW-DISK',
+    name: '数据仓库磁盘水位',
+    target: 'DW',
+    metric: 'node_filesystem_used_percent',
+    operator: '>',
+    threshold: 80,
+    unit: '%',
+    duration_seconds: 600,
+    severity: 'P2',
+    enabled: true,
+    state: 'ok',
+    channels: ['企微'],
+    last_fired_at: null,
+    created_by: 'admin',
+    created_at: null,
+    updated_at: null,
+  },
 ]
 const routing: obsApi.ObsRoutingRule[] = [
-  { id: 71, name: 'P1 核心告警即时路由', match_severity: 'P1', match_target: '', channels: ['钉钉', '企微'], dedup_window_seconds: 120, enabled: true, description: '2 分钟内相同指纹去重', updated_by: 'admin', created_at: null, updated_at: null },
+  {
+    id: 71,
+    name: 'P1 核心告警即时路由',
+    match_severity: 'P1',
+    match_target: '',
+    channels: ['钉钉', '企微'],
+    dedup_window_seconds: 120,
+    enabled: true,
+    description: '2 分钟内相同指纹去重',
+    updated_by: 'admin',
+    created_at: null,
+    updated_at: null,
+  },
 ]
 const logEntries: obsApi.ObsLogEntry[] = [
-  { id: 81, ts: '2026-12-17T01:02:03Z', service: 'core-ledger', level: 'ERROR', message: 'TransactionTimeout: 转账交易 5s 超时', trace_id: 'tr-cbs-001', host: 'cbs-app-01' },
+  {
+    id: 81,
+    ts: '2026-12-17T01:02:03Z',
+    service: 'core-ledger',
+    level: 'ERROR',
+    message: 'TransactionTimeout: 转账交易 5s 超时',
+    trace_id: 'tr-cbs-001',
+    host: 'cbs-app-01',
+  },
 ]
 const traceSummary: obsApi.ObsTraceSummary[] = [
-  { trace_id: 'tr-cbs-001', root_service: 'mobile-bank', root_operation: 'POST /api/v1/transfer', status: 'error', duration_ms: 612, span_count: 2, started_at: '2026-12-17T01:02:03Z', services: ['mobile-bank', 'core-ledger'] },
+  {
+    trace_id: 'tr-cbs-001',
+    root_service: 'mobile-bank',
+    root_operation: 'POST /api/v1/transfer',
+    status: 'error',
+    duration_ms: 612,
+    span_count: 2,
+    started_at: '2026-12-17T01:02:03Z',
+    services: ['mobile-bank', 'core-ledger'],
+  },
 ]
 const traceDetail: obsApi.ObsTraceDetail = {
   ...traceSummary[0],
   spans: [
-    { id: 91, trace_id: 'tr-cbs-001', span_id: 'span-1', parent_span_id: '', service: 'mobile-bank', operation: 'POST /api/v1/transfer', status: 'error', duration_ms: 612, started_at: '2026-12-17T01:02:03Z', attributes: { 'http.status_code': 504 } },
-    { id: 92, trace_id: 'tr-cbs-001', span_id: 'span-2', parent_span_id: 'span-1', service: 'core-ledger', operation: 'ledger.transfer', status: 'error', duration_ms: 590, started_at: '2026-12-17T01:02:03.012Z', attributes: { pool: 'HikariPool-1' } },
+    {
+      id: 91,
+      trace_id: 'tr-cbs-001',
+      span_id: 'span-1',
+      parent_span_id: '',
+      service: 'mobile-bank',
+      operation: 'POST /api/v1/transfer',
+      status: 'error',
+      duration_ms: 612,
+      started_at: '2026-12-17T01:02:03Z',
+      attributes: { 'http.status_code': 504 },
+    },
+    {
+      id: 92,
+      trace_id: 'tr-cbs-001',
+      span_id: 'span-2',
+      parent_span_id: 'span-1',
+      service: 'core-ledger',
+      operation: 'ledger.transfer',
+      status: 'error',
+      duration_ms: 590,
+      started_at: '2026-12-17T01:02:03.012Z',
+      attributes: { pool: 'HikariPool-1' },
+    },
   ],
 }
 const oncall: obsApi.ObsOncallShift[] = [overview.today_oncall!]
 const incidentDetail: obsApi.ObsIncident = {
-  id: 101, code: 'INC-DEMO-014', title: '核心账务系统交易 P99 延迟突增', severity: 'P1', status: 'investigating',
+  id: 101,
+  code: 'INC-DEMO-014',
+  title: '核心账务系统交易 P99 延迟突增',
+  severity: 'P1',
+  status: 'investigating',
   summary: '核心账务转账链路 P99 由 180ms 升至 520ms，已定位为连接池参数变更并完成回滚。',
-  commander: '王砚', owner: '周珂', impact: ['手机银行转账'], systems: ['CBS', 'PCC'], alert_rule_id: 61,
-  created_by: 'admin', created_at: '2026-12-17T00:10:00Z', updated_at: '2026-12-17T01:00:00Z', resolved_at: null,
-  promoted_wiki_id: null, timeline_count: 2, responder_count: 2,
+  commander: '王砚',
+  owner: '周珂',
+  impact: ['手机银行转账'],
+  systems: ['CBS', 'PCC'],
+  alert_rule_id: 61,
+  created_by: 'admin',
+  created_at: '2026-12-17T00:10:00Z',
+  updated_at: '2026-12-17T01:00:00Z',
+  resolved_at: null,
+  promoted_wiki_id: null,
+  timeline_count: 2,
+  responder_count: 2,
   timeline: [
-    { id: 111, kind: 'system', actor: 'Prometheus', text: '规则「核心账务 P99 延迟」触发：P99 = 520ms，持续 5 分钟', created_at: '2026-12-17T00:10:00Z' },
+    {
+      id: 111,
+      kind: 'system',
+      actor: 'Prometheus',
+      text: '规则「核心账务 P99 延迟」触发：P99 = 520ms，持续 5 分钟',
+      created_at: '2026-12-17T00:10:00Z',
+    },
     { id: 112, kind: 'human', actor: '王砚', text: '认领事件并担任处置指挥', created_at: '2026-12-17T00:13:00Z' },
   ],
   responders: [
@@ -152,21 +414,43 @@ const incidentDetail: obsApi.ObsIncident = {
   ],
 }
 const wikiDoc: obsApi.ObsWikiDoc = {
-  id: 201, title: '核心账务系统应急手册（SOP）', category: 'sop', tags: ['CBS', 'P1'], summary: '覆盖交易超时与 P99 延迟突增的处置路径。',
-  content_md: '# 核心账务系统应急手册\n\n## 快速判断\n查看 cbs_tx_success_rate。', source_incident_id: null,
-  created_by: 'admin', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-10T00:00:00Z',
+  id: 201,
+  title: '核心账务系统应急手册（SOP）',
+  category: 'sop',
+  tags: ['CBS', 'P1'],
+  summary: '覆盖交易超时与 P99 延迟突增的处置路径。',
+  content_md: '# 核心账务系统应急手册\n\n## 快速判断\n查看 cbs_tx_success_rate。',
+  source_incident_id: null,
+  created_by: 'admin',
+  created_at: '2026-12-01T00:00:00Z',
+  updated_at: '2026-12-10T00:00:00Z',
 }
 const wikiDoc2: obsApi.ObsWikiDoc = {
-  id: 202, title: '支付清算降级与熔断预案', category: 'runbook', tags: ['PCC', '降级'], summary: '下游超时时的分级降级策略。',
-  content_md: '# 支付清算降级与熔断预案\n\n## 分级策略\n- L1：开启本地结果缓存', source_incident_id: null,
-  created_by: 'admin', created_at: '2026-12-02T00:00:00Z', updated_at: '2026-12-11T00:00:00Z',
+  id: 202,
+  title: '支付清算降级与熔断预案',
+  category: 'runbook',
+  tags: ['PCC', '降级'],
+  summary: '下游超时时的分级降级策略。',
+  content_md: '# 支付清算降级与熔断预案\n\n## 分级策略\n- L1：开启本地结果缓存',
+  source_incident_id: null,
+  created_by: 'admin',
+  created_at: '2026-12-02T00:00:00Z',
+  updated_at: '2026-12-11T00:00:00Z',
 }
 
 function authFor(role: Role) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const auth = useAuthStore()
-  const user: User = { id: 1, username: 'ops_zhang', full_name: '张伟', role, email: 'zhangwei@bank.internal', is_active: true, last_login_at: null }
+  const user: User = {
+    id: 1,
+    username: 'ops_zhang',
+    full_name: '张伟',
+    role,
+    email: 'zhangwei@bank.internal',
+    is_active: true,
+    last_login_at: null,
+  }
   auth.user = user
   return pinia
 }
@@ -223,7 +507,9 @@ describe('InfraOpsView 基础设施与运维中心', () => {
     expect(editBtn).toBeTruthy()
     await editBtn!.trigger('click')
     expect(wrapper.find('.bank-modal').text()).toContain('修改中间件参数')
-    const valueInput = wrapper.findAll('.bank-modal input').find((i) => (i.element as HTMLInputElement).value === '8192')
+    const valueInput = wrapper
+      .findAll('.bank-modal input')
+      .find((i) => (i.element as HTMLInputElement).value === '8192')
     expect(valueInput).toBeTruthy()
   })
 
@@ -233,13 +519,21 @@ describe('InfraOpsView 基础设施与运维中心', () => {
     await settle()
     expect(wrapper.find('[data-testid="infra-readonly-tip"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="add-host-btn"]').exists()).toBe(false)
-    expect(wrapper.findAll('button').some((b) => b.text() === '编辑' || b.text() === '移除' || b.text() === '巡检')).toBe(false)
+    expect(
+      wrapper.findAll('button').some((b) => b.text() === '编辑' || b.text() === '移除' || b.text() === '巡检'),
+    ).toBe(false)
     expect(wrapper.text()).toContain('core-batch-01')
   })
 
   it('灾备演练与网络策略页签可渲染并触发执行动作', async () => {
     const pinia = authFor('operator')
-    vi.mocked(infraApi.executeDrDrill).mockResolvedValue({ ...drills[0], status: 'completed', actual_rto_seconds: 118, actual_rpo_seconds: 0, started_by: 'ops_zhang' })
+    vi.mocked(infraApi.executeDrDrill).mockResolvedValue({
+      ...drills[0],
+      status: 'completed',
+      actual_rto_seconds: 118,
+      actual_rpo_seconds: 0,
+      started_by: 'ops_zhang',
+    })
     const wrapper = mount(InfraOpsView, { global: { plugins: [pinia] } })
     await settle()
     const drTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('灾备切换演练'))
@@ -290,7 +584,10 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     expect(wrapper.text()).toContain('P1 核心告警即时路由')
     expect(wrapper.text()).toContain('http_request_duration_seconds_p99')
 
-    const editRule = wrapper.findAll('.bank-table')[0].findAll('button').find((b) => b.text() === '编辑')
+    const editRule = wrapper
+      .findAll('.bank-table')[0]
+      .findAll('button')
+      .find((b) => b.text() === '编辑')
     expect(editRule).toBeTruthy()
     await editRule!.trigger('click')
     expect(wrapper.find('.bank-modal').text()).toContain('编辑告警阈值规则')
@@ -332,7 +629,10 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     expect(wrapper.text()).toContain('TransactionTimeout: 转账交易 5s 超时')
     expect(wrapper.text()).toContain('tr-cbs-001')
     expect(wrapper.text()).toContain('POST /api/v1/transfer')
-    const traceBtn = wrapper.findAll('.bank-table')[1].findAll('button').find((b) => b.text() === 'tr-cbs-001')
+    const traceBtn = wrapper
+      .findAll('.bank-table')[1]
+      .findAll('button')
+      .find((b) => b.text() === 'tr-cbs-001')
     expect(traceBtn).toBeTruthy()
     await traceBtn!.trigger('click')
     await settle()
@@ -348,7 +648,8 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
       ...wikiDoc,
       id: 210,
       title: 'Markdown 复盘文档',
-      content_md: '# 一级标题\n\n## 二级小节\n\n- 列表项一\n- **加粗列表项**\n\n<script>window.__wikiXss = 1</script>\n<img src=x onerror="window.__wikiXss = 2">',
+      content_md:
+        '# 一级标题\n\n## 二级小节\n\n- 列表项一\n- **加粗列表项**\n\n<script>window.__wikiXss = 1</script>\n<img src=x onerror="window.__wikiXss = 2">',
     }
     vi.mocked(obsApi.fetchObsWiki).mockResolvedValue([markdownDoc])
     const pinia = authFor('operator')
@@ -388,9 +689,29 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
   })
 
   it('D-2 追加处置进展、确认响应、添加响应人成功后均有明确提示', async () => {
-    vi.mocked(obsApi.addObsIncidentTimeline).mockResolvedValue({ id: 113, kind: 'human', actor: '张伟', text: '已回滚连接池配置', created_at: '2026-12-17T01:05:00Z' })
-    vi.mocked(obsApi.ackObsIncidentResponder).mockResolvedValue({ id: 122, name: '李维', role: '核心账务', team: '核心研发一组', state: 'acked', acked_at: '2026-12-17T01:06:00Z' })
-    vi.mocked(obsApi.addObsIncidentResponder).mockResolvedValue({ id: 123, name: '赵敏', role: '处置成员', team: '网络组', state: 'pending', acked_at: null })
+    vi.mocked(obsApi.addObsIncidentTimeline).mockResolvedValue({
+      id: 113,
+      kind: 'human',
+      actor: '张伟',
+      text: '已回滚连接池配置',
+      created_at: '2026-12-17T01:05:00Z',
+    })
+    vi.mocked(obsApi.ackObsIncidentResponder).mockResolvedValue({
+      id: 122,
+      name: '李维',
+      role: '核心账务',
+      team: '核心研发一组',
+      state: 'acked',
+      acked_at: '2026-12-17T01:06:00Z',
+    })
+    vi.mocked(obsApi.addObsIncidentResponder).mockResolvedValue({
+      id: 123,
+      name: '赵敏',
+      role: '处置成员',
+      team: '网络组',
+      state: 'pending',
+      acked_at: null,
+    })
     const pinia = authFor('operator')
     const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
     await settle()

@@ -1,8 +1,8 @@
 """Standalone FastAPI entrypoint for 可观测性与协同中心 (bank-observability-collab)."""
+
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-
 from pathlib import Path
 from typing import Optional
 
@@ -10,14 +10,26 @@ from fastapi import Depends, FastAPI
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from backend.api import alerts, apps, auth, cmdb, collaborations, dashboard, observability, permissions, pipelines, system, wiki
+from backend.api import (
+    alerts,
+    apps,
+    auth,
+    cmdb,
+    collaborations,
+    dashboard,
+    observability,
+    permissions,
+    pipelines,
+    system,
+    wiki,
+)
 from backend.core.config import settings
 from backend.core.database import SessionLocal, get_db, init_db
 from backend.models.models import User
 from backend.obs_collab.router import router as obs_router
 from backend.obs_collab.seed import seed_obs_demo
 from backend.services.seed_service import seed_initial_data
-from backend.services.subsystem_hosting import install_subsystem_frontend, install_subsystem_http
+from backend.services.subsystem_hosting import api_docs_kwargs, install_subsystem_frontend, install_subsystem_http
 
 
 @asynccontextmanager
@@ -44,6 +56,7 @@ def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
             "以及并入的旧总览 / 监控协同 / 业务 Wiki / 告警与可观测页面；通过 AAM OIDC/PKCE 登录并执行 RBAC 鉴权。"
         ),
         lifespan=lifespan,
+        **api_docs_kwargs(),
     )
     install_subsystem_http(instance)
     instance.include_router(auth.router, prefix=settings.API_PREFIX)

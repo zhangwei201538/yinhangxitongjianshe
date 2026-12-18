@@ -53,7 +53,15 @@ const ui = useUiStore()
 const { isSimulationRegistry } = useCapabilities()
 
 function parseHubTab(raw: unknown): HubTab {
-  if (raw === 'variables' || raw === 'pipelines' || raw === 'pipeline' || raw === 'bundles' || raw === 'records' || raw === 'paas' || raw === 'legacy') {
+  if (
+    raw === 'variables' ||
+    raw === 'pipelines' ||
+    raw === 'pipeline' ||
+    raw === 'bundles' ||
+    raw === 'records' ||
+    raw === 'paas' ||
+    raw === 'legacy'
+  ) {
     if (raw === 'pipeline') return 'pipelines'
     if (raw === 'records') return 'bundles'
     return raw
@@ -195,9 +203,10 @@ async function loadBundlesAndRuns(): Promise<void> {
     bundles.value = bList as BundleDetailLike[]
     pipelineRuns.value = rList
     if (bList.length > 0) {
-      const targetId = selectedBundle.value?.id && bList.some((b) => b.id === selectedBundle.value?.id)
-        ? selectedBundle.value.id
-        : bList[0].id
+      const targetId =
+        selectedBundle.value?.id && bList.some((b) => b.id === selectedBundle.value?.id)
+          ? selectedBundle.value.id
+          : bList[0].id
       await openBundleDetail(targetId)
     } else {
       selectedBundle.value = null
@@ -242,7 +251,10 @@ async function handleRunSecondaryDiff(): Promise<void> {
       change_doc: diffForm.change_doc,
       target_env: diffForm.target_env,
     })) as unknown as QaSecondaryDiffReport
-    ui.notify(`测试文档二次比对完成：${diffReport.value.verdict}`, diffReport.value.verdict === 'BLOCK' ? 'error' : 'success')
+    ui.notify(
+      `测试文档二次比对完成：${diffReport.value.verdict}`,
+      diffReport.value.verdict === 'BLOCK' ? 'error' : 'success',
+    )
   } catch (err) {
     ui.notify((err as Error).message || '执行测试文档二次比对失败', 'error')
   } finally {
@@ -430,7 +442,12 @@ watch(
           v-if="diffMode === 'ai-audit'"
           :initial-service="reauditTarget.service"
           :initial-pipeline="reauditTarget.pipeline"
-          @open-history="activeTab = 'bundles'; bundleMode = 'audits'"
+          @open-history="
+            () => {
+              activeTab = 'bundles'
+              bundleMode = 'audits'
+            }
+          "
         />
         <ReleaseKnowledgePanel v-else-if="diffMode === 'knowledge'" />
 

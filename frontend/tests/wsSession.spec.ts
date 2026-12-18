@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  parseWsSessionRevoked,
-  shouldReconnectWs,
-  WS_SESSION_REVOKED_CODE,
-  wsCloseMessage,
-} from '@/utils/wsSession'
+import { parseWsSessionRevoked, shouldReconnectWs, WS_SESSION_REVOKED_CODE, wsCloseMessage } from '@/utils/wsSession'
 
 describe('WebSocket session close handling', () => {
   it('shows the revocation message for 4410', () => {

@@ -1,4 +1,5 @@
 """REST API for 可观测性与协同中心 (bank-observability-collab)."""
+
 from __future__ import annotations
 
 import json
@@ -85,6 +86,7 @@ def _check_finite(value: float, label: str) -> float:
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
+
 
 class RuleCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=160)
@@ -215,6 +217,7 @@ class WikiUpdate(BaseModel):
 # ---------------------------------------------------------------------------
 # Serializers
 # ---------------------------------------------------------------------------
+
 
 def _serialize_rule(row: ObsAlertRule) -> dict:
     return {
@@ -364,8 +367,43 @@ def _serialize_wiki(row: ObsWikiDoc) -> dict:
 # Overview
 # ---------------------------------------------------------------------------
 
+
 @router.get("/overview")
 def obs_overview(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    from backend.obs_collab.seed import DEMO_LOGS, DEMO_ROUTING, DEMO_RULES, DEMO_TRACES, DEMO_WIKI
+
+    seeded = 0
+    total = 0
+    rule_codes = {row[0] for row in DEMO_RULES}
+    for (code,) in db.query(ObsAlertRule.code).all():
+        total += 1
+        seeded += int(code in rule_codes)
+    routing_names = {row[0] for row in DEMO_ROUTING}
+    for (name,) in db.query(ObsRoutingRule.name).all():
+        total += 1
+        seeded += int(name in routing_names)
+    demo_log_keys = {(row[0], row[2], row[3]) for row in DEMO_LOGS}
+    for row in db.query(ObsLogEntry).all():
+        total += 1
+        seeded += int((row.service, row.message, row.trace_id) in demo_log_keys)
+    trace_ids = set(DEMO_TRACES)
+    for trace_id in {row[0] for row in db.query(ObsTraceSpan.trace_id).distinct().all()}:
+        total += 1
+        seeded += int(trace_id in trace_ids)
+    wiki_titles = {row["title"] for row in DEMO_WIKI}
+    for (title,) in db.query(ObsWikiDoc.title).all():
+        total += 1
+        seeded += int(title in wiki_titles)
+    for (code,) in db.query(ObsIncident.code).all():
+        total += 1
+        seeded += int(code == "INC-DEMO-014")
+    real = total - seeded
+    if seeded > 0 and real == 0:
+        data_source, demo_seeded = "seeded_demo", True
+    elif seeded > 0 and real > 0:
+        data_source, demo_seeded = "mixed", True
+    else:
+        data_source, demo_seeded = "live", False
     rules = db.query(ObsAlertRule).all()
     enabled = [r for r in rules if r.enabled]
     firing = [r for r in enabled if r.state == "firing"]
@@ -389,12 +427,15 @@ def obs_overview(db: Session = Depends(get_db), _user: User = Depends(get_curren
         "open_incidents": open_incidents,
         "wiki_docs": db.query(ObsWikiDoc).count(),
         "today_oncall": _serialize_oncall(shift) if shift else None,
+        "data_source": data_source,
+        "demo_seeded": demo_seeded,
     }
 
 
 # ---------------------------------------------------------------------------
 # Alert rules & routing rules
 # ---------------------------------------------------------------------------
+
 
 def _validate_rule_fields(data: dict) -> None:
     if "severity" in data and data["severity"] not in SEVERITIES:
@@ -443,7 +484,14 @@ def create_rule(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "CREATE_ALERT_RULE", row.code, f"新增阈值规则 {row.name}: {row.metric} {row.operator} {row.threshold}{row.unit}")
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_ALERT_RULE",
+        row.code,
+        f"新增阈值规则 {row.name}: {row.metric} {row.operator} {row.threshold}{row.unit}",
+    )
     return _serialize_rule(row)
 
 
@@ -471,7 +519,14 @@ def update_rule(
         row.state = "ok"
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "UPDATE_ALERT_RULE", row.code, f"更新规则 {row.name}: enabled={row.enabled}, threshold={row.threshold}{row.unit}")
+    _audit(
+        db,
+        user,
+        request,
+        "UPDATE_ALERT_RULE",
+        row.code,
+        f"更新规则 {row.name}: enabled={row.enabled}, threshold={row.threshold}{row.unit}",
+    )
     return _serialize_rule(row)
 
 
@@ -532,9 +587,7 @@ def evaluate_rule(
     incident = None
     if firing and payload.create_incident:
         existing = (
-            db.query(ObsIncident)
-            .filter(ObsIncident.alert_rule_id == row.id, ObsIncident.status != "resolved")
-            .first()
+            db.query(ObsIncident).filter(ObsIncident.alert_rule_id == row.id, ObsIncident.status != "resolved").first()
         )
         if existing is not None:
             incident = existing
@@ -543,7 +596,10 @@ def evaluate_rule(
                 db,
                 title=f"{row.name}（{row.target}）",
                 severity=row.severity,
-                summary=f"规则 {row.code} 触发：{row.metric} 当前值 {value}{row.unit} {row.operator} 阈值 {row.threshold}{row.unit}",
+                summary=(
+                    f"规则 {row.code} 触发：{row.metric} 当前值 {value}{row.unit} "
+                    f"{row.operator} 阈值 {row.threshold}{row.unit}"
+                ),
                 commander=user.username,
                 owner="",
                 impact=[],
@@ -555,7 +611,11 @@ def evaluate_rule(
             db.commit()
             db.refresh(incident)
     _audit(
-        db, user, request, "EVALUATE_ALERT_RULE", row.code,
+        db,
+        user,
+        request,
+        "EVALUATE_ALERT_RULE",
+        row.code,
         f"指标 {row.metric}={value}{row.unit}，状态={row.state}，命中路由={[r['name'] for r in matched_routing]}",
     )
     return {
@@ -597,7 +657,14 @@ def create_routing_rule(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "CREATE_ROUTING_RULE", row.name, f"匹配 severity={row.match_severity or '*'} target={row.match_target or '*'} → {channels}")
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_ROUTING_RULE",
+        row.name,
+        f"匹配 severity={row.match_severity or '*'} target={row.match_target or '*'} → {channels}",
+    )
     return _serialize_routing(row)
 
 
@@ -649,6 +716,7 @@ def delete_routing_rule(
 # Logs & traces
 # ---------------------------------------------------------------------------
 
+
 @router.get("/logs")
 def search_logs(
     service: Optional[str] = Query(None),
@@ -683,8 +751,12 @@ def ingest_log(
     if level not in LOG_LEVELS:
         raise HTTPException(status_code=400, detail="日志级别只能是 DEBUG / INFO / WARN / ERROR / CRITICAL")
     row = ObsLogEntry(
-        service=payload.service.strip(), level=level, message=payload.message,
-        trace_id=payload.trace_id.strip(), host=payload.host.strip(), ts=utc_now(),
+        service=payload.service.strip(),
+        level=level,
+        message=payload.message,
+        trace_id=payload.trace_id.strip(),
+        host=payload.host.strip(),
+        ts=utc_now(),
     )
     db.add(row)
     db.commit()
@@ -704,9 +776,14 @@ def ingest_span(
     if duration < 0:
         raise HTTPException(status_code=400, detail="Span 耗时不能为负")
     row = ObsTraceSpan(
-        trace_id=payload.trace_id, span_id=payload.span_id, parent_span_id=payload.parent_span_id,
-        service=payload.service, operation=payload.operation, status=payload.status,
-        duration_ms=duration, started_at=utc_now(),
+        trace_id=payload.trace_id,
+        span_id=payload.span_id,
+        parent_span_id=payload.parent_span_id,
+        service=payload.service,
+        operation=payload.operation,
+        status=payload.status,
+        duration_ms=duration,
+        started_at=utc_now(),
         attributes_json=json.dumps(payload.attributes, ensure_ascii=False, default=str)[:16000],
     )
     db.add(row)
@@ -772,6 +849,7 @@ def get_trace(trace_id: str, db: Session = Depends(get_db), _user: User = Depend
 # On-call roster
 # ---------------------------------------------------------------------------
 
+
 @router.get("/oncall")
 def list_oncall(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
     rows = db.query(ObsOncallShift).order_by(ObsOncallShift.shift_date.asc()).all()
@@ -803,13 +881,24 @@ def upsert_oncall(
     row.changed_by = user.username
     db.commit()
     db.refresh(row)
-    _audit(db, user, request, "UPDATE_ONCALL", row.shift_date, f"{'新增' if created else '换班'}：主值班={row.primary_name}，备值班={row.secondary_name}，备注={row.change_note}")
+    _audit(
+        db,
+        user,
+        request,
+        "UPDATE_ONCALL",
+        row.shift_date,
+        (
+            f"{'新增' if created else '换班'}：主值班={row.primary_name}，"
+            f"备值班={row.secondary_name}，备注={row.change_note}"
+        ),
+    )
     return _serialize_oncall(row)
 
 
 # ---------------------------------------------------------------------------
 # Incidents & responders
 # ---------------------------------------------------------------------------
+
 
 def _create_incident_row(
     db: Session,
@@ -847,8 +936,11 @@ def _create_incident_row(
     db.flush()
     db.add(
         ObsIncidentTimeline(
-            incident_id=row.id, kind="system", actor=username,
-            text=f"事件已创建：{row.title}（{row.severity}）", created_at=now,
+            incident_id=row.id,
+            kind="system",
+            actor=username,
+            text=f"事件已创建：{row.title}（{row.severity}）",
+            created_at=now,
         )
     )
     added: set[str] = set()
@@ -859,7 +951,8 @@ def _create_incident_row(
         added.add(name)
         db.add(
             ObsIncidentResponder(
-                incident_id=row.id, name=name,
+                incident_id=row.id,
+                name=name,
                 role=str(spec.get("role") or "处置成员")[:64],
                 team=str(spec.get("team") or "")[:64],
                 state="pending",
@@ -868,7 +961,12 @@ def _create_incident_row(
     if username not in added:
         db.add(
             ObsIncidentResponder(
-                incident_id=row.id, name=username, role="事件发起人", team="", state="acked", acked_at=now,
+                incident_id=row.id,
+                name=username,
+                role="事件发起人",
+                team="",
+                state="acked",
+                acked_at=now,
             )
         )
     db.flush()
@@ -902,10 +1000,16 @@ def create_incident(
         raise HTTPException(status_code=404, detail="关联的告警规则不存在")
     row = _create_incident_row(
         db,
-        title=payload.title, severity=payload.severity, summary=payload.summary,
-        commander=payload.commander, owner=payload.owner, impact=payload.impact,
-        systems=payload.systems, alert_rule_id=payload.alert_rule_id,
-        responders=payload.responders, username=user.username,
+        title=payload.title,
+        severity=payload.severity,
+        summary=payload.summary,
+        commander=payload.commander,
+        owner=payload.owner,
+        impact=payload.impact,
+        systems=payload.systems,
+        alert_rule_id=payload.alert_rule_id,
+        responders=payload.responders,
+        username=user.username,
     )
     db.commit()
     db.refresh(row)
@@ -950,8 +1054,11 @@ def update_incident_status(
         label = {"open": "重新打开", "investigating": "进入处置中", "resolved": "确认恢复并关闭"}[new_status]
         db.add(
             ObsIncidentTimeline(
-                incident_id=row.id, kind="system", actor=user.username,
-                text=f"事件状态由 {old_status} 变更为 {new_status}（{label}）", created_at=now,
+                incident_id=row.id,
+                kind="system",
+                actor=user.username,
+                text=f"事件状态由 {old_status} 变更为 {new_status}（{label}）",
+                created_at=now,
             )
         )
     db.commit()
@@ -992,8 +1099,11 @@ def add_incident_responder(
     if row is None:
         raise HTTPException(status_code=404, detail="应急事件不存在")
     responder = ObsIncidentResponder(
-        incident_id=row.id, name=payload.name.strip(), role=payload.role.strip() or "处置成员",
-        team=payload.team.strip(), state="pending",
+        incident_id=row.id,
+        name=payload.name.strip(),
+        role=payload.role.strip() or "处置成员",
+        team=payload.team.strip(),
+        state="pending",
     )
     db.add(responder)
     db.commit()
@@ -1021,8 +1131,11 @@ def ack_incident_responder(
         row.updated_at = now
         db.add(
             ObsIncidentTimeline(
-                incident_id=row.id, kind="human", actor=user.username,
-                text=f"{responder.name}（{responder.role}）已确认响应并加入处置", created_at=now,
+                incident_id=row.id,
+                kind="human",
+                actor=user.username,
+                text=f"{responder.name}（{responder.role}）已确认响应并加入处置",
+                created_at=now,
             )
         )
     db.commit()
@@ -1047,7 +1160,11 @@ def promote_incident_to_wiki(
         existing = db.get(ObsWikiDoc, row.promoted_wiki_id)
         if existing is not None:
             response.status_code = status.HTTP_200_OK
-            return {"incident": _serialize_incident(row, detail=True), "wiki_doc": _serialize_wiki(existing), "created": False}
+            return {
+                "incident": _serialize_incident(row, detail=True),
+                "wiki_doc": _serialize_wiki(existing),
+                "created": False,
+            }
     body = payload or PromoteWikiBody()
     now = utc_now()
     title = (body.title or f"[故障复盘] {row.title}").strip()[:200]
@@ -1095,8 +1212,11 @@ def promote_incident_to_wiki(
     row.updated_at = now
     db.add(
         ObsIncidentTimeline(
-            incident_id=row.id, kind="system", actor=user.username,
-            text=f"已沉淀为 Wiki 复盘文档 #{doc.id}《{doc.title}》", created_at=now,
+            incident_id=row.id,
+            kind="system",
+            actor=user.username,
+            text=f"已沉淀为 Wiki 复盘文档 #{doc.id}《{doc.title}》",
+            created_at=now,
         )
     )
     db.commit()
@@ -1110,6 +1230,7 @@ def promote_incident_to_wiki(
 # ---------------------------------------------------------------------------
 # Wiki docs
 # ---------------------------------------------------------------------------
+
 
 def _validate_wiki_fields(data: dict) -> None:
     if "category" in data and data["category"] is not None and data["category"] not in WIKI_CATEGORIES:
@@ -1130,7 +1251,9 @@ def list_wiki(
         q = q.filter(ObsWikiDoc.category == category)
     if query and query.strip():
         like = f"%{query.strip()}%"
-        q = q.filter(or_(ObsWikiDoc.title.ilike(like), ObsWikiDoc.summary.ilike(like), ObsWikiDoc.content_md.ilike(like)))
+        q = q.filter(
+            or_(ObsWikiDoc.title.ilike(like), ObsWikiDoc.summary.ilike(like), ObsWikiDoc.content_md.ilike(like))
+        )
     rows = q.order_by(ObsWikiDoc.updated_at.desc(), ObsWikiDoc.id.desc()).all()
     return [_serialize_wiki(r) for r in rows]
 

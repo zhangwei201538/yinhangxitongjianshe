@@ -150,7 +150,7 @@ def _settled(client: TestClient, headers: dict, run_id: int) -> dict:
 
 def _three_roles(app_id: int, suffix: str) -> tuple[str, str, str]:
     names = (f"live_dev_{suffix}", f"live_qa_{suffix}", f"live_ops_{suffix}")
-    for name, role, envs in zip(names, ("dev", "qa", "ops"), ("dev,preprod", "preprod", "preprod,prod")):
+    for name, role, envs in zip(names, ("dev", "qa", "ops"), ("dev,preprod", "preprod", "preprod,prod"), strict=False):
         _grant(app_id, _create_user(name), role, envs)
     return names
 

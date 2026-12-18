@@ -53,11 +53,7 @@ describe('channel config construction', () => {
       secret: CHANNEL_MASK,
       extra_unknown_key: 'keep-me',
     }
-    const config = buildChannelConfig(
-      'dingtalk',
-      base,
-      formValues({ webhook_url: CHANNEL_MASK, secret: CHANNEL_MASK }),
-    )
+    const config = buildChannelConfig('dingtalk', base, formValues({ webhook_url: CHANNEL_MASK, secret: CHANNEL_MASK }))
     expect(config).toEqual({
       webhook_url: CHANNEL_MASK,
       secret: CHANNEL_MASK,

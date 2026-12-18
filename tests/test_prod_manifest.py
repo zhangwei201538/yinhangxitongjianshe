@@ -1,0 +1,96 @@
+"""D-9: production deployment manifest is versioned and secret-free."""
+
+import importlib.util
+import py_compile
+from pathlib import Path
+
+
+def _load_script(rel: str):
+    spec = importlib.util.spec_from_file_location(Path(rel).stem, ROOT / rel)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+ROOT = Path(__file__).resolve().parent.parent
+PROD = ROOT / "deploy" / "prod"
+
+
+def test_prod_manifest_files_are_complete_and_generated_artifacts_absent():
+    required = {
+        "render_standalone_prod.py",
+        "Caddyfile.template",
+        "deploy_standalone.py",
+        "update_env_standalone.py",
+        "verify_standalone_https.py",
+        "demo_topup.py",
+        "run_demo_topup.py",
+        "verify_demo_data_https.py",
+        "README.md",
+    }
+    assert required <= {p.name for p in PROD.iterdir() if p.is_file()}
+    assert not list(PROD.glob("docker-compose.prod.*.yml"))
+    assert not list(PROD.glob("*.tar.gz"))
+    template = (PROD / "Caddyfile.template").read_text(encoding="utf-8")
+    assert "{{SUBDOMAIN}}" in template
+    assert template.count("reverse_proxy 127.0.0.1:818") == 5
+    assert "redir https://aam.{{SUBDOMAIN}}{uri} permanent" in template
+    for script in required:
+        if script.endswith(".py"):
+            py_compile.compile(str(PROD / script), doraise=True)
+            text = (PROD / script).read_text(encoding="utf-8")
+            for forbidden in ("154.217.234.188", "xiaolizi.zgywz.top"):
+                assert forbidden not in text, (script, forbidden)
+            for secret in ("dev-hub-secret-2026", "infra-ops-secret-2026", "obs-collab-secret-2026"):
+                assert secret not in text
+
+
+def test_cd_scripts_are_parameterized_and_refuse_placeholder_hosts():
+    for name in (
+        "deploy_standalone.py",
+        "update_env_standalone.py",
+        "verify_standalone_https.py",
+        "verify_demo_data_https.py",
+    ):
+        text = (PROD / name).read_text(encoding="utf-8")
+        assert "AETHER_DOMAIN" in text, name
+        assert 'DOMAIN = "example.invalid"' not in text, name
+        assert 'HOST = "example.invalid"' not in text, name
+    deploy = (PROD / "deploy_standalone.py").read_text(encoding="utf-8")
+    assert "AETHER_HOST" in deploy and "AETHER_HOST_FP" in deploy and "AETHER_SHA" in deploy
+    assert "AutoAddPolicy" not in deploy
+    assert "aether-main-9608334.tar.gz" not in deploy
+    update_env = (PROD / "update_env_standalone.py").read_text(encoding="utf-8")
+    assert "AETHER_ENV_PATH" in update_env
+    assert "example.invalid is refused" in update_env
+
+
+def test_render_prod_adds_jwks_loopback_ports_secret_placeholders_and_caddy(tmp_path):
+    mod = _load_script("deploy/prod/render_standalone_prod.py")
+    result = mod.render(ROOT / "docker-compose.yml", tmp_path, "example.invalid", "TEST", write=True)
+    assert (tmp_path / "docker-compose.prod.TEST.yml").is_file()
+    caddy = (tmp_path / "Caddyfile.new").read_text(encoding="utf-8")
+    assert "{{SUBDOMAIN}}" not in caddy
+    assert "aam.example.invalid" in caddy and "redir https://aam.example.invalid{uri} permanent" in caddy
+    services = result["services"]
+    assert "traefik" not in services
+    assert services["aether-api"]["ports"] == ["127.0.0.1:8000:8000"]
+    for name, port in (
+        ("aam-portal", 8181),
+        ("dev-release-hub", 8182),
+        ("release-audit", 8183),
+        ("infra-ops", 8184),
+        ("obs-collab", 8185),
+    ):
+        assert services[name]["ports"] == [f"127.0.0.1:{port}:8000"]
+        assert services[name]["environment"]["OPS_ENV"] == "production"
+        assert services[name]["environment"]["OPS_SEED_DEMO"] == "false"
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        env = services[name]["environment"]
+        assert env["OPS_AAM_JWKS_URL"] == "http://aam-portal:8000/.well-known/jwks.json"
+        assert ":?set " in env["OPS_AAM_CLIENT_SECRET"]
+        assert env["OPS_AAM_AUTHORIZATION_URL"] == "https://aam.example.invalid/oauth/authorize"
+    for old in ("dev-hub-secret-2026", "release-audit-secret-2026", "infra-ops-secret-2026", "obs-collab-secret-2026"):
+        assert old not in result["compose_text"]
+    assert services["aam-portal"]["environment"]["OPS_AAM_DEV_AUTO_APPROVE"] == "${OPS_AAM_DEV_AUTO_APPROVE:-false}"

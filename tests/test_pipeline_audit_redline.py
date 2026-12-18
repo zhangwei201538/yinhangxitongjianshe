@@ -72,7 +72,7 @@ def _grant(app_id: int, user_id: int, role: str, envs: str) -> None:
 
 def _three_roles(app_id: int, suffix: str) -> tuple[str, str, str]:
     names = (f"rl_dev_{suffix}", f"rl_qa_{suffix}", f"rl_ops_{suffix}")
-    for name, role, envs in zip(names, ("dev", "qa", "ops"), ("dev,preprod", "preprod", "preprod,prod")):
+    for name, role, envs in zip(names, ("dev", "qa", "ops"), ("dev,preprod", "preprod", "preprod,prod"), strict=False):
         _grant(app_id, _create_user(name), role, envs)
     return names
 

@@ -33,10 +33,7 @@ export function isValidHostname(value: string): boolean {
   const labels = value.replace(/\.$/, '').split('.')
   if (labels.length === 0) return false
   return labels.every(
-    (label) =>
-      label.length >= 1 &&
-      label.length <= 63 &&
-      /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/.test(label),
+    (label) => label.length >= 1 && label.length <= 63 && /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$/.test(label),
   )
 }
 

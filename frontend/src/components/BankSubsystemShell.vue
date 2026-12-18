@@ -241,6 +241,9 @@ function goAamSsoLogin() {
     'corner topbar'
     'sidebar main';
   min-height: 100vh;
+  min-height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
   background: #ffffff;
   color: #111111;
   font-family: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
@@ -297,6 +300,7 @@ function goAamSsoLogin() {
 
 .bank-topbar {
   grid-area: topbar;
+  min-width: 0;
   background: #dc4446;
   color: #111111;
   border-bottom: 1px solid #111111;
@@ -311,6 +315,8 @@ function goAamSsoLogin() {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
   overflow-x: auto;
 }
 
@@ -656,21 +662,43 @@ function goAamSsoLogin() {
 
 .bank-workspace {
   grid-area: main;
+  min-width: 0;
   background: #ffffff;
   color: #111111;
   padding: 20px 24px;
   overflow-y: auto;
+  overflow-x: auto;
 }
 
 @media (max-width: 960px) {
   .bank-subsystem-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto auto minmax(0, 1fr);
     grid-template-areas:
       'corner'
       'topbar'
       'sidebar'
       'main';
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .bank-corner-brand {
+    border-right: 0;
+    padding: 8px 12px;
+  }
+  .bank-topbar {
+    flex-wrap: wrap;
+    padding: 6px 12px;
+    gap: 8px;
+  }
+  .bank-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid #111111;
+    min-width: 0;
+  }
+  .bank-workspace {
+    padding: 14px 12px;
+    overflow-x: hidden;
   }
 }
 </style>

@@ -42,29 +42,24 @@ watch(
           <h3 class="text-sm font-semibold text-ink-strong">
             运行实例 #{{ run.id }} · <span class="tabular-mono">{{ run.version_ref }}</span>
           </h3>
-          <StatusBadge
-            :tone="runStatusMeta(run.status).tone"
-            :label="runStatusMeta(run.status).label"
-          />
+          <StatusBadge :tone="runStatusMeta(run.status).tone" :label="runStatusMeta(run.status).label" />
           <StatusBadge v-if="run.execution_mode === 'simulation'" tone="warning" label="演练" />
           <span class="rounded border border-line bg-surface-raised px-2 py-0.5 font-mono text-[10px] text-ink-muted">
             {{ run.execution_mode === 'live' ? '真实挂钩 (LIVE)' : '演练 (SIMULATION)' }}
           </span>
         </div>
         <p class="mt-1 text-xs text-ink-muted">
-          提交人：{{ run.submitted_by_username || run.triggered_by || '未记录' }} ·
-          QA 签核：{{ run.qa_signed_by_username || run.qa_signed_by || '未执行' }} ·
-          Ops 审批：{{ run.ops_approved_by_username || run.ops_approved_by || '未执行' }} ·
-          开始时间：{{ fmtTime(run.started_at) }}
+          提交人：{{ run.submitted_by_username || run.triggered_by || '未记录' }} · QA 签核：{{
+            run.qa_signed_by_username || run.qa_signed_by || '未执行'
+          }}
+          · Ops 审批：{{ run.ops_approved_by_username || run.ops_approved_by || '未执行' }} · 开始时间：{{
+            fmtTime(run.started_at)
+          }}
         </p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="btn btn-ghost btn-sm"
-          @click="emit('refresh', run.id)"
-        >
+        <button type="button" class="btn btn-ghost btn-sm" @click="emit('refresh', run.id)">
           <RefreshCw class="h-3.5 w-3.5" />
           <span>刷新日志</span>
         </button>
@@ -112,11 +107,7 @@ watch(
     </div>
 
     <div ref="stepsContainerRef" class="space-y-2.5">
-      <div
-        v-for="step in run.steps ?? []"
-        :key="step.id"
-        class="rounded-card border border-line bg-surface-raised p-3"
-      >
+      <div v-for="step in run.steps ?? []" :key="step.id" class="rounded-card border border-line bg-surface-raised p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="tabular-mono text-xs font-semibold text-ink-subtle">
@@ -130,16 +121,10 @@ watch(
             <span v-if="step.actor_username" class="text-[11px] text-ink-muted">
               执行人: {{ step.actor_username }}
             </span>
-            <StatusBadge
-              :tone="runStatusMeta(step.status).tone"
-              :label="runStatusMeta(step.status).label"
-            />
+            <StatusBadge :tone="runStatusMeta(step.status).tone" :label="runStatusMeta(step.status).label" />
           </div>
         </div>
-        <pre
-          v-if="step.logs"
-          class="code-block mt-2 max-h-40 text-[11px] tabular-mono"
-        >{{ step.logs }}</pre>
+        <pre v-if="step.logs" class="code-block mt-2 max-h-40 text-[11px] tabular-mono">{{ step.logs }}</pre>
       </div>
     </div>
   </div>

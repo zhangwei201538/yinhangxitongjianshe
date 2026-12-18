@@ -1,15 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  Activity,
-  AtSign,
-  BellRing,
-  MessageSquare,
-  Plus,
-  RefreshCw,
-  Siren,
-} from '@lucide/vue'
+import { Activity, AtSign, BellRing, MessageSquare, Plus, RefreshCw, Siren } from '@lucide/vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import CollabDetailPanel from '@/components/collab/CollabDetailPanel.vue'
@@ -219,9 +211,7 @@ async function submitComment(): Promise<void> {
     )
     commentDraft.value = ''
     ui.notify(
-      added.mentions.length > 0
-        ? `评论已发送，已 @ 通知：${added.mentions.join(', ')}`
-        : '排查评论已发送',
+      added.mentions.length > 0 ? `评论已发送，已 @ 通知：${added.mentions.join(', ')}` : '排查评论已发送',
       'success',
     )
     void appContext.refreshNotifications()
@@ -268,9 +258,7 @@ async function handlePromoteToWiki(): Promise<void> {
       promoted_wiki_id: res.promoted_wiki_id,
     }
     collaborations.value = collaborations.value.map((item) =>
-      item.id === collab.id
-        ? { ...item, status: res.status, promoted_wiki_id: res.promoted_wiki_id }
-        : item,
+      item.id === collab.id ? { ...item, status: res.status, promoted_wiki_id: res.promoted_wiki_id } : item,
     )
     promoteNotes.value = ''
     ui.notify(`已一键沉淀至业务 Wiki #${res.promoted_wiki_id} 并标记协同解决`, 'success')
@@ -323,7 +311,9 @@ function applyRouteDeepLink(): void {
     const sevRaw = typeof route.query.severity === 'string' ? route.query.severity.toLowerCase() : 'warning'
     createModalSeed.app_id = selectedAppId.value ?? appContext.authorizedApps[0]?.id ?? ''
     createModalSeed.alert_event_id = qAlertId
-    createModalSeed.title = (typeof route.query.title === 'string' ? route.query.title : `告警事件 #${qAlertId} 协同排查`).slice(0, 200)
+    createModalSeed.title = (
+      typeof route.query.title === 'string' ? route.query.title : `告警事件 #${qAlertId} 协同排查`
+    ).slice(0, 200)
     createModalSeed.severity = sevRaw === 'critical' || sevRaw === 'info' ? sevRaw : 'warning'
     createModalSeed.summary = typeof route.query.summary === 'string' ? route.query.summary : ''
     createModalOpen.value = true
@@ -357,9 +347,7 @@ watch(
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <Siren class="h-4 w-4 text-status-danger" />
-            <h3 class="text-xs font-semibold text-ink-strong">
-              当前触发中告警 ({{ firingAlerts.length }})
-            </h3>
+            <h3 class="text-xs font-semibold text-ink-strong">当前触发中告警 ({{ firingAlerts.length }})</h3>
             <span class="text-[11px] text-ink-subtle">支持从活跃告警一键发起跨部门排障协同</span>
           </div>
           <div class="flex items-center gap-2">
@@ -379,7 +367,10 @@ watch(
           </div>
         </div>
 
-        <div v-if="firingAlerts.length === 0" class="rounded-control border border-dashed border-line py-3 text-center text-xs text-ink-subtle">
+        <div
+          v-if="firingAlerts.length === 0"
+          class="rounded-control border border-dashed border-line py-3 text-center text-xs text-ink-subtle"
+        >
           当前集群无触发中 (firing) 告警，您仍可通过右上角「发起协同」创建专题排障协同单。
         </div>
         <div v-else class="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">

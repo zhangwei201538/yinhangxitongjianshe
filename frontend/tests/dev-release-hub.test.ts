@@ -977,7 +977,9 @@ describe('Task 8 Frontend Business Domains', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('App101专属构建步骤')
-    expect((wrapper.get('[data-testid="pipeline-name-input"]').element as HTMLInputElement).value).toBe('App101专属流水线')
+    expect((wrapper.get('[data-testid="pipeline-name-input"]').element as HTMLInputElement).value).toBe(
+      'App101专属流水线',
+    )
 
     // Switch to App 102 which has 0 saved pipelines
     await wrapper.setProps({ appId: 102 })

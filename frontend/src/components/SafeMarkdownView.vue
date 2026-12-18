@@ -31,10 +31,7 @@ function tokenClass(kind: CodeSyntaxToken['kind']): string {
       >
         <SafeMarkdownInline :tokens="block.tokens" />
       </h1>
-      <h2
-        v-else-if="block.kind === 'heading' && block.level === 2"
-        class="pt-1 text-base font-bold text-ink-strong"
-      >
+      <h2 v-else-if="block.kind === 'heading' && block.level === 2" class="pt-1 text-base font-bold text-ink-strong">
         <SafeMarkdownInline :tokens="block.tokens" />
       </h2>
       <h3 v-else-if="block.kind === 'heading'" class="pt-1 text-sm font-semibold text-ink-strong">
@@ -51,7 +48,10 @@ function tokenClass(kind: CodeSyntaxToken['kind']): string {
         :code="block.content"
         compact
       />
-      <div v-else-if="block.kind === 'code'" class="rounded-control border border-line bg-surface-raised overflow-hidden">
+      <div
+        v-else-if="block.kind === 'code'"
+        class="rounded-control border border-line bg-surface-raised overflow-hidden"
+      >
         <div
           v-if="block.lang"
           class="border-b border-line bg-surface px-3 py-1 font-mono text-[10px] uppercase text-ink-subtle"
@@ -75,19 +75,11 @@ function tokenClass(kind: CodeSyntaxToken['kind']): string {
           <SafeMarkdownInline :tokens="item" />
         </li>
       </ol>
-      <div
-        v-else-if="block.kind === 'table'"
-        class="overflow-x-auto rounded-control border border-line bg-surface"
-      >
+      <div v-else-if="block.kind === 'table'" class="overflow-x-auto rounded-control border border-line bg-surface">
         <table class="w-full text-left text-xs">
           <thead class="border-b border-line bg-surface-raised text-ink-muted">
             <tr>
-              <th
-                v-for="(header, hIdx) in block.headers"
-                :key="hIdx"
-                scope="col"
-                class="px-3 py-2 font-semibold"
-              >
+              <th v-for="(header, hIdx) in block.headers" :key="hIdx" scope="col" class="px-3 py-2 font-semibold">
                 <SafeMarkdownInline :tokens="header" />
               </th>
             </tr>

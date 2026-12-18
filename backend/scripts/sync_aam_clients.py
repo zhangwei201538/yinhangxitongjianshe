@@ -8,6 +8,7 @@
 
 生产环境请在 AAM 门户中人工登记客户端，并关闭/移除该一次性同步任务。
 """
+
 from __future__ import annotations
 
 import os
@@ -22,7 +23,6 @@ CLIENT_DEFINITIONS = [
         "client_name": "应用与研发交付中心",
         "app_code": "DEV-HUB",
         "secret_env": "DEV_AAM_CLIENT_SECRET",
-        "secret_default": "dev-hub-secret-2026",
         "redirect_env": "DEV_AAM_REDIRECT_URI",
         "redirect_default": "http://dev.localhost/api/v1/auth/aam/callback",
     },
@@ -31,7 +31,6 @@ CLIENT_DEFINITIONS = [
         "client_name": "发布审核与合规中心",
         "app_code": "REL-AUDIT",
         "secret_env": "AUDIT_AAM_CLIENT_SECRET",
-        "secret_default": "release-audit-secret-2026",
         "redirect_env": "AUDIT_AAM_REDIRECT_URI",
         "redirect_default": "http://audit.localhost/api/v1/auth/aam/callback",
     },
@@ -40,7 +39,6 @@ CLIENT_DEFINITIONS = [
         "client_name": "基础设施与运维中心",
         "app_code": "INFRA-OPS",
         "secret_env": "INFRA_AAM_CLIENT_SECRET",
-        "secret_default": "infra-ops-secret-2026",
         "redirect_env": "INFRA_AAM_REDIRECT_URI",
         "redirect_default": "http://infra.localhost/api/v1/auth/aam/callback",
     },
@@ -49,7 +47,6 @@ CLIENT_DEFINITIONS = [
         "client_name": "可观测性与协同中心",
         "app_code": "OBS-COLLAB",
         "secret_env": "OBS_AAM_CLIENT_SECRET",
-        "secret_default": "obs-collab-secret-2026",
         "redirect_env": "OBS_AAM_REDIRECT_URI",
         "redirect_default": "http://obs.localhost/api/v1/auth/aam/callback",
     },
@@ -60,12 +57,15 @@ def build_client_specs(environ: Mapping[str, str] | None = None) -> list[dict]:
     env = os.environ if environ is None else environ
     specs = []
     for item in CLIENT_DEFINITIONS:
+        secret = env.get(item["secret_env"], "").strip()
+        if not secret:
+            raise RuntimeError(f"缺少必填环境变量 {item['secret_env']}（客户端 {item['client_id']} 密钥）")
         specs.append(
             {
                 "client_id": item["client_id"],
                 "client_name": item["client_name"],
                 "app_code": item["app_code"],
-                "client_secret": env.get(item["secret_env"]) or item["secret_default"],
+                "client_secret": secret,
                 "redirect_uri": env.get(item["redirect_env"]) or item["redirect_default"],
                 "scopes": "openid profile email roles",
                 "require_pkce": True,

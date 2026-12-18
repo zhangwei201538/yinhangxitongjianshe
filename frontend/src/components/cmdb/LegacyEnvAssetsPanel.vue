@@ -192,7 +192,14 @@ void loadAssets()
         <button
           type="button"
           class="btn btn-ghost btn-sm"
-          @click="filters.category = ''; filters.service = ''; filters.release_date = ''; loadAssets()"
+          @click="
+            () => {
+              filters.category = ''
+              filters.service = ''
+              filters.release_date = ''
+              loadAssets()
+            }
+          "
         >
           重置
         </button>
@@ -200,14 +207,18 @@ void loadAssets()
 
       <div class="flex items-center gap-2">
         <span class="tabular-mono text-xs text-ink-subtle">共 {{ assets.length }} 条</span>
-        <button v-if="auth.isOperator" type="button" class="btn btn-primary btn-sm" @click="openCreate">新增环境资产</button>
+        <button v-if="auth.isOperator" type="button" class="btn btn-primary btn-sm" @click="openCreate">
+          新增环境资产
+        </button>
       </div>
     </div>
 
     <div v-if="auth.isOperator && formOpen" class="surface-card p-4">
       <div class="section-header">
         <div>
-          <h3 class="section-title">{{ editingId !== null ? `编辑资产记录 #${editingId}` : '新增测试环境生效配置' }}</h3>
+          <h3 class="section-title">
+            {{ editingId !== null ? `编辑资产记录 #${editingId}` : '新增测试环境生效配置' }}
+          </h3>
           <p class="section-caption">资产身份由“分类 + 应用 + 投产日期 + 配置键”共同确定。</p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm" @click="resetForm">收起</button>
@@ -221,11 +232,21 @@ void loadAssets()
         </label>
         <label class="field-label">
           应用编码
-          <input v-model="form.service_name" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" maxlength="128" required />
+          <input
+            v-model="form.service_name"
+            class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
+            maxlength="128"
+            required
+          />
         </label>
         <label class="field-label">
           投产日期
-          <input v-model="form.release_date" type="date" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" required />
+          <input
+            v-model="form.release_date"
+            type="date"
+            class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
+            required
+          />
         </label>
         <label class="field-label xl:col-span-2">
           配置键 / 资源项
@@ -239,7 +260,12 @@ void loadAssets()
         </label>
         <label class="field-label">
           生效值
-          <input v-model="form.item_value" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" maxlength="4096" required />
+          <input
+            v-model="form.item_value"
+            class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
+            maxlength="4096"
+            required
+          />
         </label>
         <label class="field-label">
           状态
@@ -251,7 +277,7 @@ void loadAssets()
         </label>
         <div class="flex items-center gap-2 md:col-span-2 xl:col-span-7">
           <button type="submit" class="btn btn-primary btn-sm" :disabled="saving">
-            {{ saving ? '保存中...' : (editingId !== null ? '保存修改' : '保存生效') }}
+            {{ saving ? '保存中...' : editingId !== null ? '保存修改' : '保存生效' }}
           </button>
           <button v-if="editingId !== null" type="button" class="btn btn-secondary btn-sm" @click="resetForm">
             取消编辑
@@ -281,17 +307,27 @@ void loadAssets()
               </td>
             </tr>
             <tr v-for="asset in assets" :key="asset.id" class="hover:bg-surface-hover/60">
-              <td class="px-4 py-2.5"><span class="code-inline text-[10px]">{{ asset.category }}</span></td>
+              <td class="px-4 py-2.5">
+                <span class="code-inline text-[10px]">{{ asset.category }}</span>
+              </td>
               <td class="px-4 py-2.5">
                 <div class="font-medium text-ink-strong">{{ asset.service_name }}</div>
-                <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">{{ asset.release_date || '未指定日期' }}</div>
+                <div class="tabular-mono mt-0.5 text-[11px] text-ink-subtle">
+                  {{ asset.release_date || '未指定日期' }}
+                </div>
               </td>
-              <td class="max-w-xs break-all px-4 py-2.5"><code class="code-inline">{{ asset.item_key }}</code></td>
-              <td class="max-w-md break-all px-4 py-2.5"><code class="code-inline">{{ asset.item_value }}</code></td>
+              <td class="max-w-xs break-all px-4 py-2.5">
+                <code class="code-inline">{{ asset.item_key }}</code>
+              </td>
+              <td class="max-w-md break-all px-4 py-2.5">
+                <code class="code-inline">{{ asset.item_value }}</code>
+              </td>
               <td class="px-4 py-2.5">
                 <StatusBadge :tone="statusClass(asset.status)" :label="asset.status" />
               </td>
-              <td class="tabular-mono whitespace-nowrap px-4 py-2.5 text-ink-subtle">{{ fmtTime(asset.updated_at) }}</td>
+              <td class="tabular-mono whitespace-nowrap px-4 py-2.5 text-ink-subtle">
+                {{ fmtTime(asset.updated_at) }}
+              </td>
               <td v-if="auth.isOperator" class="whitespace-nowrap px-4 py-2.5">
                 <button type="button" class="btn btn-secondary btn-sm" @click="editAsset(asset)">编辑</button>
                 <button

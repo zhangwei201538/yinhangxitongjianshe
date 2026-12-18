@@ -14,17 +14,11 @@ const ui = useUiStore()
     @close="ui.resolveConfirm(false)"
   >
     <p class="whitespace-pre-line leading-relaxed text-ink">{{ ui.confirmState.message }}</p>
-    <pre
-      v-if="ui.confirmState.code"
-      class="code-block overflow-x-auto text-xs text-status-warning"
-    >{{ ui.confirmState.code }}</pre>
+    <pre v-if="ui.confirmState.code" class="code-block overflow-x-auto text-xs text-status-warning">{{
+      ui.confirmState.code
+    }}</pre>
     <template #footer>
-      <button
-        data-confirm-cancel
-        type="button"
-        class="btn btn-secondary"
-        @click="ui.resolveConfirm(false)"
-      >
+      <button data-confirm-cancel type="button" class="btn btn-secondary" @click="ui.resolveConfirm(false)">
         取消
       </button>
       <button

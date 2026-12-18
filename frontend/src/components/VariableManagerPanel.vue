@@ -92,9 +92,7 @@ const LEVEL_TABS: Array<{ value: 'all' | VariableLevel; label: string }> = [
   { value: 'node', label: '节点级' },
 ]
 
-const currentScopeRef = computed(() =>
-  scopeType.value === 'env' ? scopeEnv.value : appliedVersionRef.value.trim(),
-)
+const currentScopeRef = computed(() => (scopeType.value === 'env' ? scopeEnv.value : appliedVersionRef.value.trim()))
 
 const canMutateScope = computed(() => {
   if (auth.isAdmin) return true
@@ -556,11 +554,7 @@ watch(
         @delete="handleDeleteVariable"
       />
 
-      <EffectiveVariablesPanel
-        :scope-env="scopeEnv"
-        :entries="effectiveEntries"
-        :loading="loadingEffective"
-      />
+      <EffectiveVariablesPanel :scope-env="scopeEnv" :entries="effectiveEntries" :loading="loadingEffective" />
     </div>
 
     <VariableFormModal
@@ -595,8 +589,11 @@ watch(
     >
       <div class="space-y-3 text-ink">
         <p class="text-xs text-ink-muted">
-          即将删除变量 <span class="tabular-mono font-semibold text-ink-strong">{{ deletingTarget.key }}</span>
-          （作用域：<span class="tabular-mono">{{ deletingTarget.scope_type }}:{{ deletingTarget.scope_ref }}</span>）。
+          即将删除变量
+          <span class="tabular-mono font-semibold text-ink-strong">{{ deletingTarget.key }}</span> （作用域：<span
+            class="tabular-mono"
+            >{{ deletingTarget.scope_type }}:{{ deletingTarget.scope_ref }}</span
+          >）。
         </p>
         <ErrorBanner :message="deleteError" />
         <div>
@@ -618,7 +615,10 @@ watch(
           type="button"
           data-testid="confirm-delete-var-btn"
           class="btn btn-danger btn-sm"
-          :disabled="deletingVar || (deletingTarget.scope_type === 'env' && deletingTarget.scope_ref === 'prod' && !deleteReason.trim())"
+          :disabled="
+            deletingVar ||
+            (deletingTarget.scope_type === 'env' && deletingTarget.scope_ref === 'prod' && !deleteReason.trim())
+          "
           @click="confirmDeleteVariable"
         >
           {{ deletingVar ? '删除中...' : '确认删除' }}

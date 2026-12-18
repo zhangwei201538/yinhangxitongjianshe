@@ -32,7 +32,12 @@ function statusText(status: string): string {
       <div class="flow-node" :class="`flow-${stage.status}`" aria-hidden="true">
         <span>{{ stage.status === 'success' ? '✓' : index + 1 }}</span>
       </div>
-      <div v-if="index < stages.length - 1" class="flow-connector" :class="stage.status === 'success' ? 'flow-connector-done' : ''" aria-hidden="true"></div>
+      <div
+        v-if="index < stages.length - 1"
+        class="flow-connector"
+        :class="stage.status === 'success' ? 'flow-connector-done' : ''"
+        aria-hidden="true"
+      ></div>
       <div class="flow-copy">
         <div class="flow-name">{{ stage.name }}</div>
         <div v-if="!compact && stage.description" class="flow-desc">{{ stage.description }}</div>

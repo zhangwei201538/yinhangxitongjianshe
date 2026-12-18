@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.api import apps, audit, auth, permissions, pipelines, registries, release_audit, system, users, variables
 from backend.core.config import settings
 from backend.core.database import SessionLocal, init_db
-from backend.core.spa_static import install_frontend_hosting
+from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
 from backend.models.models import User
 from backend.services.seed_service import seed_initial_data
 
@@ -31,6 +31,7 @@ app = FastAPI(
     version=settings.APP_VERSION,
     description="投产变更单审批、AI 变量差异比对与阻断、SoD 三权分立门禁、冻结发布包 SHA256 校验与不可篡改审计服务",
     lifespan=lifespan,
+    **api_docs_kwargs(),
 )
 
 app.add_middleware(

@@ -113,10 +113,7 @@ export const useAppContextStore = defineStore('appContext', () => {
     try {
       const list = await listMyApps()
       authorizedApps.value = Array.isArray(list) ? list : []
-      if (
-        selectedAppId.value !== null &&
-        !authorizedApps.value.some((app) => app.id === selectedAppId.value)
-      ) {
+      if (selectedAppId.value !== null && !authorizedApps.value.some((app) => app.id === selectedAppId.value)) {
         selectApp(null)
       }
     } catch {

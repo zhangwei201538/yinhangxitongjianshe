@@ -32,7 +32,9 @@ const RISK: Record<string, { tone: Tone; label: string }> = {
   LOW: { tone: 'success', label: '正常' },
 }
 
-const verdict = computed(() => VERDICT[props.run.verdict] ?? { tone: 'neutral' as Tone, label: props.run.verdict, hero: '' })
+const verdict = computed(
+  () => VERDICT[props.run.verdict] ?? { tone: 'neutral' as Tone, label: props.run.verdict, hero: '' },
+)
 const verdictIcon = computed(() => {
   if (props.run.verdict === 'PASS') return CircleCheck
   if (props.run.verdict === 'WARN') return CircleAlert
@@ -127,7 +129,9 @@ function riskInfo(risk: string): { tone: Tone; label: string } {
               </td>
               <td class="max-w-xs px-4 py-3">
                 <div class="break-all text-ink"><span class="text-ink-subtle">文档：</span>{{ item.doc_value }}</div>
-                <div class="mt-1 break-all text-ink"><span class="text-ink-subtle">环境：</span>{{ item.env_value }}</div>
+                <div class="mt-1 break-all text-ink">
+                  <span class="text-ink-subtle">环境：</span>{{ item.env_value }}
+                </div>
               </td>
               <td class="whitespace-nowrap px-4 py-3">
                 <div class="flex flex-wrap gap-1.5">
@@ -192,7 +196,7 @@ function riskInfo(risk: string): { tone: Tone; label: string } {
             <pre
               v-if="trace.observation"
               class="code-block max-h-56 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-5"
-            >{{ JSON.stringify(trace.observation, null, 2) }}</pre>
+              >{{ JSON.stringify(trace.observation, null, 2) }}</pre>
           </div>
         </details>
       </div>

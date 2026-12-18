@@ -9,13 +9,15 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.aam_portal import sso
 from backend.aam_portal.models import (
     AamAuditLog,
     AamAuthCode,
+    AamMfaCredential,
     AamOidcClient,
     AamPolicyConfig,
     AamRbacMatrix,
@@ -23,17 +25,24 @@ from backend.aam_portal.models import (
     AamSigningKey,
 )
 from backend.aam_portal.service import (
+    enforce_max_concurrent_sessions,
+    ensure_aam_essentials,
     generate_rsa_signing_key,
+    generate_totp_secret,
     get_active_signing_key,
+    get_default_policy,
+    has_confirmed_totp,
+    is_session_idle_expired,
     record_aam_audit,
-    seed_aam_defaults,
     sign_rs256_jwt,
+    verify_aam_audit_chain,
     verify_client_credentials,
     verify_pkce_s256,
     verify_rs256_jwt,
+    verify_user_totp,
 )
-from backend.aam_portal import sso
 from backend.core.config import settings
+from backend.core.crypto import encrypt_text
 from backend.core.database import get_db
 from backend.core.security import (
     get_current_user,
@@ -41,6 +50,7 @@ from backend.core.security import (
     login_ip_limiter,
     login_limiter,
     require_role,
+    verify_password,
 )
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.models import User
@@ -55,7 +65,7 @@ def _issuer_base(request: Request) -> str:
 
 def _ensure_seeded(db: Session) -> None:
     if db.query(AamPolicyConfig).first() is None:
-        seed_aam_defaults(db)
+        ensure_aam_essentials(db)
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +120,7 @@ def _issue_auth_code(
     code_challenge: Optional[str],
     code_challenge_method: Optional[str],
     ip_address: str,
+    mfa_verified: bool = False,
 ) -> str:
     code = f"aam_code_{secrets.token_urlsafe(24)}"
     subject = f"aam-{hashlib.sha256(username.encode('utf-8')).hexdigest()[:12]}"
@@ -128,6 +139,7 @@ def _issue_auth_code(
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         consumed=False,
+        mfa_verified=mfa_verified,
         expires_at=utc_now() + timedelta(minutes=5),
     )
     db.add(auth_code)
@@ -182,6 +194,7 @@ def _issue_code_for_user(
     code_challenge: Optional[str],
     code_challenge_method: Optional[str],
     ip: str,
+    mfa_verified: bool = False,
 ) -> str:
     return _issue_auth_code(
         db,
@@ -196,6 +209,7 @@ def _issue_code_for_user(
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         ip_address=ip,
+        mfa_verified=mfa_verified,
     )
 
 
@@ -249,20 +263,30 @@ def authorize_get(
 
     # Already signed in to AAM (`aam_sso` cookie): hand out a code without asking again.
     if (prompt or "").strip().lower() != "login":
-        sso_user = sso.current_sso_user(db, request)
-        if sso_user is not None:
-            code = _issue_code_for_user(
-                db,
-                client=client,
-                redirect_uri=redirect_uri,
-                user=sso_user,
-                scope=scope,
-                nonce=nonce,
-                code_challenge=code_challenge,
-                code_challenge_method=code_challenge_method,
-                ip=ip,
+        sso_sess = sso.current_sso_session(db, request)
+        if sso_sess is not None:
+            sso_user = db.query(User).filter(User.username == sso_sess.username).first()
+            sso_policy = get_default_policy(db)
+            mfa_pending = bool(
+                sso_policy
+                and sso_policy.mfa_required
+                and has_confirmed_totp(db, sso_sess.username)
+                and not sso_sess.mfa_verified
             )
-            return _code_redirect(redirect_uri, code, state)
+            if sso_user is not None and sso_user.is_active and not mfa_pending:
+                code = _issue_code_for_user(
+                    db,
+                    client=client,
+                    redirect_uri=redirect_uri,
+                    user=sso_user,
+                    scope=scope,
+                    nonce=nonce,
+                    code_challenge=code_challenge,
+                    code_challenge_method=code_challenge_method,
+                    ip=ip,
+                    mfa_verified=bool(sso_sess.mfa_verified),
+                )
+                return _code_redirect(redirect_uri, code, state)
 
     if sso.wants_html(request):
         page = sso.render_login_page(
@@ -306,6 +330,7 @@ def authorize_post(
     code_challenge: Optional[str] = Form(None),
     code_challenge_method: Optional[str] = Form(None),
     prompt: Optional[str] = Form(None),
+    otp: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     _ensure_seeded(db)
@@ -355,8 +380,47 @@ def authorize_post(
         )
         return HTMLResponse(page, status_code=401, headers={"Cache-Control": "no-store"})
 
+    policy = get_default_policy(db)
+    require_mfa = bool(policy.mfa_required) if policy else False
+    user_has_totp = has_confirmed_totp(db, user.username)
+    mfa_verified = False
+    if require_mfa and user_has_totp:
+        if not otp or verify_user_totp(db, user.username, otp) is None:
+            login_limiter.record_failure(limiter_key)
+            login_ip_limiter.record_failure(ip)
+            record_aam_audit(
+                db,
+                event_type="SSO_MFA_FAILED",
+                actor=user.username,
+                subject=f"aam-{hashlib.sha256(user.username.encode('utf-8')).hexdigest()[:12]}",
+                client_id=client.client_id,
+                ip_address=ip,
+                status="failed",
+                detail="缺少动态口令" if not otp else "TOTP 动态口令校验失败或已过期",
+            )
+            db.commit()
+            page = sso.render_login_page(
+                _login_page_fields(
+                    client_id=client.client_id,
+                    redirect_uri=redirect_uri,
+                    response_type=response_type,
+                    scope=scope,
+                    state=state,
+                    nonce=nonce,
+                    code_challenge=code_challenge,
+                    code_challenge_method=code_challenge_method,
+                    prompt=prompt,
+                ),
+                client_name=client.client_name,
+                error="请输入 6 位动态口令 (TOTP)" if not otp else "动态口令错误或已过期",
+                username=actor,
+                show_otp=True,
+            )
+            return HTMLResponse(page, status_code=401, headers={"Cache-Control": "no-store"})
+        mfa_verified = True
+
     login_limiter.reset(limiter_key)
-    cookie_value, max_age = sso.create_sso_session(db, user, request)
+    cookie_value, max_age = sso.create_sso_session(db, user, request, mfa_verified=mfa_verified)
     record_aam_audit(
         db,
         event_type="SSO_LOGIN",
@@ -365,7 +429,7 @@ def authorize_post(
         client_id=client.client_id,
         ip_address=ip,
         status="success",
-        detail=f"AAM 统一身份登录成功（role={user.role}）",
+        detail=f"AAM 统一身份登录成功（role={user.role}, mfa={mfa_verified}）",
     )
     code = _issue_code_for_user(
         db,
@@ -377,6 +441,7 @@ def authorize_post(
         code_challenge=code_challenge,
         code_challenge_method=code_challenge_method,
         ip=ip,
+        mfa_verified=mfa_verified,
     )
     response = _code_redirect(redirect_uri, code, state)
     sso.set_sso_cookie(response, request, cookie_value, max_age)
@@ -483,8 +548,20 @@ def token_endpoint(
             raise HTTPException(status_code=400, detail="invalid_pkce_verifier")
 
     auth_code.consumed = True
+    enforce_max_concurrent_sessions(
+        db,
+        auth_code.username,
+        client_id=client.client_id,
+        actor=auth_code.username,
+        ip_address=ip,
+    )
+    policy = get_default_policy(db)
+    client_ttl = max(5, int(client.token_ttl_minutes or 30))
+    policy_ttl = max(5, int(policy.session_timeout_minutes)) if policy and policy.session_timeout_minutes else client_ttl
+    ttl_minutes = min(client_ttl, policy_ttl)
+    mfa_verified = bool(auth_code.mfa_verified)
+    now = utc_now()
     session_id = f"sess-{secrets.token_hex(8)}"
-    ttl_minutes = max(5, int(client.token_ttl_minutes or 30))
     session_row = AamSession(
         session_id=session_id,
         subject=auth_code.subject,
@@ -494,10 +571,12 @@ def token_endpoint(
         client_id=client.client_id,
         ip_address=ip,
         user_agent=request.headers.get("user-agent", "OIDCClient")[:250],
-        mfa_verified=True,
+        mfa_verified=mfa_verified,
         status="active",
-        created_at=utc_now(),
-        expires_at=utc_now() + timedelta(minutes=ttl_minutes),
+        created_at=now,
+        last_seen_at=now,
+        expires_at=now + timedelta(minutes=ttl_minutes),
+        seeded_demo=False,
     )
     db.add(session_row)
 
@@ -512,7 +591,7 @@ def token_endpoint(
         "email": auth_code.email,
         "role": auth_code.role,
         "groups": auth_code.groups or [f"bank-{auth_code.role}"],
-        "mfa_verified": True,
+        "mfa_verified": mfa_verified,
     }
     if auth_code.nonce:
         claims["nonce"] = auth_code.nonce
@@ -555,8 +634,19 @@ def userinfo_endpoint(authorization: Optional[str] = Header(None), db: Session =
     sid = claims.get("sid")
     if sid:
         sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
-        if sess is not None and sess.status != "active":
-            raise HTTPException(status_code=401, detail="session_revoked")
+        if sess is not None:
+            if sess.status != "active":
+                raise HTTPException(status_code=401, detail="session_revoked")
+            policy = get_default_policy(db)
+            now = utc_now()
+            if is_session_idle_expired(sess, policy, now=now):
+                sess.status = "revoked"
+                sess.revoked_at = now
+                sess.revoked_by = "policy:idle_lock"
+                db.commit()
+                raise HTTPException(status_code=401, detail="session_revoked")
+            sess.last_seen_at = now
+            db.commit()
 
     return {
         "sub": claims.get("sub"),
@@ -565,7 +655,7 @@ def userinfo_endpoint(authorization: Optional[str] = Header(None), db: Session =
         "email": claims.get("email"),
         "role": claims.get("role"),
         "groups": claims.get("groups", []),
-        "mfa_verified": claims.get("mfa_verified", True),
+        "mfa_verified": bool(claims.get("mfa_verified", False)),
     }
 
 
@@ -613,12 +703,25 @@ class RbacMatrixSaveIn(BaseModel):
 
 class PolicyUpdateIn(BaseModel):
     mfa_required: bool = True
-    mfa_methods: List[str] = Field(default_factory=lambda: ["totp", "usb_key"])
+    mfa_methods: List[str] = Field(default_factory=lambda: ["totp"])
     pkce_s256_required: bool = True
     session_timeout_minutes: int = Field(30, ge=5, le=1440)
     idle_lock_minutes: int = Field(15, ge=1, le=240)
     max_concurrent_sessions: int = Field(3, ge=1, le=20)
     password_rotation_days: int = Field(90, ge=15, le=365)
+
+
+class MfaVerifyIn(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class MfaDeleteIn(BaseModel):
+    current_password: Optional[str] = None
+    username: Optional[str] = None
+
+
+class PurgeDemoIn(BaseModel):
+    confirm: bool = False
 
 
 class TestTokenIssueIn(BaseModel):
@@ -656,6 +759,26 @@ def aam_overview(db: Session = Depends(get_db), _user: User = Depends(get_curren
     active_key = get_active_signing_key(db)
     policy = db.query(AamPolicyConfig).filter(AamPolicyConfig.policy_key == "default").first()
     recent_audits = db.query(AamAuditLog).order_by(AamAuditLog.id.desc()).limit(8).all()
+
+    seeded_sessions = db.query(AamSession).filter(AamSession.seeded_demo.is_(True)).count()
+    live_sessions = db.query(AamSession).filter(AamSession.seeded_demo.is_(False)).count()
+    seeded_audits = db.query(AamAuditLog).filter(AamAuditLog.seeded_demo.is_(True)).count()
+    live_audits = db.query(AamAuditLog).filter(AamAuditLog.seeded_demo.is_(False)).count()
+    demo_seeded = (seeded_sessions + seeded_audits) > 0
+    has_live = (live_sessions + live_audits) > 0
+    if demo_seeded and has_live:
+        data_source = "mixed"
+    elif demo_seeded:
+        data_source = "seeded_demo"
+    else:
+        data_source = "live"
+
+    total_users = db.query(User).count()
+    mfa_enrolled_users = (
+        db.query(AamMfaCredential).filter(AamMfaCredential.confirmed_at.isnot(None)).count()
+    )
+    mfa_unenrolled_users = max(0, total_users - mfa_enrolled_users)
+
     return {
         "kpis": {
             "active_clients": active_clients,
@@ -665,6 +788,10 @@ def aam_overview(db: Session = Depends(get_db), _user: User = Depends(get_curren
             "mfa_required": bool(policy.mfa_required) if policy else True,
             "pkce_s256_required": bool(policy.pkce_s256_required) if policy else True,
         },
+        "demo_seeded": demo_seeded,
+        "data_source": data_source,
+        "mfa_enrolled_users": mfa_enrolled_users,
+        "mfa_unenrolled_users": mfa_unenrolled_users,
         "recent_audits": [
             {
                 "id": a.id,
@@ -784,6 +911,8 @@ def get_rbac_matrix(db: Session = Depends(get_db), _user: User = Depends(get_cur
     _ensure_seeded(db)
     rows = db.query(AamRbacMatrix).order_by(AamRbacMatrix.id.asc()).all()
     return {
+        "enforced": False,
+        "enforcement_note": "参考模型，不参与运行时鉴权（运行时使用 users.role：viewer/operator/admin）",
         "items": [
             {
                 "id": r.id,
@@ -848,11 +977,13 @@ def get_policies(db: Session = Depends(get_db), _user: User = Depends(get_curren
     return {
         "mfa_required": p.mfa_required,
         "mfa_methods": p.mfa_methods or [],
+        "supported_mfa_methods": ["totp"],
         "pkce_s256_required": p.pkce_s256_required,
         "session_timeout_minutes": p.session_timeout_minutes,
         "idle_lock_minutes": p.idle_lock_minutes,
         "max_concurrent_sessions": p.max_concurrent_sessions,
         "password_rotation_days": p.password_rotation_days,
+        "password_rotation_enforced": False,
         "updated_by": p.updated_by,
         "updated_at": utc_iso_z(p.updated_at),
     }
@@ -865,6 +996,12 @@ def update_policies(
     current_user: User = Depends(require_role("admin")),
 ):
     _ensure_seeded(db)
+    unsupported = [m for m in body.mfa_methods if m not in {"totp"}]
+    if unsupported:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的 MFA 方式: {', '.join(unsupported)}（当前仅支持 totp）",
+        )
     p = db.query(AamPolicyConfig).filter(AamPolicyConfig.policy_key == "default").first()
     for field in (
         "mfa_required",
@@ -1002,10 +1139,12 @@ def issue_test_token(
         client_id=body.client_id,
         ip_address=request.client.host if request.client else "127.0.0.1",
         user_agent="AAM-TestConsole/1.0",
-        mfa_verified=True,
+        mfa_verified=False,
         status="active",
         created_at=utc_now(),
+        last_seen_at=utc_now(),
         expires_at=utc_now() + timedelta(minutes=body.ttl_minutes),
+        seeded_demo=False,
     )
     db.add(sess)
     token = sign_rs256_jwt(
@@ -1020,7 +1159,7 @@ def issue_test_token(
             "email": f"{body.username}@bank.internal",
             "role": body.role,
             "groups": [f"bank-{body.role}"],
-            "mfa_verified": True,
+            "mfa_verified": False,
         },
         ttl_seconds=body.ttl_minutes * 60,
     )
@@ -1070,8 +1209,157 @@ def list_aam_audit(
                 "detail": a.detail,
                 "prev_hash": a.prev_hash,
                 "entry_hash": a.entry_hash,
+                "seeded_demo": bool(a.seeded_demo),
                 "created_at": utc_iso_z(a.created_at),
             }
             for a in rows
         ]
+    }
+
+
+@aam_api_router.get("/audit/verify")
+def verify_audit_chain_endpoint(
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_role("admin")),
+):
+    return verify_aam_audit_chain(db)
+
+
+@aam_api_router.get("/mfa/status")
+def get_mfa_status(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    cred = (
+        db.query(AamMfaCredential)
+        .filter(AamMfaCredential.username == current_user.username)
+        .first()
+    )
+    return {
+        "username": current_user.username,
+        "enrolled": cred is not None,
+        "confirmed": bool(cred and cred.confirmed_at is not None),
+        "created_at": utc_iso_z(cred.created_at) if cred else None,
+        "confirmed_at": utc_iso_z(cred.confirmed_at) if cred and cred.confirmed_at else None,
+    }
+
+
+@aam_api_router.post("/mfa/enroll")
+def enroll_mfa(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    secret = generate_totp_secret()
+    encrypted = encrypt_text(secret)
+    cred = (
+        db.query(AamMfaCredential)
+        .filter(AamMfaCredential.username == current_user.username)
+        .first()
+    )
+    if cred is None:
+        cred = AamMfaCredential(
+            username=current_user.username,
+            secret_encrypted=encrypted,
+            confirmed_at=None,
+            last_used_step=-1,
+        )
+        db.add(cred)
+    else:
+        cred.secret_encrypted = encrypted
+        cred.confirmed_at = None
+        cred.last_used_step = -1
+    db.commit()
+    return {
+        "username": current_user.username,
+        "secret": secret,
+        "otpauth_uri": f"otpauth://totp/AAM:{current_user.username}?secret={secret}&issuer=AAM",
+    }
+
+
+@aam_api_router.post("/mfa/verify")
+def verify_mfa_enrollment(
+    body: MfaVerifyIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    cred = verify_user_totp(db, current_user.username, body.code, allow_unconfirmed=True)
+    if cred is None:
+        raise HTTPException(status_code=400, detail="TOTP 验证码无效或未发起绑定")
+    if cred.confirmed_at is None:
+        cred.confirmed_at = utc_now()
+    record_aam_audit(
+        db,
+        event_type="MFA_ENROLLED",
+        actor=current_user.username,
+        subject=current_user.username,
+        detail="用户完成 TOTP MFA 绑定并验证通过",
+    )
+    db.commit()
+    return {"ok": True, "confirmed_at": utc_iso_z(cred.confirmed_at)}
+
+
+@aam_api_router.delete("/mfa")
+def reset_mfa(
+    body: Optional[MfaDeleteIn] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    target_username = (body.username if body and body.username else current_user.username).strip()
+    if target_username != current_user.username:
+        if current_user.role != "admin":
+            raise HTTPException(status_code=403, detail="仅管理员可重置他人 MFA")
+    else:
+        pwd = body.current_password if body else None
+        if not pwd or not verify_password(pwd, current_user.password_hash):
+            raise HTTPException(status_code=401, detail="当前密码错误，无法解除 MFA 绑定")
+
+    cred = db.query(AamMfaCredential).filter(AamMfaCredential.username == target_username).first()
+    if cred is None:
+        raise HTTPException(status_code=404, detail="该用户尚未绑定 MFA")
+    db.delete(cred)
+    record_aam_audit(
+        db,
+        event_type="MFA_RESET",
+        actor=current_user.username,
+        subject=target_username,
+        detail=f"重置用户 {target_username} 的 TOTP MFA 凭据",
+    )
+    db.commit()
+    return {"ok": True, "username": target_username}
+
+
+@aam_api_router.post("/maintenance/purge-demo")
+def purge_demo_data(
+    body: PurgeDemoIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    sessions_q = db.query(AamSession).filter(AamSession.seeded_demo.is_(True))
+    audits_q = db.query(AamAuditLog).filter(AamAuditLog.seeded_demo.is_(True))
+    sessions_count = sessions_q.count()
+    audits_count = audits_q.count()
+    if not body.confirm:
+        return {
+            "dry_run": True,
+            "sessions_to_delete": sessions_count,
+            "audits_to_delete": audits_count,
+            "deleted_sessions": 0,
+            "deleted_audits": 0,
+        }
+
+    deleted_sessions = sessions_q.delete(synchronize_session=False)
+    deleted_audits = audits_q.delete(synchronize_session=False)
+    record_aam_audit(
+        db,
+        event_type="AAM_DEMO_PURGED",
+        actor=current_user.username,
+        detail=f"清理演示种子数据：会话 {deleted_sessions} 条、审计 {deleted_audits} 条",
+    )
+    db.commit()
+    return {
+        "dry_run": False,
+        "sessions_to_delete": sessions_count,
+        "audits_to_delete": audits_count,
+        "deleted_sessions": deleted_sessions,
+        "deleted_audits": deleted_audits,
     }

@@ -1,4 +1,5 @@
 """子系统级 AAM OIDC/PKCE 登录态与 RBAC 集成测试（infra-ops / obs-collab）。"""
+
 import base64
 import hashlib
 import json
@@ -89,12 +90,15 @@ def aam_provider(monkeypatch):
     monkeypatch.setattr(settings, "AAM_DISPLAY_NAME_CLAIM", "name")
     monkeypatch.setattr(settings, "AAM_EMAIL_CLAIM", "email")
     monkeypatch.setattr(settings, "AAM_ROLE_CLAIM", "role")
-    monkeypatch.setattr(settings, "AAM_ROLE_MAP", json.dumps({"admin": "admin", "operator": "operator", "viewer": "viewer"}))
+    monkeypatch.setattr(
+        settings, "AAM_ROLE_MAP", json.dumps({"admin": "admin", "operator": "operator", "viewer": "viewer"})
+    )
     monkeypatch.setattr(settings, "AAM_DEFAULT_ROLE", "viewer")
     monkeypatch.setattr(settings, "AAM_ALLOWED_EMAIL_DOMAINS", ["example.test"])
     monkeypatch.setattr(settings, "AAM_AUTO_CREATE_USERS", True)
     monkeypatch.setattr(settings, "AAM_TOKEN_AUTH_METHOD", "client_secret_basic")
     monkeypatch.setattr(settings, "AAM_PKCE", True)
+    monkeypatch.setattr(settings, "AAM_SESSION_BINDING", False)
     try:
         yield provider
     finally:
@@ -120,7 +124,9 @@ def _sso_login(client: TestClient, provider: _FakeProvider, next_path: str) -> t
     assert query["code_challenge_method"] == ["S256"]
     assert query["code_challenge"] and query["state"] and query["nonce"]
     state = query["state"][0]
-    callback = client.get("/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False)
+    callback = client.get(
+        "/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False
+    )
     assert callback.status_code == 303, callback.text
     assert callback.headers["location"] == next_path, callback.headers["location"]
     set_cookie = "\n".join(callback.headers.get_list("set-cookie")).lower()
@@ -128,14 +134,22 @@ def _sso_login(client: TestClient, provider: _FakeProvider, next_path: str) -> t
     assert refresh_cookie and "httponly" in refresh_cookie and "samesite=lax" in refresh_cookie
     assert "path=/;" in refresh_cookie or refresh_cookie.endswith("path=/")
     state_cookie = "\n".join(line for line in set_cookie.splitlines() if line.startswith("aether_ops_aam_state="))
-    assert state_cookie and ("max-age=0" in state_cookie or 'aether_ops_aam_state=""' in state_cookie or state_cookie.startswith("aether_ops_aam_state=;"))
+    assert state_cookie and (
+        "max-age=0" in state_cookie
+        or 'aether_ops_aam_state=""' in state_cookie
+        or state_cookie.startswith("aether_ops_aam_state=;")
+    )
 
     # PKCE verifier sent to token endpoint must hash to the S256 challenge from the redirect.
     last = provider.token_requests[-1]
     verifier = last["form"]["code_verifier"]
-    expected_challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    expected_challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    )
     assert expected_challenge == query["code_challenge"][0]
-    expected_basic = "Basic " + base64.b64encode(f"{settings.AAM_CLIENT_ID}:{settings.AAM_CLIENT_SECRET}".encode()).decode()
+    expected_basic = (
+        "Basic " + base64.b64encode(f"{settings.AAM_CLIENT_ID}:{settings.AAM_CLIENT_SECRET}".encode()).decode()
+    )
     assert last["authorization"] == expected_basic
     assert last["form"]["redirect_uri"] == "http://testserver/api/v1/auth/aam/callback"
     assert provider.userinfo_auth[-1] == "Bearer aam-access-token"
@@ -144,7 +158,9 @@ def _sso_login(client: TestClient, provider: _FakeProvider, next_path: str) -> t
     assert refreshed.status_code == 200, refreshed.text
     data = refreshed.json()
     # Replaying the consumed state must fail and must not create a session.
-    replay = client.get("/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False)
+    replay = client.get(
+        "/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False
+    )
     assert replay.status_code == 303
     assert "aam_error=aam_state_invalid" in replay.headers["location"]
     return data, query["state"][0]
@@ -155,8 +171,11 @@ def test_infra_ops_aam_operator_login_and_rbac(aam_provider):
     subject = "aam-sub-infra-" + suffix
     username = "infra.ss." + suffix
     aam_provider.claims = {
-        "sub": subject, "preferred_username": username, "name": "基础设施值班员",
-        "email": f"{username}@example.test", "role": "operator",
+        "sub": subject,
+        "preferred_username": username,
+        "name": "基础设施值班员",
+        "email": f"{username}@example.test",
+        "role": "operator",
     }
     try:
         with TestClient(infra_app) as client:
@@ -165,7 +184,9 @@ def test_infra_ops_aam_operator_login_and_rbac(aam_provider):
             assert config["aam_required"] is True
             assert config["local_login_enabled"] is False
             assert config["aam_provider_name"] == "AAM 子系统测试身份源"
-            assert client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 403
+            assert (
+                client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 403
+            )
             assert client.get("/api/v1/infra/overview").status_code == 401
 
             data, _ = _sso_login(client, aam_provider, "/")
@@ -177,13 +198,20 @@ def test_infra_ops_aam_operator_login_and_rbac(aam_provider):
             assert me.status_code == 200 and me.json()["username"] == username
             assert client.get("/api/v1/infra/overview", headers=headers).status_code == 200
             created = client.post(
-                "/api/v1/infra/clusters", headers=headers,
-                json={"code": f"CL-SSO-{suffix}", "name": f"AAM登录创建集群-{suffix}", "description": "operator via AAM"},
+                "/api/v1/infra/clusters",
+                headers=headers,
+                json={
+                    "code": f"CL-SSO-{suffix}",
+                    "name": f"AAM登录创建集群-{suffix}",
+                    "description": "operator via AAM",
+                },
             )
             assert created.status_code == 201, created.text
             assert created.json()["code"] == f"CL-SSO-{suffix}"
             tampered = data["access_token"][:-1] + ("A" if data["access_token"][-1] != "A" else "B")
-            assert client.get("/api/v1/infra/overview", headers={"Authorization": f"Bearer {tampered}"}).status_code == 401
+            assert (
+                client.get("/api/v1/infra/overview", headers={"Authorization": f"Bearer {tampered}"}).status_code == 401
+            )
             assert client.get("/api/v1/infra/overview", headers={}).status_code == 401
     finally:
         _cleanup_subject(subject)
@@ -196,8 +224,11 @@ def test_obs_collab_aam_viewer_is_read_only(aam_provider, monkeypatch):
     subject = "aam-sub-obs-" + suffix
     username = "obs.viewer." + suffix
     aam_provider.claims = {
-        "sub": subject, "preferred_username": username, "name": "可观测只读值班员",
-        "email": f"{username}@example.test", "role": "viewer",
+        "sub": subject,
+        "preferred_username": username,
+        "name": "可观测只读值班员",
+        "email": f"{username}@example.test",
+        "role": "viewer",
     }
     try:
         with TestClient(obs_app) as client:
@@ -211,13 +242,22 @@ def test_obs_collab_aam_viewer_is_read_only(aam_provider, monkeypatch):
             assert client.get("/api/v1/obs/rules", headers=headers).status_code == 200
             assert client.get("/api/v1/obs/logs", headers=headers).status_code == 200
             denied = client.post(
-                "/api/v1/obs/rules", headers=headers,
+                "/api/v1/obs/rules",
+                headers=headers,
                 json={"name": "viewer不应创建", "target": "CBS", "metric": "x", "threshold": 1, "severity": "P2"},
             )
             assert denied.status_code == 403
-            assert client.post("/api/v1/obs/incidents", headers=headers, json={"title": "viewer不应发起", "severity": "P2"}).status_code == 403
+            assert (
+                client.post(
+                    "/api/v1/obs/incidents", headers=headers, json={"title": "viewer不应发起", "severity": "P2"}
+                ).status_code
+                == 403
+            )
             assert client.post("/api/v1/obs/wiki", headers=headers, json={"title": "viewer不应创建"}).status_code == 403
-            assert client.put("/api/v1/obs/oncall/2099-01-05", headers=headers, json={"primary_name": "x"}).status_code == 403
+            assert (
+                client.put("/api/v1/obs/oncall/2099-01-05", headers=headers, json={"primary_name": "x"}).status_code
+                == 403
+            )
     finally:
         _cleanup_subject(subject)
 
@@ -226,13 +266,17 @@ def test_subsystem_aam_rejects_untrusted_email_domain(aam_provider):
     suffix = uuid.uuid4().hex[:10]
     subject = "aam-sub-bad-domain-" + suffix
     aam_provider.claims = {
-        "sub": subject, "preferred_username": "bad.domain." + suffix,
-        "email": f"{suffix}@untrusted.invalid", "role": "operator",
+        "sub": subject,
+        "preferred_username": "bad.domain." + suffix,
+        "email": f"{suffix}@untrusted.invalid",
+        "role": "operator",
     }
     with TestClient(infra_app) as client:
         start = client.get("/api/v1/auth/aam/login", params={"next": "/"}, follow_redirects=False)
         state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
-        callback = client.get("/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False)
+        callback = client.get(
+            "/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False
+        )
         assert callback.status_code == 303
         assert "aam_error=aam_email_not_allowed" in callback.headers["location"]
         assert client.post("/api/v1/auth/refresh").status_code == 401
@@ -263,17 +307,26 @@ def test_subsystem_aam_login_default_next_is_root_and_state_cookie_flags(aam_pro
     subject = "aam-sub-root-" + suffix
     username = "root.next." + suffix
     aam_provider.claims = {
-        "sub": subject, "preferred_username": username, "name": "默认根路径",
-        "email": f"{username}@example.test", "role": "viewer",
+        "sub": subject,
+        "preferred_username": username,
+        "name": "默认根路径",
+        "email": f"{username}@example.test",
+        "role": "viewer",
     }
     try:
         with TestClient(infra_app) as client:
             start = client.get("/api/v1/auth/aam/login", follow_redirects=False)
             assert start.status_code == 302, start.text
             state_cookie = start.headers.get("set-cookie", "").lower()
-            assert "httponly" in state_cookie and "samesite=lax" in state_cookie and "path=/api/v1/auth/aam" in state_cookie
+            assert (
+                "httponly" in state_cookie
+                and "samesite=lax" in state_cookie
+                and "path=/api/v1/auth/aam" in state_cookie
+            )
             state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
-            callback = client.get("/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False)
+            callback = client.get(
+                "/api/v1/auth/aam/callback", params={"code": "good-code", "state": state}, follow_redirects=False
+            )
             assert callback.status_code == 303
             assert callback.headers["location"] == "/"
             assert client.post("/api/v1/auth/refresh").status_code == 200
@@ -286,8 +339,11 @@ def test_subsystem_logout_clears_refresh_cookie_and_revokes_session(aam_provider
     subject = "aam-sub-logout-" + suffix
     username = "logout.ss." + suffix
     aam_provider.claims = {
-        "sub": subject, "preferred_username": username, "name": "退出测试",
-        "email": f"{username}@example.test", "role": "operator",
+        "sub": subject,
+        "preferred_username": username,
+        "name": "退出测试",
+        "email": f"{username}@example.test",
+        "role": "operator",
     }
     try:
         with TestClient(infra_app) as client:
@@ -307,16 +363,23 @@ def test_subsystem_logout_clears_refresh_cookie_and_revokes_session(aam_provider
 def test_aam_url_validation_accepts_localhost_subdomains():
     from backend.services.aam_service import _validate_url
 
-    assert _validate_url("http://aam.localhost:8181/oauth/authorize", "authorization_endpoint") == "http://aam.localhost:8181/oauth/authorize"
+    assert (
+        _validate_url("http://aam.localhost:8181/oauth/authorize", "authorization_endpoint")
+        == "http://aam.localhost:8181/oauth/authorize"
+    )
 
 
 def test_aam_url_validation_allows_internal_service_names_but_not_public_http(monkeypatch):
     import pytest
+
     from backend.core.config import settings
     from backend.services.aam_service import AAMError, _validate_url, get_aam_metadata
 
     assert _validate_url("http://aam-portal:8000/oauth/token", "token_endpoint") == "http://aam-portal:8000/oauth/token"
-    assert _validate_url("http://aam-portal:8000/oauth/userinfo", "userinfo_endpoint") == "http://aam-portal:8000/oauth/userinfo"
+    assert (
+        _validate_url("http://aam-portal:8000/oauth/userinfo", "userinfo_endpoint")
+        == "http://aam-portal:8000/oauth/userinfo"
+    )
     with pytest.raises(AAMError):
         _validate_url("http://aam.example.com/oauth/token", "token_endpoint")
 

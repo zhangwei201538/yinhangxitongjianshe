@@ -168,7 +168,7 @@ def create_rule(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="同名告警规则已存在")
+        raise HTTPException(status_code=409, detail="同名告警规则已存在") from None
     db.refresh(rule)
     record_audit(
         db,
@@ -217,7 +217,7 @@ def update_rule(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="同名告警规则已存在")
+        raise HTTPException(status_code=409, detail="同名告警规则已存在") from None
     db.refresh(rule)
     record_audit(
         db,
@@ -462,7 +462,7 @@ def create_channel(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="同名通知渠道已存在")
+        raise HTTPException(status_code=409, detail="同名通知渠道已存在") from None
     db.refresh(ch)
     record_audit(
         db,
@@ -505,7 +505,7 @@ def update_channel(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="同名通知渠道已存在")
+        raise HTTPException(status_code=409, detail="同名通知渠道已存在") from None
     db.refresh(ch)
     record_audit(
         db,

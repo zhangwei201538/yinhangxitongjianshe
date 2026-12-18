@@ -6,9 +6,10 @@ import hashlib
 import hmac
 import json
 import secrets
+import struct
 import time
 from datetime import timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -16,13 +17,14 @@ from sqlalchemy.orm import Session
 
 from backend.aam_portal.models import (
     AamAuditLog,
-    AamAuthCode,
+    AamMfaCredential,
     AamOidcClient,
     AamPolicyConfig,
     AamRbacMatrix,
     AamSession,
     AamSigningKey,
 )
+from backend.core.config import settings
 from backend.core.crypto import decrypt_text, encrypt_text
 from backend.core.security import hash_password, verify_password
 from backend.core.time_utils import utc_now
@@ -175,6 +177,7 @@ def record_aam_audit(
     ip_address: str = "127.0.0.1",
     status: str = "success",
     detail: str = "",
+    seeded_demo: bool = False,
 ) -> AamAuditLog:
     """Append a hash-chained tamper-evident audit entry."""
     last = db.query(AamAuditLog).order_by(AamAuditLog.id.desc()).first()
@@ -192,11 +195,168 @@ def record_aam_audit(
         detail=detail,
         prev_hash=prev_hash,
         entry_hash=entry_hash,
+        seeded_demo=seeded_demo,
         created_at=now,
     )
     db.add(row)
     db.flush()
     return row
+
+
+def verify_aam_audit_chain(db: Session) -> Dict[str, Any]:
+    """Recompute and verify every AAM audit log entry's hash chain in insertion order."""
+    rows = db.query(AamAuditLog).order_by(AamAuditLog.id.asc()).all()
+    expected_prev = "0" * 64
+    for idx, row in enumerate(rows, start=1):
+        if row.prev_hash != expected_prev:
+            return {"ok": False, "checked": idx, "first_break_id": row.id}
+        ts = row.created_at.isoformat() if row.created_at else ""
+        canonical = (
+            f"{row.prev_hash}|{row.event_type}|{row.actor}|{row.subject}|"
+            f"{row.client_id}|{row.status}|{row.detail}|{ts}"
+        )
+        expected_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if not hmac.compare_digest(row.entry_hash or "", expected_hash):
+            return {"ok": False, "checked": idx, "first_break_id": row.id}
+        expected_prev = row.entry_hash
+    return {"ok": True, "checked": len(rows), "first_break_id": None}
+
+
+# ---------------------------------------------------------------------------
+# RFC 6238 TOTP MFA (HMAC-SHA1, 30s step, 6 digits, +/-1 window, anti-replay)
+# ---------------------------------------------------------------------------
+
+
+def generate_totp_secret() -> str:
+    """Return a 20-byte base32-encoded TOTP secret without padding."""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _decode_base32_secret(secret: str) -> bytes:
+    cleaned = secret.strip().upper().replace(" ", "")
+    padded = cleaned + "=" * (-len(cleaned) % 8)
+    return base64.b32decode(padded, casefold=True)
+
+
+def totp_code(secret: str, step: Optional[int] = None, period: int = 30, digits: int = 6) -> str:
+    """Compute a 6-digit RFC 6238 TOTP code for the given time step."""
+    if step is None:
+        step = int(time.time()) // period
+    key = _decode_base32_secret(secret)
+    msg = struct.pack(">Q", step)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return f"{binary % (10**digits):0{digits}d}"
+
+
+def verify_totp(
+    secret: str,
+    code: str,
+    last_used_step: int = -1,
+    *,
+    now: Optional[float] = None,
+    period: int = 30,
+) -> Optional[int]:
+    """Verify a 6-digit TOTP within +/-1 step; returns matched step or None on failure/replay."""
+    normalized = (code or "").strip()
+    if len(normalized) != 6 or not normalized.isdigit():
+        return None
+    current_step = int((time.time() if now is None else now) // period)
+    for delta in (-1, 0, 1):
+        candidate_step = current_step + delta
+        expected = totp_code(secret, step=candidate_step, period=period, digits=6)
+        if hmac.compare_digest(expected, normalized):
+            if candidate_step <= last_used_step:
+                return None
+            return candidate_step
+    return None
+
+
+def has_confirmed_totp(db: Session, username: str) -> bool:
+    cred = (
+        db.query(AamMfaCredential)
+        .filter(AamMfaCredential.username == username, AamMfaCredential.confirmed_at.isnot(None))
+        .first()
+    )
+    return cred is not None
+
+
+def verify_user_totp(db: Session, username: str, code: str, *, allow_unconfirmed: bool = False) -> Optional[AamMfaCredential]:
+    """Verify user's TOTP code, update last_used_step on success, and return the credential."""
+    q = db.query(AamMfaCredential).filter(AamMfaCredential.username == username)
+    if not allow_unconfirmed:
+        q = q.filter(AamMfaCredential.confirmed_at.isnot(None))
+    cred = q.first()
+    if cred is None:
+        return None
+    try:
+        secret = decrypt_text(cred.secret_encrypted)
+    except Exception:
+        return None
+    matched_step = verify_totp(secret, code, cred.last_used_step)
+    if matched_step is None:
+        return None
+    cred.last_used_step = matched_step
+    db.flush()
+    return cred
+
+
+# ---------------------------------------------------------------------------
+# Session Policy Enforcement
+# ---------------------------------------------------------------------------
+
+
+def get_default_policy(db: Session) -> Optional[AamPolicyConfig]:
+    return db.query(AamPolicyConfig).filter(AamPolicyConfig.policy_key == "default").first()
+
+
+def enforce_max_concurrent_sessions(
+    db: Session,
+    username: str,
+    *,
+    client_id: Optional[str] = None,
+    actor: str = "system",
+    ip_address: str = "127.0.0.1",
+) -> int:
+    """Revoke oldest active sessions for `username` (scoped to `client_id` when given) within max_concurrent_sessions."""
+    policy = get_default_policy(db)
+    limit = max(1, int(policy.max_concurrent_sessions)) if policy and policy.max_concurrent_sessions else 3
+    q = db.query(AamSession).filter(AamSession.username == username, AamSession.status == "active")
+    if client_id:
+        q = q.filter(AamSession.client_id == client_id)
+    active = q.order_by(AamSession.created_at.asc(), AamSession.id.asc()).all()
+    revoked_count = 0
+    while len(active) >= limit:
+        oldest = active.pop(0)
+        oldest.status = "revoked"
+        oldest.revoked_at = utc_now()
+        oldest.revoked_by = "policy:max_concurrent_sessions"
+        record_aam_audit(
+            db,
+            event_type="SESSION_SUPERSEDED",
+            actor=actor,
+            subject=oldest.subject,
+            client_id=oldest.client_id,
+            ip_address=ip_address,
+            status="success",
+            detail=f"达到并发会话上限({limit})，自动撤销最旧会话 {oldest.session_id}",
+        )
+        revoked_count += 1
+    return revoked_count
+
+
+def is_session_idle_expired(
+    sess: AamSession,
+    policy: Optional[AamPolicyConfig],
+    *,
+    now: Optional[Any] = None,
+) -> bool:
+    idle_minutes = max(1, int(policy.idle_lock_minutes)) if policy and policy.idle_lock_minutes else 15
+    ref = sess.last_seen_at or sess.created_at
+    if ref is None:
+        return False
+    return (now or utc_now()) > ref + timedelta(minutes=idle_minutes)
 
 
 def verify_client_credentials(client: AamOidcClient, client_secret: Optional[str]) -> bool:
@@ -205,14 +365,14 @@ def verify_client_credentials(client: AamOidcClient, client_secret: Optional[str
     return verify_password(client_secret, client.client_secret_hash)
 
 
-def seed_aam_defaults(db: Session) -> None:
-    """Idempotently seed bank OIDC clients, RBAC matrix, policies, signing key, and audit entries."""
+def ensure_aam_essentials(db: Session) -> None:
+    """Idempotently seed essential AAM policy, RS256 signing key, and RBAC reference matrix."""
     if db.query(AamPolicyConfig).filter(AamPolicyConfig.policy_key == "default").first() is None:
         db.add(
             AamPolicyConfig(
                 policy_key="default",
                 mfa_required=True,
-                mfa_methods=["totp", "usb_key"],
+                mfa_methods=["totp"],
                 pkce_s256_required=True,
                 session_timeout_minutes=30,
                 idle_lock_minutes=15,
@@ -224,70 +384,6 @@ def seed_aam_defaults(db: Session) -> None:
 
     if db.query(AamSigningKey).count() == 0:
         generate_rsa_signing_key(db, mark_active=True)
-
-    default_clients = [
-        {
-            "client_id": "bank-dev-release-hub",
-            "client_name": "应用与研发交付中心",
-            "app_code": "DEV-HUB",
-            "secret": "dev-hub-secret-2026",
-            "redirect_uris": [
-                "http://localhost:8000/api/v1/auth/aam/callback",
-                "http://127.0.0.1:8000/api/v1/auth/aam/callback",
-                "http://localhost:5173/api/v1/auth/aam/callback",
-            ],
-            "owner": "平台研发部",
-        },
-        {
-            "client_id": "bank-release-audit",
-            "client_name": "发布审核与合规中心",
-            "app_code": "REL-AUDIT",
-            "secret": "release-audit-secret-2026",
-            "redirect_uris": [
-                "http://localhost:8000/api/v1/auth/aam/callback",
-                "http://127.0.0.1:8000/api/v1/auth/aam/callback",
-            ],
-            "owner": "质量保障部",
-        },
-        {
-            "client_id": "bank-infra-ops",
-            "client_name": "基础设施与运维中心",
-            "app_code": "INFRA-OPS",
-            "secret": "infra-ops-secret-2026",
-            "redirect_uris": [
-                "http://localhost:8000/api/v1/auth/aam/callback",
-            ],
-            "owner": "运维中心",
-        },
-        {
-            "client_id": "bank-observability-collab",
-            "client_name": "可观测性与协同中心",
-            "app_code": "OBS-COLLAB",
-            "secret": "obs-collab-secret-2026",
-            "redirect_uris": [
-                "http://localhost:8000/api/v1/auth/aam/callback",
-            ],
-            "owner": "运维中心",
-        },
-    ]
-    for item in default_clients:
-        if db.query(AamOidcClient).filter(AamOidcClient.client_id == item["client_id"]).first() is None:
-            db.add(
-                AamOidcClient(
-                    client_id=item["client_id"],
-                    client_name=item["client_name"],
-                    app_code=item["app_code"],
-                    client_secret_hash=hash_password(item["secret"]),
-                    redirect_uris=item["redirect_uris"],
-                    grant_types=["authorization_code", "refresh_token"],
-                    scopes="openid profile email roles",
-                    require_pkce=True,
-                    token_auth_method="client_secret_basic",
-                    token_ttl_minutes=30,
-                    owner=item["owner"],
-                    status="active",
-                )
-            )
 
     if db.query(AamRbacMatrix).count() == 0:
         default_roles = [
@@ -327,6 +423,75 @@ def seed_aam_defaults(db: Session) -> None:
         for r in default_roles:
             db.add(AamRbacMatrix(**r))
 
+    db.commit()
+
+
+def seed_aam_demo(db: Session) -> None:
+    """Seed demo OIDC clients, sample sessions, and demo audit entries ONLY when OPS_SEED_DEMO=true in non-prod."""
+    if not settings.SEED_DEMO or settings.is_production():
+        return
+
+    default_clients = [
+        {
+            "client_id": "bank-dev-release-hub",
+            "client_name": "应用与研发交付中心",
+            "app_code": "DEV-HUB",
+            "redirect_uris": [
+                "http://localhost:8000/api/v1/auth/aam/callback",
+                "http://127.0.0.1:8000/api/v1/auth/aam/callback",
+                "http://localhost:5173/api/v1/auth/aam/callback",
+            ],
+            "owner": "平台研发部",
+        },
+        {
+            "client_id": "bank-release-audit",
+            "client_name": "发布审核与合规中心",
+            "app_code": "REL-AUDIT",
+            "redirect_uris": [
+                "http://localhost:8000/api/v1/auth/aam/callback",
+                "http://127.0.0.1:8000/api/v1/auth/aam/callback",
+            ],
+            "owner": "质量保障部",
+        },
+        {
+            "client_id": "bank-infra-ops",
+            "client_name": "基础设施与运维中心",
+            "app_code": "INFRA-OPS",
+            "redirect_uris": [
+                "http://localhost:8000/api/v1/auth/aam/callback",
+            ],
+            "owner": "运维中心",
+        },
+        {
+            "client_id": "bank-observability-collab",
+            "client_name": "可观测性与协同中心",
+            "app_code": "OBS-COLLAB",
+            "redirect_uris": [
+                "http://localhost:8000/api/v1/auth/aam/callback",
+            ],
+            "owner": "运维中心",
+        },
+    ]
+    for item in default_clients:
+        if db.query(AamOidcClient).filter(AamOidcClient.client_id == item["client_id"]).first() is None:
+            one_time_secret = secrets.token_urlsafe(24)
+            db.add(
+                AamOidcClient(
+                    client_id=item["client_id"],
+                    client_name=item["client_name"],
+                    app_code=item["app_code"],
+                    client_secret_hash=hash_password(one_time_secret),
+                    redirect_uris=item["redirect_uris"],
+                    grant_types=["authorization_code", "refresh_token"],
+                    scopes="openid profile email roles",
+                    require_pkce=True,
+                    token_auth_method="client_secret_basic",
+                    token_ttl_minutes=30,
+                    owner=item["owner"],
+                    status="active",
+                )
+            )
+
     if db.query(AamSession).count() == 0:
         now = utc_now()
         db.add_all(
@@ -340,10 +505,12 @@ def seed_aam_defaults(db: Session) -> None:
                     client_id="bank-aam-portal",
                     ip_address="10.24.18.12",
                     user_agent="BankChrome/128.0",
-                    mfa_verified=True,
+                    mfa_verified=False,
                     status="active",
                     created_at=now - timedelta(minutes=25),
+                    last_seen_at=now - timedelta(minutes=25),
                     expires_at=now + timedelta(minutes=35),
+                    seeded_demo=True,
                 ),
                 AamSession(
                     session_id=f"sess-{secrets.token_hex(6)}",
@@ -354,10 +521,12 @@ def seed_aam_defaults(db: Session) -> None:
                     client_id="bank-dev-release-hub",
                     ip_address="10.24.22.45",
                     user_agent="BankEdge/127.0",
-                    mfa_verified=True,
+                    mfa_verified=False,
                     status="active",
                     created_at=now - timedelta(minutes=12),
+                    last_seen_at=now - timedelta(minutes=12),
                     expires_at=now + timedelta(minutes=18),
+                    seeded_demo=True,
                 ),
                 AamSession(
                     session_id=f"sess-{secrets.token_hex(6)}",
@@ -368,10 +537,12 @@ def seed_aam_defaults(db: Session) -> None:
                     client_id="bank-release-audit",
                     ip_address="10.24.30.19",
                     user_agent="BankChrome/128.0",
-                    mfa_verified=True,
+                    mfa_verified=False,
                     status="active",
                     created_at=now - timedelta(minutes=8),
+                    last_seen_at=now - timedelta(minutes=8),
                     expires_at=now + timedelta(minutes=22),
+                    seeded_demo=True,
                 ),
             ]
         )
@@ -385,6 +556,7 @@ def seed_aam_defaults(db: Session) -> None:
             client_id="bank-aam-portal",
             status="success",
             detail="初始化 AAM OIDC Discovery、RS256 签名密钥与 SoD 角色矩阵",
+            seeded_demo=True,
         )
         record_aam_audit(
             db,
@@ -395,6 +567,13 @@ def seed_aam_defaults(db: Session) -> None:
             ip_address="10.24.22.45",
             status="success",
             detail="PKCE S256 授权码换取 RS256 ID Token 成功",
+            seeded_demo=True,
         )
 
     db.commit()
+
+
+def seed_aam_defaults(db: Session) -> None:
+    """Seed essential AAM config and, when OPS_SEED_DEMO=true in non-prod, demo data."""
+    ensure_aam_essentials(db)
+    seed_aam_demo(db)

@@ -448,12 +448,7 @@ onBeforeUnmount(() => {
             >
               {{ r }}
             </span>
-            <span
-              v-for="e in detail.my_envs ?? []"
-              :key="e"
-              class="env-pill"
-              :class="`env-pill-${e}`"
-            >
+            <span v-for="e in detail.my_envs ?? []" :key="e" class="env-pill" :class="`env-pill-${e}`">
               {{ e.toUpperCase() }}
             </span>
           </div>
@@ -541,9 +536,7 @@ onBeforeUnmount(() => {
               <Users class="h-3.5 w-3.5 text-ink-brand" />
               <span>授权应用成员 ({{ appMembers.length }})</span>
             </div>
-            <div v-if="appMembers.length === 0" class="mt-1 text-[11px] text-ink-subtle">
-              暂无已登记应用成员
-            </div>
+            <div v-if="appMembers.length === 0" class="mt-1 text-[11px] text-ink-subtle">暂无已登记应用成员</div>
             <div v-else class="mt-1 flex flex-wrap gap-1.5">
               <span
                 v-for="m in appMembers"
@@ -551,7 +544,9 @@ onBeforeUnmount(() => {
                 class="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink"
               >
                 {{ m.username }}
-                <span v-if="m.app_roles?.length" class="text-[10px] text-ink-subtle">({{ m.app_roles.join('/') }})</span>
+                <span v-if="m.app_roles?.length" class="text-[10px] text-ink-subtle"
+                  >({{ m.app_roles.join('/') }})</span
+                >
                 <span v-else-if="m.role" class="text-[10px] text-ink-subtle">({{ m.role }})</span>
               </span>
             </div>
@@ -602,7 +597,12 @@ onBeforeUnmount(() => {
       :app-id="detail.id"
       :default-env="appContext.selectedEnv === 'all' ? 'prod' : appContext.selectedEnv"
       :editing="editingAnnouncement"
-      @close="annModalOpen = false; editingAnnouncement = null"
+      @close="
+        () => {
+          annModalOpen = false
+          editingAnnouncement = null
+        }
+      "
       @created="handleAnnouncementCreated"
       @saved="handleAnnouncementSaved"
     />

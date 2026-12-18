@@ -100,7 +100,7 @@ erDiagram
    - **远程真实指标采集**（`OPS_REMOTE_METRICS_ENABLED`，默认开）：端口可达的 password/key 资产在同一个有上限线程池（`OPS_REMOTE_METRICS_CONCURRENCY`，默认 16）里经 `services/remote_metrics.py` 做 SSH 采集——连接一律走 `ssh_hostkeys.create_ssh_client`（tofu/strict 策略不变，主机密钥不匹配写 `SSH_HOST_KEY_MISMATCH` 审计并拒绝），一次 `exec_command` 执行写死的只读 POSIX sh 脚本读取 /proc/stat、/proc/meminfo、df -P /、/proc/loadavg、/proc/net/dev、/proc/diskstats、nproc，绝不拼接用户输入。CPU/网络/磁盘 IO 为速率，按 asset_id 模块级缓存上一次原始计数器做差；首次采样或计数器回绕时这些项为 None（保持旧值，不写 0 或负数）。工作线程只接收资产快照（纯 dict），不持有 DB session，结果回到主 session 统一写库；单机超时 `OPS_REMOTE_METRICS_TIMEOUT`（默认 8s），超时/认证失败/解析失败的资产状态置 `unknown` 并保留上一次指标，同一资产 10 分钟内最多记一条失败日志（不含密码/私钥）。CMDB 手动探测端点走同一采集逻辑（单资产阻塞）。
    - **unknown 状态语义**：表示“端口可达但远程采集失败”，前端 CMDB/拓扑图/大屏有独立样式与文案（紫色“未知（采集失败）”）；告警引擎对 unknown 资产跳过 cpu/mem/disk/load 规则评估（既不触发也不自动恢复，避免用旧值误报/误恢复），`offline` 规则不受影响；`/dashboard/overview` 的 KPI 新增 `unknown_nodes` 计数。
 3. `evaluate_alert_rules` 支持阈值、静默、降噪窗口与多渠道分发；条件恢复时自动将 firing/acknowledged 事件置为 resolved。规则创建/更新对 `metric`/`operator`/`severity` 做枚举校验，更新接口拒绝任何显式 `null`（不修改的字段应省略）；单条规则异常会被回滚、记录带 rule id/name 的 ERROR 日志，并在 `/alerts/evaluate` 的 `skipped_rules` 中报告，不影响其他规则。
-4. 通知分发仅在 HTTP 2xx（钉钉/企微 JSON `errcode=0`）时记为成功；非演示模式不再对占位/未配置渠道模拟成功；钉钉渠道配置 `secret` 时按官方算法自动加 `timestamp`/`sign`。演示模式的模拟成功仅由 `OPS_DEMO_MODE` 开启。
+4. 通知分发仅在 HTTP 2xx（钉钉/企微 JSON `errcode=0`）时记为成功；非演示模式不再对占位/未配置渠道模拟成功；钉钉渠道配置 `secret` 时按官方算法自动加 `timestamp`/`sign`。演示模式的模拟成功仅由 `OPS_SEED_DEMO` 开启。
 5. 恢复通知：事件自动恢复（或通过 `POST /alerts/events/{id}/resolve` 手动关闭）时，若规则 `notify_on_resolve=true`（默认）且该事件触发阶段 `dispatch_status` 中至少有一个渠道成功（含 `(OK)`），则复用 `dispatch_notification` 向规则绑定的**当前启用**渠道发送 `[已恢复] {rule_name} - {hostname}`，正文含指标、当前值、阈值、触发/恢复时间（UTC）、中文持续时长与关闭方式（手动关闭注明操作人）；发送结果以“恢复通知: 渠道(OK/FAIL)”追加到 `dispatch_status`，不覆盖触发阶段原文。发送异常只记日志，不影响事件变为 `resolved`。发送为同步调用，沿用触发通知的 5s 超时。
 6. Syslog 接入（`OPS_SYSLOG_ENABLED`，默认关）：scheduler 进程（本地单进程由 `OPS_RUN_COLLECTOR=true` 的 API 进程）同时监听 UDP 与 TCP（换行分帧）`OPS_SYSLOG_BIND:OPS_SYSLOG_PORT`（默认 `0.0.0.0:5140`，非 root 容器不能用 514）。解析 RFC3164/RFC5424；`PRI%8` 的 severity 0-2→CRITICAL、3→ERROR、4→WARN、其余→INFO；解析失败整行作为 message 保存。来源白名单默认只允许已纳管资产的 IP，配置 `OPS_SYSLOG_ALLOWED_CIDRS` 后按 CIDR 放行；单条报文截断到 8KB，单来源令牌桶限速（默认 200 条/秒），TCP 并发连接上限（默认 64），所有丢弃计数。解析与写库分离：接收只入内存队列，每 1 秒或攒够 500 条由工作线程批量写 `SystemLog`（自建短会话）并按 `OPS_MAX_LOG_ENTRIES` 修剪；随后广播。scheduler 与 API 不同进程：配置 Redis 时写入 `aether:logs:live` pub/sub，API 进程订阅后转发给本地 WebSocket 客户端；未配置 Redis 时不需要跨进程（本地单进程直接本进程广播），多进程部署只能看到已入库的历史日志（启动日志会明确告警）。
 5. `/metrics` 在请求时直接读取数据库当前资产值渲染 Prometheus 文本，因此不依赖采集进程的本地内存，多个 API Worker 输出一致。
@@ -115,8 +115,8 @@ erDiagram
 
 ### 5.3 账号启动加固（非演示默认）
 `bootstrap_account_security` 在每次启动时执行且幂等：
-- 非演示：不创建 `sre_ops`；admin 不存在时必须显式 `OPS_ADMIN_PASS`，缺失则抛错中止启动；admin 若仍验证通过 `admin123`，用 `OPS_ADMIN_PASS` 轮换（配置口令与默认相同则只告警不落审计）；`sre_ops` 若仍验证通过 `ops123456` 则禁用。两者密码已人工修改则绝不触碰。
-- 演示（`OPS_DEMO_MODE=true`）：空库按旧行为创建 admin（口令取 `OPS_ADMIN_PASS`，缺省 `admin123`）与 `sre_ops/ops123456`，启动告警明确“切勿用于生产”。
+- 账号启动安全：生产不创建固定口令演示账号；管理员口令必须来自强随机 OPS_ADMIN_PASS，弱口令/缺失拒绝启动。
+- 账号启动安全：生产不创建固定口令演示账号；管理员口令必须来自强随机 OPS_ADMIN_PASS，弱口令/缺失拒绝启动。
 - 轮换/禁用写 `SECURITY_ROTATE_DEFAULT_ADMIN_PASSWORD` / `SECURITY_DISABLE_DEMO_OPERATOR` 审计；重复启动不重复写审计。
 - **业务数据种子**：`seed_initial_data` 在非演示模式立即返回（不因表为空补种）；已有演示资产/渠道/规则按精确名单统计并告警，绝不删除/修改，日志与审计不做识别。演示模式保持原有 10 资产+快照、4 渠道、5 规则、3 事件、8 日志、4 审计样例。
 - **合成日志流**：监控循环中的样例实时日志仅在演示模式写入；非演示零资产采集只执行真实探测/告警评估，不产生虚构日志。
@@ -140,7 +140,6 @@ erDiagram
 ### 5.7 Web SSH
 `/ws/ssh/{asset_id}?ticket=`：一次性票据（`jti` 原子消费）→ 数据库复核角色 → 审计 OPEN → 按 `auth_type` 分派：
 - `local`：POSIX 本机 PTY（`pty.openpty` + `TIOCSWINSZ`），仅 admin 且 `OPS_ALLOW_LOCAL_EXEC=true`；Windows 无 POSIX PTY 时退回模拟会话。子 shell 环境由 `build_pty_env` 剔除 `OPS_`/`CELERY_`/`POSTGRES_`/`REDIS_` 前缀、名称含 SECRET/PASSWORD/PASSWD/PWD/TOKEN/KEY/CREDENTIAL 的变量，以及值形如 `scheme://user:password@host` 的 URL（覆盖 DATABASE_URL/代理 URL），保留 PATH/HOME/LANG；`Popen` 使用 `start_new_session=True`。会话收尾在专用工作线程异步执行（`asyncio.to_thread`，不 await，避免阻塞事件循环；默认执行器在进程退出时会被 join）：停止并 join history 读取线程 → 进程组 SIGTERM→SIGKILL 并 `wait()` → 关闭 slave/master fd → `read_new(final=True)` 补记最后完整条目 → 删除临时历史文件；任一步失败只记日志。命令审计同时记录两个来源：按键流（跟踪光标，退格/Delete/方向键/Home/End/Ctrl-U/K 等确定性编辑不加标记；无法从字节流确定时标 history/completion/paste/edit/untracked，只有无标记才是 `exact`）与 `HISTFILE` 私有临时文件经 `PROMPT_COMMAND='history -a'` 产生的 bash history（`#epoch` 分隔多行；读取器只在后续 `#epoch` 出现后提交上一块，尾部条目在进程终止后 final 刷新，避免把一条多行命令拆成多条审计），两者各自标注来源、不做去重。已知局限：操作人可在 shell 内 `unset HISTFILE`、`history -c` 或 `set +o history` 关闭 history 来源（按键来源会记录这些操作本身）；进程被 SIGKILL 时临时历史文件可能残留。
-- `password` / `key`：Paramiko `invoke_shell(term=xterm-256color)`，resize 调用 `resize_pty`；连接显式 `allow_agent=False, look_for_keys=False`，只使用资产上配置的密码或私钥（password 型资产不会尝试 SSH agent 或 `~/.ssh/id_*`；需要密钥认证请把资产配成 `key`）。主机密钥按 `OPS_SSH_HOST_KEY_POLICY` 校验：`tofu`（默认）首次信任并将 `host`/`[host]:port` 条目追加到 `OPS_KNOWN_HOSTS_FILE`，后续同主机密钥变化由 `BadHostKeyException` 拒绝；`strict` 仅接受 known_hosts 已有主机（`RejectPolicy`）。首次信任写 `SSH_HOST_KEY_LEARNED`，不匹配写 `SSH_HOST_KEY_MISMATCH`（含期望/实际 SHA256 指纹）；Web SSH 归属操作人，批量执行归属 `job.operator`（无值时回退 `system`）。
 - `simulated`：内置诊断 shell，resize 被安全忽略。
 - 回车触发逐条命令审计；审计 DB 写入通过 `asyncio.to_thread` 离开事件循环线程，同一会话内按键事件按顺序落库。关闭时审计 CLOSE。后端同时兼容旧的纯文本帧。
 
@@ -259,11 +258,9 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_REGISTRY_ALLOWED_HOSTS` | 空 | 逗号分隔 `host`/`host:port` 白名单，配置属性 `REGISTRY_ALLOWED_HOSTS`；空表 fail closed 并返回 400，`harbor` 模式空表会启动告警。每次请求、上传 Location、Bearer realm 重新校验；不带端口项匹配该 host 的任意端口 |
 | `OPS_REGISTRY_CA_FILE` | 空（系统信任库） | HTTPS 自定义 PEM CA 路径，配置属性 `REGISTRY_CA_FILE`；缺失/无效时 harbor HTTPS 明确 502，不关闭校验；纯回环 HTTP 不构建 TLS；harbor 模式路径不存在会启动告警 |
 | `OPS_METRICS_TOKEN` | 空 | Prometheus 抓取令牌；空则 /metrics 全拒绝 |
-| `OPS_SSH_HOST_KEY_POLICY` | tofu | SSH 主机密钥策略：tofu 首次信任并持久化；strict 仅接受 known_hosts 已有主机；非法值回退 tofu 并告警。aether-api（Web SSH）与 celery-worker（批量 SSH）必须一致 |
-| `OPS_KNOWN_HOSTS_FILE` | `data/known_hosts` | known_hosts 文件路径（非 22 端口使用 `[host]:port`）；建议纳入备份。容器内默认 `/app/data/known_hosts`，不挂卷则容器重建后丢失 |
 | `OPS_ADMIN_USER` | admin | 管理员用户名（非演示全新库也必须显式提供口令） |
 | `OPS_ADMIN_PASS` | 空 | 非演示模式必填；演示模式缺省 admin123 |
-| `OPS_DEMO_MODE` | false | 演示模式：固定账号/口令与快速填充；**切勿用于生产** |
+| `OPS_SEED_DEMO` | false | 演示业务数据种子（不创建固定口令账号）；仅显式演示/测试环境启用 |
 | `OPS_WS_TICKET_SECONDS` | 30 | WS 一次性票据 TTL |
 | `OPS_WS_REVALIDATE_SECONDS` | 2 | WS 完整 DB 复核周期（跨 Worker 关闭上界） |
 | `OPS_ALLOW_LOCAL_EXEC` | false | 本机 PTY/批量执行总开关；默认关闭，启用后仅 admin 并输出 `[SECURITY]` 告警 |
@@ -286,7 +283,7 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_MAX_METRIC_POINTS` / `OPS_MAX_LOG_ENTRIES` | 300 / 2000 | 保留上限 |
 | `OPS_AUDIT_RETENTION_DAYS` / `OPS_RETENTION_EVERY_TICKS` | 180 / 60 | 审计保留 / 清理频率 |
 
-Compose 中 scheduler 服务显式接收 `OPS_COLLECT_INTERVAL`、`OPS_MAX_METRIC_POINTS`、`OPS_MAX_LOG_ENTRIES`、`OPS_AUDIT_RETENTION_DAYS`、`OPS_RETENTION_EVERY_TICKS` 与 `OPS_DEMO_MODE`；aether-api 与 celery-worker 都接收 `OPS_SSH_HOST_KEY_POLICY`。known_hosts 默认 `/app/data/known_hosts`，容器重建会丢失；需要持久化时按 compose 中的注释挂卷：tofu 需可写，strict 建议预先导入指纹后只读挂载。
+- Compose 中 scheduler 服务显式接收采集、保留与 OPS_SEED_DEMO 等调优变量；各子系统只信任编排网段代理头。
 
 Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、流水线 live、Registry/Harbor 配置并挂载 `uploads:/app/data/uploads`；`OPS_REGISTRY_CA_FILE` 指向的是**容器内**文件路径，仓库 Compose 不自动挂载 CA，启用时需把 CA 以只读方式挂到三个容器。正式变量名统一为 `OPS_REGISTRY_*`，旧的 `OPS_HARBOR_*` 读取已移除。
 
@@ -310,3 +307,10 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 | P2 | Live 开关仅平台门禁 | `OPS_PIPELINE_LIVE_ENABLED=true` 只解除平台对 live 流水线的拒绝，不代表已配置外部集群/审批或通过真实部署验收；按环境逐步启用 |
 
 已完成：前端 Vite/TS/Router/Pinia/Tailwind/xterm 工程化、tooltip XSS 修复、演示模式开关、共享状态、独立 scheduler、PostgreSQL/Redis 部署、/metrics 鉴权、CSP/HSTS、刷新令牌与吊销、分页排序、弹窗可访问性、时区本地化、固定口令账号消除（启动时轮换/禁用且幂等）、WebSocket 会话级主动断开与跨 Worker 撤销；v3.0 完成上传根可配置与线程池原子写入/旧绝对路径兼容、live 流水线默认门禁、Harbor/OCI v2 真实适配与安全前置、失败晋级流水脱敏落库，以及 Ruff/mypy/pytest/CI PostgreSQL 工程门禁。
+
+
+## 五套独立子系统与安全语义（2026-12-18）
+- 拓扑：`aam.localhost`、`dev.localhost`、`audit.localhost`、`infra.localhost`、`obs.localhost` 各自独立后端与前端 dist；本地五进程入口 `http://<host>:8181..8185`（aam=8181, dev=8182, audit=8183, infra=8184, obs=8185）。
+- AAM：4 个业务子系统强制 OIDC/PKCE，`OPS_AAM_CLIENT_ID`、`OPS_AAM_CLIENT_SECRET`、`OPS_AAM_REDIRECT_URI`、授权/令牌/userinfo 端点为必填；生产缺失客户端密钥拒绝启动；`OPS_AAM_JWKS_URL` 用于 RS256 id_token/access_token 验签。
+- 单点退出最终一致：AAM 登出/强制下线结束后，其他业务系统在下一次 refresh 时返回 401，最大延迟等于 access token 寿命（默认 30 分钟）。
+- 生产环境（`OPS_ENV=production`）关闭 `/docs`、`/redoc`、`/openapi.json`；`OPS_SEED_DEMO` 默认 false，注册镜像库默认 `simulation`，仅显式配置才启用真实 harbor。

@@ -496,7 +496,12 @@ export function bindAppServers(
 export function updateAppArchitecture(
   appId: number,
   payload: { architecture_type: 'mermaid' | 'image'; architecture_mermaid?: string },
-): Promise<{ app_id: number; architecture_type: string; architecture_mermaid: string; architecture_image_url: string }> {
+): Promise<{
+  app_id: number
+  architecture_type: string
+  architecture_mermaid: string
+  architecture_image_url: string
+}> {
   return api.put(`/apps/${appId}/architecture`, payload)
 }
 

@@ -126,11 +126,7 @@ function onFileChange(event: Event): void {
         v-if="archBlobUrl || architectureImageUrl"
         class="flex items-center justify-center rounded-card border border-line bg-surface-raised p-4"
       >
-        <img
-          :src="archBlobUrl || architectureImageUrl"
-          alt="应用系统架构图"
-          class="max-h-72 rounded object-contain"
-        />
+        <img :src="archBlobUrl || architectureImageUrl" alt="应用系统架构图" class="max-h-72 rounded object-contain" />
       </div>
       <div
         v-else

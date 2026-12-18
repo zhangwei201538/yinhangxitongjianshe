@@ -79,15 +79,12 @@ void loadSettings()
 
 <template>
   <section class="page-shell">
-    <PageHeader
-      title="审核设置"
-      description="发布审核模块的 OpenAI 兼容大模型接入配置（仅 admin 可见）。"
-    />
+    <PageHeader title="审核设置" description="发布审核模块的 OpenAI 兼容大模型接入配置（仅 admin 可见）。" />
 
     <div class="surface-card max-w-4xl rounded-card p-6">
       <div class="info-callout mb-5">
-        安全约束：API Key 不会由接口回传；页面留空表示保持已保存的 Key。真实大模型只能提升风险等级，
-        PASS/WARN/BLOCK 的确定性底线由系统策略负责；未配置 Key 时自动使用本地确定性审核。
+        安全约束：API Key 不会由接口回传；页面留空表示保持已保存的 Key。真实大模型只能提升风险等级， PASS/WARN/BLOCK
+        的确定性底线由系统策略负责；未配置 Key 时自动使用本地确定性审核。
       </div>
       <form class="space-y-0" @submit.prevent="saveSettings">
         <div class="settings-section">
@@ -128,7 +125,13 @@ void loadSettings()
             </label>
             <label class="field-label">
               模型名称
-              <input v-model="form.llm_model" class="field-input w-full px-3 py-2 text-sm" placeholder="填写内网模型名称" maxlength="128" required />
+              <input
+                v-model="form.llm_model"
+                class="field-input w-full px-3 py-2 text-sm"
+                placeholder="填写内网模型名称"
+                maxlength="128"
+                required
+              />
             </label>
             <label class="field-label">
               API Key
@@ -161,15 +164,36 @@ void loadSettings()
           <div class="grid gap-4 sm:grid-cols-3">
             <label class="field-label">
               Temperature（0.0 ~ 2.0）
-              <input v-model="form.llm_temperature" type="number" min="0" max="2" step="0.1" class="field-input w-full px-3 py-2 text-sm" />
+              <input
+                v-model="form.llm_temperature"
+                type="number"
+                min="0"
+                max="2"
+                step="0.1"
+                class="field-input w-full px-3 py-2 text-sm"
+              />
             </label>
             <label class="field-label">
               API 超时（5 ~ 120 秒）
-              <input v-model="form.llm_timeout" type="number" min="5" max="120" step="1" class="field-input w-full px-3 py-2 text-sm" />
+              <input
+                v-model="form.llm_timeout"
+                type="number"
+                min="5"
+                max="120"
+                step="1"
+                class="field-input w-full px-3 py-2 text-sm"
+              />
             </label>
             <label class="field-label">
               最大工具步数（1 ~ 12）
-              <input v-model="form.llm_max_steps" type="number" min="1" max="12" step="1" class="field-input w-full px-3 py-2 text-sm" />
+              <input
+                v-model="form.llm_max_steps"
+                type="number"
+                min="1"
+                max="12"
+                step="1"
+                class="field-input w-full px-3 py-2 text-sm"
+              />
             </label>
           </div>
         </div>
@@ -178,9 +202,7 @@ void loadSettings()
           <button type="submit" class="btn btn-primary px-5 py-2.5 text-sm" :disabled="saving || loading">
             {{ saving ? '保存中...' : '保存配置' }}
           </button>
-          <button type="button" class="btn btn-secondary" :disabled="loading" @click="loadSettings">
-            重新加载
-          </button>
+          <button type="button" class="btn btn-secondary" :disabled="loading" @click="loadSettings">重新加载</button>
           <span v-if="loading" class="text-xs text-ink-subtle">配置加载中...</span>
         </div>
       </form>

@@ -10,10 +10,11 @@ from sqlalchemy.orm import Session
 from backend.aam_portal import sso
 from backend.aam_portal.router import aam_api_router, oidc_router
 from backend.aam_portal.service import seed_aam_defaults
-from backend.api import apps, auth as auth_api, permissions, users
+from backend.api import apps, permissions, system, users
+from backend.api import auth as auth_api
 from backend.core.config import settings
 from backend.core.database import SessionLocal, get_db, init_db
-from backend.core.spa_static import install_frontend_hosting
+from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
 from backend.models.models import User
 from backend.schemas.schemas import LoginRequest, TokenResponse
 from backend.services.seed_service import seed_initial_data
@@ -37,6 +38,7 @@ app = FastAPI(
     version=settings.APP_VERSION,
     description="银行独立 OIDC/PKCE 认证中心、RBAC 权限矩阵、MFA 与会话策略、密钥轮换与登录审计服务",
     lifespan=lifespan,
+    **api_docs_kwargs(),
 )
 
 app.add_middleware(
@@ -59,15 +61,15 @@ def console_login(req: LoginRequest, request: Request, response: Response, db: S
     token_response = auth_api.login(req, request, response, db)
     user = db.query(User).filter(User.username == req.username).first()
     if user is not None:
-        cookie_value, max_age = sso.create_sso_session(db, user, request)
+        cookie_value, max_age = sso.create_sso_session(db, user, request, mfa_verified=False)
         db.commit()
         sso.set_sso_cookie(response, request, cookie_value, max_age)
     return token_response
 
 
 app.include_router(auth_api.router, prefix=settings.API_PREFIX)
-# Pages that moved into AAM: user management, permission approval / "my grants", app picker.
-for _router in (users.router, permissions.router, apps.router):
+# Pages that moved into AAM: user management, permission approval / "my grants", app picker, capabilities.
+for _router in (users.router, permissions.router, apps.router, system.router):
     app.include_router(_router, prefix=settings.API_PREFIX)
 
 

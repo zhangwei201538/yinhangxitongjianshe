@@ -75,7 +75,13 @@ async function loadAll(): Promise<void> {
 
 async function createPipeline(): Promise<void> {
   if (saving.value) return
-  if (!form.service_name.trim() || !form.release_date || !form.branch.trim() || !form.author.trim() || !form.commit_msg.trim()) {
+  if (
+    !form.service_name.trim() ||
+    !form.release_date ||
+    !form.branch.trim() ||
+    !form.author.trim() ||
+    !form.commit_msg.trim()
+  ) {
     ui.notify('应用、投产日期、分支、提交人和提交说明均不能为空', 'warning')
     return
   }
@@ -111,18 +117,30 @@ const visualStages = computed(() => {
   )
   const deployment = deployments.value.find(
     (item) =>
-      item.pipeline_type === 'production'
-      && item.application === pipeline.service_name
-      && item.release_date === pipeline.release_date,
+      item.pipeline_type === 'production' &&
+      item.application === pipeline.service_name &&
+      item.release_date === pipeline.release_date,
   )
   const auditStatus = latestAudit
-    ? (latestAudit.verdict === 'PASS' ? 'success' : latestAudit.verdict === 'WARN' ? 'warning' : 'danger')
+    ? latestAudit.verdict === 'PASS'
+      ? 'success'
+      : latestAudit.verdict === 'WARN'
+        ? 'warning'
+        : 'danger'
     : 'pending'
   const approvalStatus = approval
-    ? (approval.status === 'approved' ? 'success' : approval.status === 'rejected' ? 'danger' : 'warning')
+    ? approval.status === 'approved'
+      ? 'success'
+      : approval.status === 'rejected'
+        ? 'danger'
+        : 'warning'
     : 'pending'
   const deploymentStatus = deployment
-    ? (deployment.status === 'success' ? 'success' : deployment.status === 'failed' ? 'danger' : 'running')
+    ? deployment.status === 'success'
+      ? 'success'
+      : deployment.status === 'failed'
+        ? 'danger'
+        : 'running'
     : 'pending'
   return [
     { key: 'commit', name: 'Git 提交', description: pipeline.commit_id, status: 'success' },
@@ -197,7 +215,8 @@ void loadAll()
         <div>
           <h3 class="section-title">流水线视图 · {{ selectedPipeline.commit_id }}</h3>
           <p class="section-caption">
-            {{ selectedPipeline.service_name }} · 投产日期 {{ selectedPipeline.release_date || '未指定' }} · {{ selectedPipeline.branch }}
+            {{ selectedPipeline.service_name }} · 投产日期 {{ selectedPipeline.release_date || '未指定' }} ·
+            {{ selectedPipeline.branch }}
           </p>
         </div>
         <StatusBadge tone="info" :label="selectedPipeline.paas_status" />
@@ -221,28 +240,62 @@ void loadAll()
         <div class="grid gap-3 md:grid-cols-5">
           <label class="text-xs text-ink-muted">
             应用
-            <input v-model="form.service_name" class="cyber-input mt-1 w-full px-3 py-1.5 text-xs" placeholder="应用编码" maxlength="128" required />
+            <input
+              v-model="form.service_name"
+              class="cyber-input mt-1 w-full px-3 py-1.5 text-xs"
+              placeholder="应用编码"
+              maxlength="128"
+              required
+            />
           </label>
           <label class="text-xs text-ink-muted">
             投产日期
-            <input v-model="form.release_date" type="date" class="cyber-input mt-1 w-full px-3 py-1.5 text-xs" required />
+            <input
+              v-model="form.release_date"
+              type="date"
+              class="cyber-input mt-1 w-full px-3 py-1.5 text-xs"
+              required
+            />
           </label>
           <label class="text-xs text-ink-muted">
             分支
-            <input v-model="form.branch" class="cyber-input mt-1 w-full px-3 py-1.5 text-xs" placeholder="如 release/v1.0" maxlength="128" required />
+            <input
+              v-model="form.branch"
+              class="cyber-input mt-1 w-full px-3 py-1.5 text-xs"
+              placeholder="如 release/v1.0"
+              maxlength="128"
+              required
+            />
           </label>
           <label class="text-xs text-ink-muted">
             提交人
-            <input v-model="form.author" class="cyber-input mt-1 w-full px-3 py-1.5 text-xs" placeholder="用户名" maxlength="128" required />
+            <input
+              v-model="form.author"
+              class="cyber-input mt-1 w-full px-3 py-1.5 text-xs"
+              placeholder="用户名"
+              maxlength="128"
+              required
+            />
           </label>
           <label class="text-xs text-ink-muted">
             提交说明
-            <input v-model="form.commit_msg" class="cyber-input mt-1 w-full px-3 py-1.5 text-xs" placeholder="变更说明" maxlength="500" required />
+            <input
+              v-model="form.commit_msg"
+              class="cyber-input mt-1 w-full px-3 py-1.5 text-xs"
+              placeholder="变更说明"
+              maxlength="500"
+              required
+            />
           </label>
         </div>
         <label class="block text-xs text-ink-muted">
           Git Diff（仅作审核参考）
-          <textarea v-model="form.git_diff" rows="4" class="cyber-input mt-1 w-full px-3 py-2 font-mono text-xs" maxlength="200000"></textarea>
+          <textarea
+            v-model="form.git_diff"
+            rows="4"
+            class="cyber-input mt-1 w-full px-3 py-2 font-mono text-xs"
+            maxlength="200000"
+          ></textarea>
         </label>
         <button type="submit" class="btn btn-primary btn-sm" :disabled="saving">
           {{ saving ? '写入中...' : '记录提交' }}
@@ -287,7 +340,15 @@ void loadAll()
               <td class="whitespace-nowrap px-4 py-2.5 font-mono text-ink-muted">{{ fmtTime(pipeline.created_at) }}</td>
               <td class="px-4 py-2.5">
                 <RouterLink
-                  :to="{ path: '/dev-release', query: { tab: 'diff', mode: 'ai-audit', service: pipeline.service_name, pipeline: String(pipeline.id) } }"
+                  :to="{
+                    path: '/dev-release',
+                    query: {
+                      tab: 'diff',
+                      mode: 'ai-audit',
+                      service: pipeline.service_name,
+                      pipeline: String(pipeline.id),
+                    },
+                  }"
                   class="btn btn-secondary btn-sm whitespace-nowrap"
                   @click.stop
                 >

@@ -4,6 +4,7 @@ Implements the common static-delivery contract: per-app dist directory,
 hashed assets immutable, SPA shell no-cache, gzip inside the security-header
 middleware and a catch-all that never swallows API/WS/health/docs routes.
 """
+
 from __future__ import annotations
 
 import os
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -31,7 +32,16 @@ BUILD_HINT = (
     "确认对应的 <code>frontend/dist/&lt;app&gt;/index.html</code> 产出后重启本服务。"
 )
 _EXCLUDED_SPA_SEGMENTS = {
-    "api", "ws", "metrics", "health", "docs", "redoc", "openapi.json", "static", "oauth", ".well-known",
+    "api",
+    "ws",
+    "metrics",
+    "health",
+    "docs",
+    "redoc",
+    "openapi.json",
+    "static",
+    "oauth",
+    ".well-known",
 }
 _HOST_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
 
@@ -54,7 +64,7 @@ def _safe_host(request) -> str:
         parsed = urlsplit(f"//{raw}")
         if not parsed.hostname:
             return ""
-        parsed.port
+        _ = parsed.port
     except ValueError:
         return ""
     return raw
@@ -95,6 +105,16 @@ def _cache_control_for(path: str, status_code: int) -> Optional[str]:
     return None
 
 
+def api_docs_kwargs() -> dict:
+    """FastAPI docs options following settings.docs_enabled() (production: disabled)."""
+    if not settings.docs_enabled():
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
+
+
+_DOCS_PATHS = {"/docs", "/redoc", "/openapi.json"}
+
+
 def install_subsystem_http(app: FastAPI) -> None:
     """CORS + gzip + security headers/cache policy for a standalone subsystem app."""
     allow_wildcard = "*" in settings.CORS_ORIGINS
@@ -110,6 +130,9 @@ def install_subsystem_http(app: FastAPI) -> None:
 
     @app.middleware("http")
     async def add_security_headers(request, call_next):
+        path = request.url.path
+        if settings.is_production() and (path in _DOCS_PATHS or path.startswith(("/docs/", "/redoc/"))):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -150,6 +173,7 @@ def install_subsystem_frontend(app: FastAPI, app_key: str, dist: Optional[Path] 
     if dist_path.is_dir():
         app.mount("/static", StaticFiles(directory=str(dist_path)), name="static")
     else:
+
         @app.get("/static/{full_path:path}", include_in_schema=False)
         def missing_static(full_path: str):
             return _build_error_response(app_key, dist_path)

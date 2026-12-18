@@ -8,12 +8,7 @@
  */
 import { graphic, init, use } from 'echarts/core'
 import { BarChart, GraphChart, HeatmapChart, LineChart } from 'echarts/charts'
-import {
-  GridComponent,
-  LegendComponent,
-  TooltipComponent,
-  VisualMapContinuousComponent,
-} from 'echarts/components'
+import { GridComponent, LegendComponent, TooltipComponent, VisualMapContinuousComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
 use([

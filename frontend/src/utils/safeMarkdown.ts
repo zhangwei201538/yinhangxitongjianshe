@@ -47,9 +47,17 @@ export function tokenizeCodeLines(content: string, lang = ''): CodeSyntaxToken[]
         normLang === 'json' ||
         normLang === 'yaml' ||
         normLang === 'yml' ||
-        line.slice(idx + raw.length).trimStart().startsWith(':')
+        line
+          .slice(idx + raw.length)
+          .trimStart()
+          .startsWith(':')
       ) {
-        kind = line.slice(idx + raw.length).trimStart().startsWith(':') ? 'key' : 'keyword'
+        kind = line
+          .slice(idx + raw.length)
+          .trimStart()
+          .startsWith(':')
+          ? 'key'
+          : 'keyword'
       } else {
         kind = 'keyword'
       }

@@ -31,7 +31,9 @@ function roleBadgeText(stepType: string): string {
 }
 
 function isGateStep(stepType: string): boolean {
-  return stepType === 'qa_verify_and_freeze' || stepType === 'ops_approval' || Boolean(props.catalogMap[stepType]?.is_gate)
+  return (
+    stepType === 'qa_verify_and_freeze' || stepType === 'ops_approval' || Boolean(props.catalogMap[stepType]?.is_gate)
+  )
 }
 
 function stepConfigSummary(step: StepDraft): string {

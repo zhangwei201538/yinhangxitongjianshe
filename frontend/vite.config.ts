@@ -43,7 +43,7 @@ export default defineConfig(({ command }) => {
             ) {
               return 'vendor-vue'
             }
-            return 'vendor'
+            return undefined
           },
         },
       },

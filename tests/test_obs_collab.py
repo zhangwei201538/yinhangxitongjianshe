@@ -1,4 +1,5 @@
 """可观测性与协同中心 (bank-observability-collab) API、RBAC 与审计测试。"""
+
 import uuid
 from datetime import datetime
 
@@ -15,7 +16,8 @@ from backend.models.obs_collab import (
     ObsTraceSpan,
     ObsWikiDoc,
 )
-from backend.obs_collab.main import app as obs_app, create_obs_collab_app
+from backend.obs_collab.main import app as obs_app
+from backend.obs_collab.main import create_obs_collab_app
 from backend.obs_collab.seed import DEMO_LOGS, DEMO_RULES, DEMO_TRACES, seed_obs_demo
 
 
@@ -57,7 +59,12 @@ def test_obs_demo_seed_is_idempotent():
         assert db.query(ObsTraceSpan).filter(ObsTraceSpan.trace_id.in_(trace_ids)).count() == expected_spans
         assert db.query(ObsLogEntry).count() >= len(DEMO_LOGS)
         assert db.query(ObsOncallShift).count() >= 7
-        assert db.query(ObsWikiDoc).filter(ObsWikiDoc.title.in_(["核心账务系统应急手册（SOP）", "支付清算降级与熔断预案"])).count() == 2
+        assert (
+            db.query(ObsWikiDoc)
+            .filter(ObsWikiDoc.title.in_(["核心账务系统应急手册（SOP）", "支付清算降级与熔断预案"]))
+            .count()
+            == 2
+        )
     finally:
         db.close()
 
@@ -93,7 +100,13 @@ def test_obs_health_and_auth_required():
         assert health.status_code == 200
         assert health.json()["service"] == "bank-observability-collab"
         assert client.get("/health/ready").json()["status"] == "ready"
-        for path in ("/api/v1/obs/overview", "/api/v1/obs/rules", "/api/v1/obs/logs", "/api/v1/obs/incidents", "/api/v1/obs/wiki"):
+        for path in (
+            "/api/v1/obs/overview",
+            "/api/v1/obs/rules",
+            "/api/v1/obs/logs",
+            "/api/v1/obs/incidents",
+            "/api/v1/obs/wiki",
+        ):
             assert client.get(path).status_code == 401, path
 
 
@@ -113,14 +126,32 @@ def test_obs_rules_routing_and_evaluation():
         assert client.get("/api/v1/obs/overview", headers=viewer).status_code == 200
         assert client.get("/api/v1/obs/rules", headers=viewer).status_code == 200
         rule_payload = {
-            "name": f"测试延迟规则-{suffix}", "target": target, "metric": "p99_latency_ms", "operator": ">",
-            "threshold": 300, "unit": "ms", "duration_seconds": 120, "severity": "P1", "enabled": True,
+            "name": f"测试延迟规则-{suffix}",
+            "target": target,
+            "metric": "p99_latency_ms",
+            "operator": ">",
+            "threshold": 300,
+            "unit": "ms",
+            "duration_seconds": 120,
+            "severity": "P1",
+            "enabled": True,
             "channels": ["钉钉", "短信"],
         }
         assert client.post("/api/v1/obs/rules", headers=viewer, json=rule_payload).status_code == 403
-        assert client.post("/api/v1/obs/rules", headers=operator, json={**rule_payload, "severity": "P9"}).status_code == 400
-        assert client.post("/api/v1/obs/rules", headers=operator, json={**rule_payload, "operator": "=>"}).status_code == 400
-        assert client.post("/api/v1/obs/rules", headers=operator, json={**rule_payload, "channels": ["未知渠道"]}).status_code == 400
+        assert (
+            client.post("/api/v1/obs/rules", headers=operator, json={**rule_payload, "severity": "P9"}).status_code
+            == 400
+        )
+        assert (
+            client.post("/api/v1/obs/rules", headers=operator, json={**rule_payload, "operator": "=>"}).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/v1/obs/rules", headers=operator, json={**rule_payload, "channels": ["未知渠道"]}
+            ).status_code
+            == 400
+        )
         created = client.post("/api/v1/obs/rules", headers=operator, json=rule_payload)
         assert created.status_code == 201, created.text
         rule = created.json()
@@ -129,7 +160,11 @@ def test_obs_rules_routing_and_evaluation():
         assert rule["state"] == "ok"
         rule_id = rule["id"]
 
-        upd = client.put(f"/api/v1/obs/rules/{rule_id}", headers=operator, json={"threshold": 280, "duration_seconds": 60, "enabled": False})
+        upd = client.put(
+            f"/api/v1/obs/rules/{rule_id}",
+            headers=operator,
+            json={"threshold": 280, "duration_seconds": 60, "enabled": False},
+        )
         assert upd.status_code == 200, upd.text
         assert upd.json()["threshold"] == 280 and upd.json()["enabled"] is False
         assert client.put(f"/api/v1/obs/rules/{rule_id}", headers=viewer, json={"threshold": 1}).status_code == 403
@@ -138,16 +173,31 @@ def test_obs_rules_routing_and_evaluation():
 
         # routing rules
         route_payload = {
-            "name": f"测试路由-{suffix}", "match_severity": "P1", "match_target": target,
-            "channels": ["短信", "企微"], "dedup_window_seconds": 180, "enabled": True, "description": "pytest",
+            "name": f"测试路由-{suffix}",
+            "match_severity": "P1",
+            "match_target": target,
+            "channels": ["短信", "企微"],
+            "dedup_window_seconds": 180,
+            "enabled": True,
+            "description": "pytest",
         }
         assert client.post("/api/v1/obs/routing-rules", headers=viewer, json=route_payload).status_code == 403
-        assert client.post("/api/v1/obs/routing-rules", headers=operator, json={**route_payload, "match_severity": "P0"}).status_code == 400
+        assert (
+            client.post(
+                "/api/v1/obs/routing-rules", headers=operator, json={**route_payload, "match_severity": "P0"}
+            ).status_code
+            == 400
+        )
         route = client.post("/api/v1/obs/routing-rules", headers=operator, json=route_payload)
         assert route.status_code == 201, route.text
         route_id = route.json()["id"]
         assert route.json()["channels"] == ["短信", "企微"]
-        assert client.put(f"/api/v1/obs/routing-rules/{route_id}", headers=operator, json={"enabled": False}).json()["enabled"] is False
+        assert (
+            client.put(f"/api/v1/obs/routing-rules/{route_id}", headers=operator, json={"enabled": False}).json()[
+                "enabled"
+            ]
+            is False
+        )
 
         # evaluate below threshold -> ok, no routes
         below = client.post(f"/api/v1/obs/rules/{rule_id}/evaluate", headers=operator, json={"value": 200})
@@ -155,15 +205,22 @@ def test_obs_rules_routing_and_evaluation():
         assert below.json()["firing"] is False
         assert below.json()["rule"]["state"] == "ok"
         assert below.json()["matched_routing_rules"] == []
-        assert client.post(f"/api/v1/obs/rules/{rule_id}/evaluate", headers=viewer, json={"value": 400}).status_code == 403
+        assert (
+            client.post(f"/api/v1/obs/rules/{rule_id}/evaluate", headers=viewer, json={"value": 400}).status_code == 403
+        )
 
         # evaluate above threshold with routing disabled -> no matched routes
         no_route = client.post(f"/api/v1/obs/rules/{rule_id}/evaluate", headers=operator, json={"value": 400})
         assert no_route.json()["firing"] is True
         # 停用的自定义路由不参与匹配（演示数据中 P1 通配路由仍可命中）
         assert route_payload["name"] not in [r["name"] for r in no_route.json()["matched_routing_rules"]]
-        assert client.put(f"/api/v1/obs/routing-rules/{route_id}", headers=operator, json={"enabled": True}).status_code == 200
-        fired = client.post(f"/api/v1/obs/rules/{rule_id}/evaluate", headers=operator, json={"value": 420, "create_incident": True})
+        assert (
+            client.put(f"/api/v1/obs/routing-rules/{route_id}", headers=operator, json={"enabled": True}).status_code
+            == 200
+        )
+        fired = client.post(
+            f"/api/v1/obs/rules/{rule_id}/evaluate", headers=operator, json={"value": 420, "create_incident": True}
+        )
         assert fired.status_code == 200, fired.text
         body = fired.json()
         assert body["firing"] is True
@@ -171,7 +228,9 @@ def test_obs_rules_routing_and_evaluation():
         assert route_payload["name"] in [r["name"] for r in body["matched_routing_rules"]]
         incident = body["incident"]
         assert incident and incident["alert_rule_id"] == rule_id and incident["severity"] == "P1"
-        again = client.post(f"/api/v1/obs/rules/{rule_id}/evaluate", headers=operator, json={"value": 500, "create_incident": True})
+        again = client.post(
+            f"/api/v1/obs/rules/{rule_id}/evaluate", headers=operator, json={"value": 500, "create_incident": True}
+        )
         assert again.json()["incident"]["id"] == incident["id"]
 
         # viewer cannot delete, operator cannot delete, admin can
@@ -183,8 +242,19 @@ def test_obs_rules_routing_and_evaluation():
 
     db = SessionLocal()
     try:
-        actions = {r.action for r in db.query(AuditLog).filter(AuditLog.module == "OBSERVABILITY", AuditLog.username == operator_name).all()}
-        for expected in ("CREATE_ALERT_RULE", "UPDATE_ALERT_RULE", "CREATE_ROUTING_RULE", "UPDATE_ROUTING_RULE", "EVALUATE_ALERT_RULE"):
+        actions = {
+            r.action
+            for r in db.query(AuditLog)
+            .filter(AuditLog.module == "OBSERVABILITY", AuditLog.username == operator_name)
+            .all()
+        }
+        for expected in (
+            "CREATE_ALERT_RULE",
+            "UPDATE_ALERT_RULE",
+            "CREATE_ROUTING_RULE",
+            "UPDATE_ROUTING_RULE",
+            "EVALUATE_ALERT_RULE",
+        ):
             assert expected in actions, expected
     finally:
         db.close()
@@ -203,25 +273,91 @@ def test_obs_logs_traces_oncall():
     with TestClient(obs_app) as client:
         operator = _login(client, operator_name, "Pass1234!")
         viewer = _login(client, viewer_name, "Pass1234!")
-        assert client.post("/api/v1/obs/logs", headers=viewer, json={"service": service, "level": "ERROR", "message": keyword}).status_code == 403
-        assert client.post("/api/v1/obs/logs", headers=operator, json={"service": service, "level": "NOPE", "message": "x"}).status_code == 400
-        log = client.post("/api/v1/obs/logs", headers=operator, json={"service": service, "level": "error", "message": f"TransactionTimeout {keyword}", "trace_id": trace_id, "host": "h1"})
+        assert (
+            client.post(
+                "/api/v1/obs/logs", headers=viewer, json={"service": service, "level": "ERROR", "message": keyword}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/obs/logs", headers=operator, json={"service": service, "level": "NOPE", "message": "x"}
+            ).status_code
+            == 400
+        )
+        log = client.post(
+            "/api/v1/obs/logs",
+            headers=operator,
+            json={
+                "service": service,
+                "level": "error",
+                "message": f"TransactionTimeout {keyword}",
+                "trace_id": trace_id,
+                "host": "h1",
+            },
+        )
         assert log.status_code == 201, log.text
         assert log.json()["level"] == "ERROR"
-        found = client.get("/api/v1/obs/logs", headers=viewer, params={"service": service, "level": "ERROR", "keyword": keyword})
+        found = client.get(
+            "/api/v1/obs/logs", headers=viewer, params={"service": service, "level": "ERROR", "keyword": keyword}
+        )
         assert found.status_code == 200
         assert len(found.json()) == 1 and found.json()[0]["trace_id"] == trace_id
-        assert client.get("/api/v1/obs/logs", headers=viewer, params={"trace_id": trace_id}).json()[0]["message"].startswith("TransactionTimeout")
+        assert (
+            client.get("/api/v1/obs/logs", headers=viewer, params={"trace_id": trace_id})
+            .json()[0]["message"]
+            .startswith("TransactionTimeout")
+        )
         assert client.get("/api/v1/obs/logs", headers=viewer, params={"keyword": "no-such-keyword-xyz"}).json() == []
 
         # spans ingest + trace summary/detail
-        span1 = client.post("/api/v1/obs/traces/spans", headers=operator, json={"trace_id": trace_id, "span_id": "s1", "service": service, "operation": "POST /pay", "status": "error", "duration_ms": 905, "attributes": {"http.status_code": 504}})
+        span1 = client.post(
+            "/api/v1/obs/traces/spans",
+            headers=operator,
+            json={
+                "trace_id": trace_id,
+                "span_id": "s1",
+                "service": service,
+                "operation": "POST /pay",
+                "status": "error",
+                "duration_ms": 905,
+                "attributes": {"http.status_code": 504},
+            },
+        )
         assert span1.status_code == 201, span1.text
-        span2 = client.post("/api/v1/obs/traces/spans", headers=operator, json={"trace_id": trace_id, "span_id": "s2", "parent_span_id": "s1", "service": "ledger", "operation": "ledger.reserve", "status": "ok", "duration_ms": 42})
+        span2 = client.post(
+            "/api/v1/obs/traces/spans",
+            headers=operator,
+            json={
+                "trace_id": trace_id,
+                "span_id": "s2",
+                "parent_span_id": "s1",
+                "service": "ledger",
+                "operation": "ledger.reserve",
+                "status": "ok",
+                "duration_ms": 42,
+            },
+        )
         assert span2.status_code == 201, span2.text
-        assert client.post("/api/v1/obs/traces/spans", headers=viewer, json={"trace_id": trace_id, "span_id": "s3", "service": "x", "operation": "y"}).status_code == 403
-        assert client.post("/api/v1/obs/traces/spans", headers=operator, json={"trace_id": trace_id, "span_id": "s3", "service": "x", "operation": "y", "status": "bad"}).status_code == 400
-        summaries = client.get("/api/v1/obs/traces", headers=viewer, params={"service": service, "status": "error"}).json()
+        assert (
+            client.post(
+                "/api/v1/obs/traces/spans",
+                headers=viewer,
+                json={"trace_id": trace_id, "span_id": "s3", "service": "x", "operation": "y"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/obs/traces/spans",
+                headers=operator,
+                json={"trace_id": trace_id, "span_id": "s3", "service": "x", "operation": "y", "status": "bad"},
+            ).status_code
+            == 400
+        )
+        summaries = client.get(
+            "/api/v1/obs/traces", headers=viewer, params={"service": service, "status": "error"}
+        ).json()
         assert any(t["trace_id"] == trace_id and t["span_count"] == 2 and t["status"] == "error" for t in summaries)
         detail = client.get(f"/api/v1/obs/traces/{trace_id}", headers=viewer)
         assert detail.status_code == 200
@@ -233,10 +369,25 @@ def test_obs_logs_traces_oncall():
         # oncall swap
         day = "2099-01-05"
         assert client.put(f"/api/v1/obs/oncall/{day}", headers=viewer, json={"primary_name": "张三"}).status_code == 403
-        assert client.put("/api/v1/obs/oncall/not-a-date", headers=operator, json={"primary_name": "张三"}).status_code == 400
-        shift = client.put(f"/api/v1/obs/oncall/{day}", headers=operator, json={"primary_name": "张三", "secondary_name": "李四", "phone_masked": "138****0000", "change_note": "换班演练"})
+        assert (
+            client.put("/api/v1/obs/oncall/not-a-date", headers=operator, json={"primary_name": "张三"}).status_code
+            == 400
+        )
+        shift = client.put(
+            f"/api/v1/obs/oncall/{day}",
+            headers=operator,
+            json={
+                "primary_name": "张三",
+                "secondary_name": "李四",
+                "phone_masked": "138****0000",
+                "change_note": "换班演练",
+            },
+        )
         assert shift.status_code == 200, shift.text
-        assert shift.json()["day_label"] == ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][datetime.strptime(day, "%Y-%m-%d").weekday()]
+        assert (
+            shift.json()["day_label"]
+            == ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][datetime.strptime(day, "%Y-%m-%d").weekday()]
+        )
         assert shift.json()["changed"] is True and shift.json()["changed_by"] == operator_name
         listed = client.get("/api/v1/obs/oncall", headers=viewer).json()
         assert any(s["shift_date"] == day and s["primary_name"] == "张三" for s in listed)
@@ -256,11 +407,19 @@ def test_obs_incident_lifecycle_and_wiki_promotion():
         viewer = _login(client, viewer_name, "Pass1234!")
         operator = _login(client, operator_name, "Pass1234!")
         payload = {
-            "title": f"核心支付延迟突增-{suffix}", "severity": "P1", "summary": "P99 延迟超过阈值，进入应急协同",
-            "commander": "王砚", "owner": "周珂", "impact": ["手机银行转账", "柜面开户"], "systems": ["CBS", "PCC"],
+            "title": f"核心支付延迟突增-{suffix}",
+            "severity": "P1",
+            "summary": "P99 延迟超过阈值，进入应急协同",
+            "commander": "王砚",
+            "owner": "周珂",
+            "impact": ["手机银行转账", "柜面开户"],
+            "systems": ["CBS", "PCC"],
         }
         assert client.post("/api/v1/obs/incidents", headers=viewer, json=payload).status_code == 403
-        assert client.post("/api/v1/obs/incidents", headers=operator, json={**payload, "severity": "P0"}).status_code == 400
+        assert (
+            client.post("/api/v1/obs/incidents", headers=operator, json={**payload, "severity": "P0"}).status_code
+            == 400
+        )
         created = client.post("/api/v1/obs/incidents", headers=operator, json=payload)
         assert created.status_code == 201, created.text
         inc = created.json()
@@ -272,10 +431,18 @@ def test_obs_incident_lifecycle_and_wiki_promotion():
         assert any(r["name"] == operator_name and r["state"] == "acked" for r in inc["responders"])
 
         # add timeline / responder / ack
-        tl = client.post(f"/api/v1/obs/incidents/{inc_id}/timeline", headers=operator, json={"kind": "comms", "text": "@周珂 请协助确认支付清算侧超时"})
+        tl = client.post(
+            f"/api/v1/obs/incidents/{inc_id}/timeline",
+            headers=operator,
+            json={"kind": "comms", "text": "@周珂 请协助确认支付清算侧超时"},
+        )
         assert tl.status_code == 201, tl.text
         assert tl.json()["actor"] == operator_name
-        resp = client.post(f"/api/v1/obs/incidents/{inc_id}/responders", headers=operator, json={"name": "周珂", "role": "支付清算", "team": "支付研发组"})
+        resp = client.post(
+            f"/api/v1/obs/incidents/{inc_id}/responders",
+            headers=operator,
+            json={"name": "周珂", "role": "支付清算", "team": "支付研发组"},
+        )
         assert resp.status_code == 201, resp.text
         rid = resp.json()["id"]
         assert resp.json()["state"] == "pending"
@@ -284,11 +451,27 @@ def test_obs_incident_lifecycle_and_wiki_promotion():
         assert client.post(f"/api/v1/obs/incidents/{inc_id}/responders/999999/ack", headers=operator).status_code == 404
 
         # status transitions
-        assert client.post(f"/api/v1/obs/incidents/{inc_id}/status", headers=viewer, json={"status": "investigating"}).status_code == 403
-        assert client.post(f"/api/v1/obs/incidents/{inc_id}/status", headers=operator, json={"status": "unknown"}).status_code == 400
-        investigating = client.post(f"/api/v1/obs/incidents/{inc_id}/status", headers=operator, json={"status": "investigating"})
+        assert (
+            client.post(
+                f"/api/v1/obs/incidents/{inc_id}/status", headers=viewer, json={"status": "investigating"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/v1/obs/incidents/{inc_id}/status", headers=operator, json={"status": "unknown"}
+            ).status_code
+            == 400
+        )
+        investigating = client.post(
+            f"/api/v1/obs/incidents/{inc_id}/status", headers=operator, json={"status": "investigating"}
+        )
         assert investigating.status_code == 200 and investigating.json()["status"] == "investigating"
-        resolved = client.post(f"/api/v1/obs/incidents/{inc_id}/status", headers=operator, json={"status": "resolved", "summary": "回滚连接池配置后恢复"})
+        resolved = client.post(
+            f"/api/v1/obs/incidents/{inc_id}/status",
+            headers=operator,
+            json={"status": "resolved", "summary": "回滚连接池配置后恢复"},
+        )
         assert resolved.status_code == 200
         assert resolved.json()["status"] == "resolved"
         assert resolved.json()["resolved_at"]
@@ -296,8 +479,14 @@ def test_obs_incident_lifecycle_and_wiki_promotion():
 
         # viewer read only; operator promote -> wiki; idempotent second call returns same doc
         assert client.get(f"/api/v1/obs/incidents/{inc_id}", headers=viewer).status_code == 200
-        assert client.post(f"/api/v1/obs/incidents/{inc_id}/promote-to-wiki", headers=viewer, json={}).status_code == 403
-        promo = client.post(f"/api/v1/obs/incidents/{inc_id}/promote-to-wiki", headers=operator, json={"extra_notes": "改进项：增加连接池水位监控"})
+        assert (
+            client.post(f"/api/v1/obs/incidents/{inc_id}/promote-to-wiki", headers=viewer, json={}).status_code == 403
+        )
+        promo = client.post(
+            f"/api/v1/obs/incidents/{inc_id}/promote-to-wiki",
+            headers=operator,
+            json={"extra_notes": "改进项：增加连接池水位监控"},
+        )
         assert promo.status_code == 201, promo.text
         body = promo.json()
         assert body["created"] is True
@@ -318,8 +507,21 @@ def test_obs_incident_lifecycle_and_wiki_promotion():
         assert client.get(f"/api/v1/obs/wiki/{doc['id']}", headers=viewer).status_code == 200
         upd = client.put(f"/api/v1/obs/wiki/{doc['id']}", headers=operator, json={"summary": "修订后的复盘摘要"})
         assert upd.status_code == 200 and upd.json()["summary"] == "修订后的复盘摘要"
-        assert client.put(f"/api/v1/obs/wiki/{doc['id']}", headers=operator, json={"category": "invalid"}).status_code == 400
-        new_doc = client.post("/api/v1/obs/wiki", headers=operator, json={"title": f"新手册-{suffix}", "category": "runbook", "tags": ["CBS", "P1"], "summary": "摘要", "content_md": "# 标题\n正文"})
+        assert (
+            client.put(f"/api/v1/obs/wiki/{doc['id']}", headers=operator, json={"category": "invalid"}).status_code
+            == 400
+        )
+        new_doc = client.post(
+            "/api/v1/obs/wiki",
+            headers=operator,
+            json={
+                "title": f"新手册-{suffix}",
+                "category": "runbook",
+                "tags": ["CBS", "P1"],
+                "summary": "摘要",
+                "content_md": "# 标题\n正文",
+            },
+        )
         assert new_doc.status_code == 201, new_doc.text
         new_id = new_doc.json()["id"]
         assert client.post("/api/v1/obs/wiki", headers=viewer, json={"title": "x"}).status_code == 403
@@ -332,8 +534,19 @@ def test_obs_incident_lifecycle_and_wiki_promotion():
 
     db = SessionLocal()
     try:
-        actions = {r.action for r in db.query(AuditLog).filter(AuditLog.module == "OBSERVABILITY", AuditLog.username == operator_name).all()}
-        for expected in ("CREATE_INCIDENT", "UPDATE_INCIDENT_STATUS", "PROMOTE_INCIDENT_WIKI", "CREATE_OBS_WIKI", "UPDATE_OBS_WIKI"):
+        actions = {
+            r.action
+            for r in db.query(AuditLog)
+            .filter(AuditLog.module == "OBSERVABILITY", AuditLog.username == operator_name)
+            .all()
+        }
+        for expected in (
+            "CREATE_INCIDENT",
+            "UPDATE_INCIDENT_STATUS",
+            "PROMOTE_INCIDENT_WIKI",
+            "CREATE_OBS_WIKI",
+            "UPDATE_OBS_WIKI",
+        ):
             assert expected in actions, expected
     finally:
         db.close()
@@ -360,11 +573,18 @@ def test_obs_app_mounts_legacy_routes_and_hosts_own_spa(tmp_path):
     with TestClient(app) as client:
         # Old overview / monitor-collab / business wiki / alerts / observability APIs are mounted.
         for path in (
-            "/api/v1/dashboard/overview", "/api/v1/alerts/rules", "/api/v1/alerts/events",
-            "/api/v1/alerts/channels", "/api/v1/observability/logs",
-            "/api/v1/observability/metrics/history", "/api/v1/collaborations",
-            "/api/v1/notifications", "/api/v1/wiki", "/api/v1/apps/my",
-            "/api/v1/permissions/requests/pending", "/api/v1/pipelines/runs",
+            "/api/v1/dashboard/overview",
+            "/api/v1/alerts/rules",
+            "/api/v1/alerts/events",
+            "/api/v1/alerts/channels",
+            "/api/v1/observability/logs",
+            "/api/v1/observability/metrics/history",
+            "/api/v1/collaborations",
+            "/api/v1/notifications",
+            "/api/v1/wiki",
+            "/api/v1/apps/my",
+            "/api/v1/permissions/requests/pending",
+            "/api/v1/pipelines/runs",
             "/api/v1/cmdb/assets",
         ):
             resp = client.get(path)
@@ -418,3 +638,21 @@ def test_obs_app_missing_dist_returns_explicit_build_hint_without_swallowing_api
     assert client.get("/static/assets/index-abc.js").status_code == 503
     assert client.get("/api/v1/obs/overview").status_code == 401
     assert client.get("/api/v1/does-not-exist").status_code == 404
+
+
+def test_obs_docs_disabled_in_production_and_enabled_in_test(tmp_path, monkeypatch):
+    from backend.core.config import settings
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    app = create_obs_collab_app(tmp_path / "dist")
+    client = TestClient(app)
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        resp = client.get(path)
+        assert resp.status_code == 404, path
+        assert "swagger" not in resp.text.lower() and "<html" not in resp.text.lower()
+    assert client.get("/api/v1/obs/overview").status_code == 401
+    assert client.get("/health").status_code == 200
+    monkeypatch.setattr(settings, "DOCS_ENABLED", True)
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+    dev_app = create_obs_collab_app(tmp_path / "dist")
+    assert TestClient(dev_app).get("/docs").status_code == 200

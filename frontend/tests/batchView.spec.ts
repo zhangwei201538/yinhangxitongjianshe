@@ -86,7 +86,10 @@ describe('BatchView 全选当前可见', () => {
     // A filter with no matches must clear the selection instead of selecting all assets.
     await wrapper.find('input[aria-label="搜索目标主机"]').setValue('no-such-host')
     await wrapper.vm.$nextTick()
-    await wrapper.findAll('button').find((node) => node.text() === '全选当前可见')!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((node) => node.text() === '全选当前可见')!
+      .trigger('click')
     expect(selectedCount(wrapper)).toContain('已选 0 台')
     expect(h.notify).toHaveBeenCalledWith('当前筛选条件下没有可执行主机', 'info')
 
@@ -96,14 +99,20 @@ describe('BatchView 全选当前可见', () => {
   it('selects only the hosts matching the current group filter', async () => {
     const wrapper = mount(BatchView)
     await wrapper.vm.$nextTick()
-    await wrapper.findAll('button').find((node) => node.text() === '全选当前可见')!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((node) => node.text() === '全选当前可见')!
+      .trigger('click')
     expect(selectedCount(wrapper)).toContain('已选 2 台')
 
     // Switch to a group that has no hosts.
     const groupSelect = wrapper.find('select[aria-label="按分组过滤主机"]')
     await groupSelect.setValue('other')
     await wrapper.vm.$nextTick()
-    await wrapper.findAll('button').find((node) => node.text() === '全选当前可见')!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((node) => node.text() === '全选当前可见')!
+      .trigger('click')
     expect(selectedCount(wrapper)).toContain('已选 0 台')
 
     wrapper.unmount()

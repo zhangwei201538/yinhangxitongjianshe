@@ -26,12 +26,7 @@ function setField<K extends keyof TriggerFormModel>(key: K, value: TriggerFormMo
 </script>
 
 <template>
-  <BaseModal
-    title="触发可视化流水线运行"
-    width-class="max-w-lg"
-    :close-on-overlay="false"
-    @close="emit('close')"
-  >
+  <BaseModal title="触发可视化流水线运行" width-class="max-w-lg" :close-on-overlay="false" @close="emit('close')">
     <form id="trigger-pipeline-form" class="space-y-3 text-ink" @submit.prevent="emit('submit')">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>

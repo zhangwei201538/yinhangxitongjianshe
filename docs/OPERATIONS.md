@@ -10,15 +10,9 @@
 - [ ] 设置 `OPS_METRICS_TOKEN` 并把同一值注入 Prometheus（Compose 已自动从 `.env` 写入 `/tmp/metrics_token`）。未设置时 `/metrics` 拒绝所有请求。
 - [ ] 前端已执行 `npm ci && npm run build`，`frontend/dist` 存在（镜像构建会自动完成）。
 - [ ] `OPS_CORS_ORIGINS` 指定真实域名，不使用 `*`。
-- [ ] `OPS_DEMO_MODE=false`；非演示模式**必须**设置 `OPS_ADMIN_PASS`，否则全新库启动会被拒绝。
 - [ ] 非演示首次启动是**空库**：无资产（含 `control-plane-local`）、渠道、规则、事件、日志、审计样例；监控循环也不会写入合成演示日志。登录后在 CMDB 通过“纳管新服务器”手动添加第一台；本机节点 `auth_type=local` 默认禁止，确需时显式开启 `OPS_ALLOW_LOCAL_EXEC=true` 且需要 admin 角色。
-- [ ] `OPS_DEMO_MODE=true` 是“固定演示账号 + 整套演示数据”的总开关，仅用于演示；切勿在生产开启。
 - [ ] 非演示模式启动已有库时若检测到演示资产/渠道/规则，只会输出 `[DEMO-DATA]` 统计数据与手动清理提示，**不会自动删除或修改**；系统日志与审计无法可靠识别，不会被自动处理。
-- [ ] 已有库启动时会自动处理默认凭据：admin 仍为 `admin123` 则按 `OPS_ADMIN_PASS` 轮换；`sre_ops` 仍为 `ops123456` 则被禁用。人工改过密码的账号不会被触碰；处理幂等，重复启动不重复写审计。
 - [ ] `OPS_ALLOW_LOCAL_EXEC` 默认关闭；确需在本机执行时显式设为 `true`，并确认启动日志出现对应 `[SECURITY]` 告警；`local` 资产仅 admin 可创建/修改。
-- [ ] 确认 `OPS_SSH_HOST_KEY_POLICY`（默认 `tofu`）与 `OPS_KNOWN_HOSTS_FILE`（默认 `data/known_hosts`）的位置，并将 known_hosts 纳入备份；`strict` 模式需预先导入受信主机指纹。
-- [ ] Compose：scheduler 已接收 `OPS_MAX_METRIC_POINTS` / `OPS_MAX_LOG_ENTRIES` / `OPS_AUDIT_RETENTION_DAYS` / `OPS_ALERT_RETENTION_DAYS` / `OPS_BATCH_RETENTION_DAYS` / `OPS_RETENTION_EVERY_TICKS` / `OPS_DEMO_MODE`，修改 `.env` 后这些值才会生效；`OPS_SSH_HOST_KEY_POLICY` 在 aether-api 与 celery-worker 必须一致。`OPS_AUDIT_RETENTION_DAYS` 设为 `0` 可禁用审计自动删除（删除不可逆，请按合规要求谨慎配置）。
-- [ ] 容器内 known_hosts 默认 `/app/data/known_hosts`，重建即丢失。需持久化时按 `docker-compose.yml` 注释启用挂卷：tofu 可写；strict 预先导入指纹后只读挂载。**宿主机文件不存在时不要启用 bind mount**（会创建目录并导致 SSH 异常）。
 - [ ] 知悉终端审计局限：精确来源为会话私有 bash history，操作人可 `unset HISTFILE` / `history -c` / `set +o history` 关闭（按键来源仍会记录这些操作本身）；进程被 SIGKILL 时 `/tmp/aops_ssh_hist_*` 可能残留，可定期清理。
 - [ ] 反向代理终止 TLS，透传 `Host`（或设置 `X-Forwarded-Host`）、`X-Forwarded-Proto`、WebSocket `Upgrade`；`/api/v1/packages/upload` 的 `client_max_body_size` 至少 500MB（给 multipart 留出开销），并配置足够的上传超时。
 - [ ] 静态资源压缩/缓存由应用层负责：`/static/assets/` 下带哈希的产物返回一年 `immutable`，`index.html` 与深链接返回 `no-cache`。反代只需透传 `Accept-Encoding`、`Content-Encoding`、`Vary`，**不要**再改写这些响应头或在反代给入口页加长缓存；可用 `curl -H "Accept-Encoding: gzip" -I https://<域名>/static/assets/<hash>.js` 确认 `content-encoding: gzip` 与 `cache-control: public, max-age=31536000, immutable`。
@@ -126,10 +120,9 @@ UI 侧（侧栏“指标”或可观测性页按钮）通过带 `Authorization` 
 
 | 现象 | 排查 |
 |---|---|
-| 启动被拒绝且提示 OPS_ADMIN_PASS | 非演示全新库（或 admin 仍为默认口令）未配置 `OPS_ADMIN_PASS`；设置强随机口令，或仅演示时显式 `OPS_DEMO_MODE=true` |
+| 启动被拒绝且提示 OPS_ADMIN_PASS | 非演示全新库或弱口令未配置强 OPS_ADMIN_PASS；设置强随机口令，或仅演示时设置 OPS_SEED_DEMO=true |
 | 启动日志出现 `[DEMO-DATA]` | 非演示库中仍存在按名单匹配的演示资产/渠道/规则；系统不会自动清理，请到 CMDB/告警中心手动删除并停用演示渠道 |
 | 非演示首次登录后无资产/图表/规则 | 预期行为（空库）；请先手动纳管服务器，再探测生成指标 |
-| `sre_ops` 突然无法登录 | 非演示启动检测到演示口令后已禁用该账号；如为真实账号，改密后由管理员重新启用 |
 | WS 关闭码 4410 / 提示“会话已失效” | 该会话已登出、账号被禁用、密码或角色已变更；本进程立即关闭，其他 Worker 默认 2 秒内关闭 |
 | 日志流/终端反复重连 | 4410/4401/4403 不自动重连；若仍反复，检查是否被其他错误码（如网络 1006）触发 |
 | 登录 429 | 登录限流；等待 `OPS_LOGIN_LOCK_SECONDS`，或确认 Redis 中 `login:fails:*` 状态 |
@@ -260,7 +253,6 @@ UI 侧（侧栏“指标”或可观测性页按钮）通过带 `Authorization` 
 
 - 所有旧 access token 因缺少 `jti`/`sid` 失效；用户需重新登录。
 - 登出会吊销整个登录会话：同一浏览器的其他标签页在下一次请求时也会被登出。
-- 升级后首次以非演示模式启动：admin 默认口令会自动轮换为 `OPS_ADMIN_PASS`；使用 `ops123456` 的 `sre_ops` 会被禁用。请先确认 `OPS_ADMIN_PASS` 并检查 `SECURITY_ROTATE_DEFAULT_ADMIN_PASSWORD` / `SECURITY_DISABLE_DEMO_OPERATOR` 审计。
 - 非演示模式不再种子化任何业务演示数据；已有演示数据保留并仅打印 `[DEMO-DATA]` 提示。若从演示库切换到生产，请手动清理资产/渠道/规则，并自行评估系统日志与审计样例的合规处理（工具无法可靠识别）。
 - 已建立的 Web SSH/日志 WebSocket 现在与会话 `sid` 绑定；登出/禁用/改密/降权会主动断开，审计记录 `SSH_SESSION_REVOKED` / `LOG_STREAM_REVOKED`。同进程立即关闭；多 Worker 最坏约 `OPS_WS_REVALIDATE_SECONDS`（默认 2s）+ 一次 DB/Redis 往返。
 - 登录响应不再包含 refresh token；浏览器只保存 HttpOnly Cookie。API 客户端应使用 `POST /auth/refresh`（保留 Cookie）或重新登录。
@@ -333,3 +325,15 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 - 配置了 Redis（`OPS_REDIS_URL`）时，scheduler 把日志发布到 `aether:logs:live`，各 API 进程订阅后推送到本进程的 WebSocket 客户端；未配置 Redis 时单进程模式仍实时，多进程部署只能看到已入库的历史日志（启动日志会告警）。
 - 日志条数受 `OPS_MAX_LOG_ENTRIES` 约束：每批写入后都会修剪超出部分，`scheduler` 的周期性 `retention_service` 仍会继续执行。
+
+
+## 五套独立子系统本地入口与门禁说明
+- 本地无 Docker 运行器：`python deploy/local_subsystems.py` 启动 AAM `http://aam.localhost:8181`、dev `:8182`、audit `:8183`、infra `:8184`、obs `:8185`；演示种子默认仅本地开启 `OPS_SEED_DEMO=true`，生产保持 false。
+- AAM 必填：`OPS_AAM_ENABLED=true`、`OPS_AAM_REQUIRED=true`、`OPS_AAM_CLIENT_ID`、`OPS_AAM_CLIENT_SECRET`、`OPS_AAM_REDIRECT_URI`、授权/令牌/userinfo 端点与 `OPS_AAM_JWKS_URL`；AAM 生产缺客户端密钥拒绝启动。
+- 单点退出最终一致：AAM `/oauth/logout` 或强制下线结束后，其他系统在下一次 refresh（最多一个 access token 寿命，默认 30 分钟）返回 401“统一身份会话已结束，请重新登录”。
+- 生产 `OPS_ENV=production` 自动关闭 `/docs`、`/redoc`、`/openapi.json`；镜像库默认 `simulation`，不会假装真实推送。
+- 审计链校验：`python -m backend.scripts.verify_audit_chain` 与管理员接口 `GET /api/v1/audit/verify`。
+- 演示数据清理：仅在已备份的维护窗口、显式设置 `OPS_DATABASE_URL` 后使用 `python -m backend.scripts.purge_demo_data`（默认 dry-run，追加 `--yes --include-infra --include-obs` 才删除精确演示集）；本轮不在生产执行，详见 `deploy/prod/README.md`。
+
+## 生产重建
+生产容器拓扑、Caddy HTTPS 入口、备份/回滚与证书续期以 `deploy/prod/README.md` 为准；渲染脚本 `deploy/prod/render_standalone_prod.py` 从仓库 `docker-compose.yml` 生成生产 compose，密钥均保留 `${VAR:?}` 占位，不提交生成文件。

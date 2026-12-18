@@ -1,7 +1,6 @@
 """Tests for Antigravity subsystems: bank-aam-portal (OIDC/PKCE), bank-dev-release-hub, bank-release-audit, and SoD audit."""
 from __future__ import annotations
 
-import hashlib
 import secrets
 from urllib.parse import parse_qs, urlparse
 
@@ -44,7 +43,31 @@ def _create_user_and_login(
 def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
     # The `auto_approve` shortcut is a dev/test hook that is off by default.
     monkeypatch.setattr(settings, "AAM_DEV_AUTO_APPROVE", True)
+    test_secret = "dev-hub-test-secret-xyz"
     with TestClient(aam_app) as client:
+        admin_headers = _login_headers(client, "admin", "admin123")
+        reg = client.post(
+            "/api/v1/aam/clients",
+            json={
+                "client_id": "bank-dev-release-hub",
+                "client_name": "应用与研发交付中心",
+                "app_code": "DEV-HUB",
+                "client_secret": test_secret,
+                "redirect_uris": ["http://localhost:8000/api/v1/auth/aam/callback"],
+                "require_pkce": True,
+            },
+            headers=admin_headers,
+        )
+        assert reg.status_code in (201, 409)
+        if reg.status_code == 409:
+            rot = client.put(
+                "/api/v1/aam/clients/bank-dev-release-hub",
+                json={"rotate_secret": True},
+                headers=admin_headers,
+            )
+            assert rot.status_code == 200
+            test_secret = rot.json()["client_secret"]
+
         # 1. Discovery & JWKS
         disc = client.get("/.well-known/openid-configuration")
         assert disc.status_code == 200
@@ -106,7 +129,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
                 "code": code,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
                 "client_id": "bank-dev-release-hub",
-                "client_secret": "dev-hub-secret-2026",
+                "client_secret": test_secret,
                 "code_verifier": "wrong-verifier",
             },
         )
@@ -121,7 +144,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
                 "code": code,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
                 "client_id": "bank-dev-release-hub",
-                "client_secret": "dev-hub-secret-2026",
+                "client_secret": test_secret,
                 "code_verifier": verifier,
             },
         )
@@ -138,7 +161,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
                 "code": code,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
                 "client_id": "bank-dev-release-hub",
-                "client_secret": "dev-hub-secret-2026",
+                "client_secret": test_secret,
                 "code_verifier": verifier,
             },
         )

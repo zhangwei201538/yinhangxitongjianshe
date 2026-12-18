@@ -1,4 +1,5 @@
 """AAM/OIDC login verification integration tests against a local fake provider."""
+
 import base64
 import json
 import threading
@@ -38,9 +39,7 @@ class _FakeProvider:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length).decode("utf-8")
                 form = {k: v[0] for k, v in parse_qs(raw).items()}
-                outer.token_requests.append(
-                    {"form": form, "authorization": self.headers.get("Authorization", "")}
-                )
+                outer.token_requests.append({"form": form, "authorization": self.headers.get("Authorization", "")})
                 if self.path == "/token" and form.get("code") == "good-code":
                     self._json(200, {"access_token": "aam-access-token", "token_type": "Bearer"})
                 else:
@@ -95,6 +94,9 @@ def aam_provider(monkeypatch):
     monkeypatch.setattr(settings, "AAM_AUTO_CREATE_USERS", True)
     monkeypatch.setattr(settings, "AAM_TOKEN_AUTH_METHOD", "client_secret_basic")
     monkeypatch.setattr(settings, "AAM_PKCE", True)
+    # Legacy userinfo-only fake provider; strict id_token/session binding is covered in
+    # tests/test_aam_session_binding.py with signed RS256 tokens and real AamSession rows.
+    monkeypatch.setattr(settings, "AAM_SESSION_BINDING", False)
     try:
         yield provider
     finally:
@@ -102,9 +104,7 @@ def aam_provider(monkeypatch):
 
 
 def _start_aam(client: TestClient, next_path: str = "/release-audit/assets") -> str:
-    response = client.get(
-        "/api/v1/auth/aam/login", params={"next": next_path}, follow_redirects=False
-    )
+    response = client.get("/api/v1/auth/aam/login", params={"next": next_path}, follow_redirects=False)
     assert response.status_code == 302, response.text
     location = response.headers["location"]
     assert location.startswith("http://127.0.0.1:")
@@ -144,9 +144,7 @@ def test_aam_callback_creates_session_and_maps_role(aam_provider):
             assert config["local_login_enabled"] is False
             assert config["aam_provider_name"] == "AAM 测试身份源"
 
-            local = client.post(
-                "/api/v1/auth/login", json={"username": "admin", "password": "admin123"}
-            )
+            local = client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
             assert local.status_code == 403
 
             state = _start_aam(client)
@@ -188,7 +186,11 @@ def test_aam_callback_creates_session_and_maps_role(aam_provider):
 def test_aam_state_is_bound_to_browser_cookie(aam_provider):
     suffix = uuid.uuid4().hex[:10]
     subject = "aam-sub-" + suffix
-    aam_provider.claims = {"sub": subject, "preferred_username": "aamuser-" + suffix, "email": f"x-{suffix}@example.test"}
+    aam_provider.claims = {
+        "sub": subject,
+        "preferred_username": "aamuser-" + suffix,
+        "email": f"x-{suffix}@example.test",
+    }
     try:
         with TestClient(app) as owner, TestClient(app) as attacker:
             state = _start_aam(owner)
@@ -280,9 +282,7 @@ def test_aam_required_can_be_configured_and_default_stays_local(monkeypatch):
 
 def test_aam_pkce_and_nonce_are_in_authorization_request(aam_provider):
     with TestClient(app) as client:
-        response = client.get(
-            "/api/v1/auth/aam/login", params={"next": "//evil.example/steal"}, follow_redirects=False
-        )
+        response = client.get("/api/v1/auth/aam/login", params={"next": "//evil.example/steal"}, follow_redirects=False)
         query = parse_qs(urlsplit(response.headers["location"]).query)
         assert query["code_challenge_method"] == ["S256"]
         assert query["nonce"][0]

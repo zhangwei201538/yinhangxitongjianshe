@@ -86,9 +86,7 @@ describe('5 standalone subsystem apps', () => {
       assignSpy.mockClear()
       await router.push('/?tab=pipelines').catch(() => undefined)
       expect(assignSpy).toHaveBeenCalledTimes(1)
-      expect(assignSpy.mock.calls[0][0]).toBe(
-        `/api/v1/auth/aam/login?next=${encodeURIComponent('/?tab=pipelines')}`,
-      )
+      expect(assignSpy.mock.calls[0][0]).toBe(`/api/v1/auth/aam/login?next=${encodeURIComponent('/?tab=pipelines')}`)
     }
   })
 

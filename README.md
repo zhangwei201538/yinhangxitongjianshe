@@ -370,7 +370,7 @@ python -m pytest tests -q
 
 ## 五套独立子系统 + AAM 统一身份 SSO
 
-- **5 个独立系统**：AAM 统一身份与认证中心、应用与研发交付中心（dev）、发布审核与合规中心（audit）、基础设施与运维中心（infra）、可观测性与协同中心（obs）。每个系统有独立前端构建产物 `frontend/dist/<app>/`、独立域名/入口和独立 FastAPI 后端，后端同时托管自己的 SPA 与 API；不再保留 `/subsystems/*` 统一大页面。
+- **5 个独立系统**：AAM 统一身份与认证中心、应用与研发交付中心（dev）、发布审核与合规中心（audit）、基础设施与运维中心（infra）、可观测性与协同中心（obs）。每个系统有独立前端构建产物 `frontend/dist/<app>/`、独立域名/入口和独立 FastAPI 后端，后端同时托管自己的 SPA 与 API；不再保留旧统一大页面入口。
 - **dsh 负责的两个入口**：`backend/infra_ops/main.py`（`infra.localhost` / 本地 `:8184`，并入旧 CMDB、批量运维、Web SSH 终端与环境资产页面路由）与 `backend/obs_collab/main.py`（`obs.localhost` / 本地 `:8185`，并入旧总览、监控协同、业务 Wiki、告警与可观测页面路由），各自托管 `frontend/dist/infra`、`frontend/dist/obs`。
 - **统一身份 SSO**：业务子系统强制 AAM OIDC/PKCE（禁用本地口令登录），AAM 登录一次后其它子系统免密进入；退出登录经 AAM `/oauth/logout` 清除全局 SSO 会话。AAM 未配置时浏览器访问登录入口返回 HTML 503 提示页。
 - **运行方式**：`docker compose up -d --build` 启动 Traefik 与 5 套子系统（`http://aam.localhost`、`dev.localhost`、`audit.localhost`、`infra.localhost`、`obs.localhost`）；无 Docker 时使用 `python deploy/local_subsystems.py` 启动本地五进程（`:8181..:8185`），再用 `python deploy/smoke_subsystems.py --local` 做端到端 SSO 冒烟。
@@ -382,3 +382,10 @@ python -m pytest tests -q
 python -m pytest tests/test_release_audit.py tests/test_aam_auth.py -q
 cd frontend && npm run type-check && npm test && npm run build
 ```
+
+
+## 生产部署与安全加固
+
+- 生产重建、备份/回滚、Caddy HTTPS 证书续期见 `deploy/prod/README.md`；测试门禁与发布步骤见 `docs/RELEASING.md`。
+- 业务子系统强制 AAM OIDC/PKCE，RS256 令牌验签与 AAM 会话绑定；单点退出在下一次 refresh 时生效（最多一个 access token 寿命）。
+- 审计日志为哈希链防篡改；`OPS_SEED_DEMO` 默认 false，演示清理工具默认 dry-run 且必须显式传入 `OPS_DATABASE_URL`。

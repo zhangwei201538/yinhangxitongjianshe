@@ -213,12 +213,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <BaseModal
-    title="应用权限申请与审批进度"
-    width-class="max-w-2xl"
-    :close-on-overlay="true"
-    @close="emit('close')"
-  >
+  <BaseModal title="应用权限申请与审批进度" width-class="max-w-2xl" :close-on-overlay="true" @close="emit('close')">
     <div data-testid="permission-request-modal" class="space-y-4 text-ink">
       <!-- Tabs -->
       <div class="flex items-center gap-2 border-b border-line pb-2" role="tablist">
@@ -280,9 +275,7 @@ onMounted(() => {
       <!-- Tab 1: Apply -->
       <form v-if="activeTab === 'apply'" class="space-y-3.5" @submit.prevent="handleSubmit">
         <div>
-          <label for="perm-app-select" class="mb-1 block text-xs font-medium text-ink-muted">
-            目标业务系统 *
-          </label>
+          <label for="perm-app-select" class="mb-1 block text-xs font-medium text-ink-muted"> 目标业务系统 * </label>
           <input
             v-model="appKeyword"
             type="search"
@@ -306,9 +299,7 @@ onMounted(() => {
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label for="perm-role-select" class="mb-1 block text-xs font-medium text-ink-muted">
-              申请角色 *
-            </label>
+            <label for="perm-role-select" class="mb-1 block text-xs font-medium text-ink-muted"> 申请角色 * </label>
             <select
               id="perm-role-select"
               v-model="form.role"
@@ -393,9 +384,7 @@ onMounted(() => {
 
       <!-- Tab 2: My Requests -->
       <div v-else-if="activeTab === 'mine'" class="space-y-3">
-        <div v-if="loadingRequests" class="py-6 text-center text-xs text-ink-muted">
-          正在加载我的权限申请记录...
-        </div>
+        <div v-if="loadingRequests" class="py-6 text-center text-xs text-ink-muted">正在加载我的权限申请记录...</div>
         <div
           v-else-if="myRequests.length === 0"
           class="rounded-card border border-line bg-surface-raised py-8 text-center text-xs text-ink-muted"
@@ -459,9 +448,7 @@ onMounted(() => {
 
       <!-- Tab 3: My Active Grants -->
       <div v-else class="space-y-3">
-        <div v-if="loadingGrants" class="py-6 text-center text-xs text-ink-muted">
-          正在加载我的生效授权...
-        </div>
+        <div v-if="loadingGrants" class="py-6 text-center text-xs text-ink-muted">正在加载我的生效授权...</div>
         <div
           v-else-if="myGrants.length === 0"
           class="rounded-card border border-line bg-surface-raised py-8 text-center text-xs text-ink-muted"
@@ -510,13 +497,7 @@ onMounted(() => {
         </div>
 
         <div class="flex justify-end border-t border-line pt-3">
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            @click="emit('close')"
-          >
-            关闭
-          </button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="emit('close')">关闭</button>
         </div>
       </div>
     </div>

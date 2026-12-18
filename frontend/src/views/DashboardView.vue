@@ -62,15 +62,13 @@ async function loadBankSummary(): Promise<void> {
     const appId = appContext.selectedAppId ?? undefined
     const collabPromise = listCollaborations({ app_id: appId }).catch(() => [])
     const qaRunsPromise = listPipelineRuns({ app_id: appId, status: 'waiting_qa', limit: 10 }).catch(() => [])
-    const approvalRunsPromise = listPipelineRuns({ app_id: appId, status: 'waiting_approval', limit: 10 }).catch(() => [])
+    const approvalRunsPromise = listPipelineRuns({ app_id: appId, status: 'waiting_approval', limit: 10 }).catch(
+      () => [],
+    )
     const permPromise =
-      auth.isAdmin || auth.isOperator
-        ? listPendingPermissionRequests().catch(() => [])
-        : Promise.resolve([])
+      auth.isAdmin || auth.isOperator ? listPendingPermissionRequests().catch(() => []) : Promise.resolve([])
 
-    const targetApps = appContext.selectedApp
-      ? [appContext.selectedApp]
-      : appContext.authorizedApps.slice(0, 6)
+    const targetApps = appContext.selectedApp ? [appContext.selectedApp] : appContext.authorizedApps.slice(0, 6)
 
     const annPromises = targetApps.map((app) =>
       listAppAnnouncements(app.id)
@@ -186,12 +184,16 @@ function updateTopology(): void {
 }
 
 // Re-evaluate whenever the polled overview changes.
-watch(() => system.overview?.topology, () => updateTopology(), { immediate: true })
+watch(
+  () => system.overview?.topology,
+  () => updateTopology(),
+  { immediate: true },
+)
 
 function bindTopologyClicks(chart: EChartsType): void {
   chart.off('click')
   chart.on('click', (params: unknown) => {
-    const data = (params as { dataType?: string; data?: { id?: string; category?: number } })
+    const data = params as { dataType?: string; data?: { id?: string; category?: number } }
     if (data.dataType !== 'node' || data.data?.category !== 2) return
     const rawId = String(data.data.id ?? '')
     if (!rawId.startsWith('NODE_')) return
@@ -329,7 +331,9 @@ function goAlerts(): void {
                 @click="goPipelineRun(run)"
               >
                 <span class="truncate font-medium text-ink-strong">
-                  #{{ run.id }} {{ run.version_ref }} ({{ appContext.authorizedApps.find((a) => a.id === run.app_id)?.name || `App#${run.app_id}` }})
+                  #{{ run.id }} {{ run.version_ref }} ({{
+                    appContext.authorizedApps.find((a) => a.id === run.app_id)?.name || `App#${run.app_id}`
+                  }})
                 </span>
                 <StatusBadge tone="warning" label="待测试二次比对" />
               </button>
@@ -345,7 +349,9 @@ function goAlerts(): void {
                 @click="goPipelineRun(run)"
               >
                 <span class="truncate font-medium text-ink-strong">
-                  #{{ run.id }} {{ run.version_ref }} ({{ appContext.authorizedApps.find((a) => a.id === run.app_id)?.name || `App#${run.app_id}` }})
+                  #{{ run.id }} {{ run.version_ref }} ({{
+                    appContext.authorizedApps.find((a) => a.id === run.app_id)?.name || `App#${run.app_id}`
+                  }})
                 </span>
                 <StatusBadge tone="warning" label="待审批发布" />
               </button>
@@ -379,7 +385,10 @@ function goAlerts(): void {
               @click="router.push({ path: '/monitor-collab', query: { tab: 'collab', collab_id: String(col.id) } })"
             >
               <span class="truncate font-medium text-ink-strong">[{{ col.app_name }}] {{ col.title }}</span>
-              <StatusBadge :tone="col.status === 'open' ? 'danger' : 'warning'" :label="col.status === 'open' ? '待排查' : '排查中'" />
+              <StatusBadge
+                :tone="col.status === 'open' ? 'danger' : 'warning'"
+                :label="col.status === 'open' ? '待排查' : '排查中'"
+              />
             </button>
             <button
               v-for="notif in appContext.notifications.filter((n) => !n.is_read).slice(0, 3)"
@@ -401,7 +410,11 @@ function goAlerts(): void {
             <CalendarClock class="h-4 w-4 text-ink-brand" />
             <h3 class="text-xs font-semibold text-ink-strong">近期业务系统维护窗口与预计更新时间公告</h3>
           </div>
-          <button type="button" class="text-[11px] text-ink-brand underline" @click="navigateToSubsystem('dev-release', '/apps')">
+          <button
+            type="button"
+            class="text-[11px] text-ink-brand underline"
+            @click="navigateToSubsystem('dev-release', '/apps')"
+          >
             查看全部应用公告
           </button>
         </div>
@@ -424,7 +437,10 @@ function goAlerts(): void {
               <div class="flex items-center gap-1.5">
                 <Pin v-if="ann.is_pinned" class="h-3 w-3 text-ink-brand" />
                 <span class="text-[11px] font-semibold text-ink-brand">{{ ann.app_name }}</span>
-                <span class="env-pill" :class="ann.env === 'all' ? 'border-line bg-surface text-ink-muted' : `env-pill-${ann.env}`">
+                <span
+                  class="env-pill"
+                  :class="ann.env === 'all' ? 'border-line bg-surface text-ink-muted' : `env-pill-${ann.env}`"
+                >
                   {{ ann.env.toUpperCase() }}
                 </span>
               </div>
@@ -469,12 +485,7 @@ function goAlerts(): void {
       <p class="mx-auto mt-2 max-w-md text-xs text-ink-muted">
         前往 CMDB 纳管服务器节点后，这里将展示实时 KPI、健康拓扑、资源热力图与聚合遥测曲线。
       </p>
-      <button
-        v-if="auth.isOperator"
-        type="button"
-        class="btn btn-primary mt-4"
-        @click="goCmdb"
-      >
+      <button v-if="auth.isOperator" type="button" class="btn btn-primary mt-4" @click="goCmdb">
         前往 CMDB 添加主机
       </button>
       <p v-else class="mt-3 text-[11px] text-ink-subtle">当前角色为只读，请联系管理员在 CMDB 纳管服务器节点。</p>
@@ -488,9 +499,7 @@ function goAlerts(): void {
           <div class="mt-1 text-[11px] text-ink-subtle">
             正常 {{ overview?.kpis.online_nodes ?? 0 }} · 预警 {{ overview?.kpis.warning_nodes ?? 0 }} · 异常
             {{ (overview?.kpis.critical_nodes ?? 0) + (overview?.kpis.offline_nodes ?? 0) }}
-            <span v-if="(overview?.kpis.unknown_nodes ?? 0) > 0">
-              · 未知 {{ overview?.kpis.unknown_nodes ?? 0 }}
-            </span>
+            <span v-if="(overview?.kpis.unknown_nodes ?? 0) > 0"> · 未知 {{ overview?.kpis.unknown_nodes ?? 0 }} </span>
           </div>
         </button>
         <div class="surface-card rounded-card p-4">
@@ -537,7 +546,9 @@ function goAlerts(): void {
             {{ overview?.kpis.firing_alerts_count ?? 0 }}
             <span class="text-sm font-normal text-ink-muted">/ {{ overview?.kpis.total_audit_logs ?? 0 }}</span>
           </div>
-          <div class="mt-1 text-[11px] text-ink-subtle">批量运维任务总计 {{ overview?.kpis.total_batch_jobs ?? 0 }} 次</div>
+          <div class="mt-1 text-[11px] text-ink-subtle">
+            批量运维任务总计 {{ overview?.kpis.total_batch_jobs ?? 0 }} 次
+          </div>
         </button>
       </div>
 
@@ -545,7 +556,8 @@ function goAlerts(): void {
         <div class="mb-2 flex flex-wrap items-center justify-between gap-1.5">
           <h3 class="text-sm font-semibold text-ink-strong">集群资源趋势（CPU / 内存 / 网络）</h3>
           <span class="text-[11px] text-ink-subtle">
-            local 为本机真实采集 · password/key 为远程 SSH/TCP 探测 · simulated 为仿真节点（非真实集群）· 时间轴: {{ timeZoneLabel() }}
+            local 为本机真实采集 · password/key 为远程 SSH/TCP 探测 · simulated 为仿真节点（非真实集群）· 时间轴:
+            {{ timeZoneLabel() }}
           </span>
         </div>
         <ChartPanel

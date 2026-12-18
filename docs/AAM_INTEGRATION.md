@@ -83,3 +83,15 @@ OPS_AAM_DEFAULT_ROLE=viewer
 ```
 
 测试使用本地假 AAM 提供方覆盖：授权跳转、PKCE/nonce、state Cookie 绑定、一次性消费、角色映射、邮箱域限制、同名账号隔离、强制模式禁用本地登录、配置不完整拒绝启动。
+
+## AAM 独立身份中心策略与运维说明
+
+- **TOTP MFA（RFC 6238）**：`mfa_required=true` 且用户已通过 `POST /api/v1/aam/mfa/enroll` + `/verify` 绑定 TOTP 时，`/oauth/authorize` 强制要求 6 位动态口令（30 秒步长、±1 窗口、防重放）；未绑定用户仍可密码登录，但会话与令牌 `mfa_verified=false`。目前仅支持 `totp`，`PUT /api/v1/aam/policies` 传入 `usb_key` 等未实现方式会返回 400。
+- **会话策略**：
+  - `max_concurrent_sessions`：超出上限时自动撤销最旧活跃会话并写入 `SESSION_SUPERSEDED` 审计。
+  - `idle_lock_minutes`：**仅作用于 AAM 自身 SSO 会话**（`aam_sso` Cookie 与 `/oauth/userinfo` 校验）；业务系统由 access token TTL 与 RP 会话绑定控制。
+  - `session_timeout_minutes`：OIDC 会话取 `min(client.token_ttl_minutes, policy.session_timeout_minutes)`。
+  - `password_rotation_days`：当前版本**未执行**（`GET /api/v1/aam/policies` 返回 `password_rotation_enforced: false`）。
+- **RBAC 权限矩阵**：`/api/v1/aam/rbac` 返回 `enforced: false`，仅作为参考模型展示，**不参与运行时鉴权**（运行时鉴权使用 `users.role`：`viewer` / `operator` / `admin`）。
+- **审计链校验**：`GET /api/v1/aam/audit/verify` 与 `python -m backend.scripts.verify_aam_audit_chain` 按既有 canonical 格式逐行校验 `prev_hash` 与 `entry_hash`（历史局限：`ip_address` 不参与哈希计算）。
+- **生产种子门控与演示数据清理**：生产模式（`OPS_ENV=production`）绝不写入演示 OIDC 客户端、演示会话或演示审计；仅在非生产且 `OPS_SEED_DEMO=true` 时生成，且演示客户端密钥为随机生成的一次性密钥。管理员可通过控制台或 `POST /api/v1/aam/maintenance/purge-demo`（`{"confirm": true}`）清理 `seeded_demo=true` 的演示会话与审计（不会删除已登记的 OIDC 客户端）。

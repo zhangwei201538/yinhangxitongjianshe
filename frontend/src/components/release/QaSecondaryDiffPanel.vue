@@ -68,9 +68,12 @@ function setDiffField<K extends keyof typeof props.diffForm>(key: K, value: (typ
 
 const verdictUi = computed(() => {
   const v = props.diffReport?.verdict
-  if (v === 'PASS') return { label: '比对通过 (PASS)', tone: 'success' as const, hero: 'verdict-hero-pass', icon: CircleCheck }
-  if (v === 'WARN') return { label: '存在告警提示 (WARN)', tone: 'warning' as const, hero: 'verdict-hero-warn', icon: CircleAlert }
-  if (v === 'BLOCK') return { label: '存在冲突/不一致阻断 (BLOCK)', tone: 'danger' as const, hero: 'verdict-hero-block', icon: CircleX }
+  if (v === 'PASS')
+    return { label: '比对通过 (PASS)', tone: 'success' as const, hero: 'verdict-hero-pass', icon: CircleCheck }
+  if (v === 'WARN')
+    return { label: '存在告警提示 (WARN)', tone: 'warning' as const, hero: 'verdict-hero-warn', icon: CircleAlert }
+  if (v === 'BLOCK')
+    return { label: '存在冲突/不一致阻断 (BLOCK)', tone: 'danger' as const, hero: 'verdict-hero-block', icon: CircleX }
   return { label: '未执行比对', tone: 'neutral' as const, hero: '', icon: CircleAlert }
 })
 </script>
@@ -214,7 +217,12 @@ const verdictUi = computed(() => {
           :value="diffForm.image_record_id"
           aria-label="选择准生产镜像"
           class="cyber-input px-3 py-1.5 text-xs"
-          @change="setDiffField('image_record_id', ($event.target as HTMLSelectElement).value ? Number(($event.target as HTMLSelectElement).value) : '')"
+          @change="
+            setDiffField(
+              'image_record_id',
+              ($event.target as HTMLSelectElement).value ? Number(($event.target as HTMLSelectElement).value) : '',
+            )
+          "
         >
           <option value="">选择待冻结的 preprod 镜像</option>
           <option v-for="img in preprodImages" :key="img.id" :value="img.id">

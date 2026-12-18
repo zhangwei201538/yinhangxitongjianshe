@@ -53,9 +53,12 @@ onMounted(() => {
   void resolveImage()
 })
 
-watch(() => props.src, () => {
-  void resolveImage()
-})
+watch(
+  () => props.src,
+  () => {
+    void resolveImage()
+  },
+)
 
 onBeforeUnmount(() => {
   cleanup()
@@ -64,7 +67,10 @@ onBeforeUnmount(() => {
 
 <template>
   <figure class="my-2">
-    <div v-if="loadError" class="rounded-control border border-line bg-surface-raised px-3 py-2 text-[11px] text-ink-subtle">
+    <div
+      v-if="loadError"
+      class="rounded-control border border-line bg-surface-raised px-3 py-2 text-[11px] text-ink-subtle"
+    >
       图片加载失败：{{ alt || src }}
     </div>
     <img

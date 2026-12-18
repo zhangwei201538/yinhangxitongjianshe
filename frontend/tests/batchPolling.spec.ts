@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  backoffDelay,
-  DETAIL_POLL_TIMEOUT_MS,
-  isDeadlineExceeded,
-  isTerminalStatus,
-} from '@/utils/batchPolling'
+import { backoffDelay, DETAIL_POLL_TIMEOUT_MS, isDeadlineExceeded, isTerminalStatus } from '@/utils/batchPolling'
 
 describe('batch status polling', () => {
   it('recognises every backend terminal status', () => {

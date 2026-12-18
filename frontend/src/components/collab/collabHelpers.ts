@@ -1,9 +1,4 @@
-import {
-  BookOpenCheck,
-  CheckCircle2,
-  ExternalLink,
-  Send,
-} from '@lucide/vue'
+import { BookOpenCheck, CheckCircle2, ExternalLink, Send } from '@lucide/vue'
 export { BookOpenCheck, CheckCircle2, ExternalLink, Send }
 
 export type CollabStatus = 'open' | 'investigating' | 'resolved'

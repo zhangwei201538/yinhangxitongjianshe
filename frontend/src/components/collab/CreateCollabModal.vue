@@ -66,12 +66,7 @@ async function submitCreateCollab(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal
-    title="发起告警协同处理"
-    width-class="max-w-lg"
-    :close-on-overlay="false"
-    @close="emit('close')"
-  >
+  <BaseModal title="发起告警协同处理" width-class="max-w-lg" :close-on-overlay="false" @close="emit('close')">
     <form
       id="create-collab-form"
       data-testid="create-collab-modal"

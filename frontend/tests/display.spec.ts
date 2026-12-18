@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { barColor, statusBadgeClass, statusLabel, telemetrySourceBadgeClass, telemetrySourceLabel } from '@/utils/display'
+import {
+  barColor,
+  statusBadgeClass,
+  statusLabel,
+  telemetrySourceBadgeClass,
+  telemetrySourceLabel,
+} from '@/utils/display'
 
 describe('display helpers', () => {
   it('maps English status enums to Chinese labels', () => {

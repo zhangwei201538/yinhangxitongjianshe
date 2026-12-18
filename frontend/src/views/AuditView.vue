@@ -87,9 +87,7 @@ async function loadLogs(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const response = await api.get<Paged<AuditLog> | AuditLog[]>(
-      `/audit/logs?${buildFilterParams(true).toString()}`,
-    )
+    const response = await api.get<Paged<AuditLog> | AuditLog[]>(`/audit/logs?${buildFilterParams(true).toString()}`)
     if (!latest.isCurrent(token)) return
     const data: Paged<AuditLog> = Array.isArray(response)
       ? { items: response, page: 1, page_size: response.length || pageSize.value, total: response.length }
@@ -159,11 +157,19 @@ void loadAll()
 
     <div class="surface-card flex flex-wrap items-center justify-between gap-3 rounded-card p-4">
       <div class="flex flex-wrap items-center gap-2.5">
-        <select v-model="filters.username" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按操作人筛选">
+        <select
+          v-model="filters.username"
+          class="cyber-input rounded-control px-3 py-1.5 text-xs"
+          aria-label="按操作人筛选"
+        >
           <option value="ALL">全部操作人</option>
           <option v-for="(_count, username) in stats.by_user" :key="username" :value="username">{{ username }}</option>
         </select>
-        <select v-model="filters.module" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按模块筛选">
+        <select
+          v-model="filters.module"
+          class="cyber-input rounded-control px-3 py-1.5 text-xs"
+          aria-label="按模块筛选"
+        >
           <option value="ALL">全部模块</option>
           <option value="AUTH">AUTH 登录认证</option>
           <option value="CMDB">CMDB 资产变更</option>
@@ -182,7 +188,11 @@ void loadAll()
           <option value="RELEASE_BUNDLE">RELEASE_BUNDLE 冻结发布包</option>
           <option value="SYSTEM">SYSTEM 系统</option>
         </select>
-        <select v-model="filters.status" class="cyber-input rounded-control px-3 py-1.5 text-xs" aria-label="按结果筛选">
+        <select
+          v-model="filters.status"
+          class="cyber-input rounded-control px-3 py-1.5 text-xs"
+          aria-label="按结果筛选"
+        >
           <option value="ALL">全部结果</option>
           <option value="success">成功</option>
           <option value="failed">失败</option>

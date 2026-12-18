@@ -61,7 +61,7 @@ def _mask_table_row(line: str) -> Optional[str]:
     return "|" + "|".join(cells) + "|"
 
 
-def _mask_inline_value(match: "re.Match") -> str:
+def _mask_inline_value(match: re.Match) -> str:
     if not is_secret_like_key(match.group("key")):
         return match.group(0)
     value_start, value_end = match.span("value")

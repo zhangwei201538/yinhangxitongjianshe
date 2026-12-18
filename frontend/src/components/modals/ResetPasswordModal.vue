@@ -34,10 +34,19 @@ async function save(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal :title="`重置用户密码: ${user.username}`" :close-on-overlay="false" focus-selector="input" @close="emit('close')">
+  <BaseModal
+    :title="`重置用户密码: ${user.username}`"
+    :close-on-overlay="false"
+    focus-selector="input"
+    @close="emit('close')"
+  >
     <form id="reset-pw-form" class="space-y-3" @submit.prevent="save">
       <p class="text-ink-muted">重置后，该用户所有已签发的登录令牌将立即失效。</p>
-      <div v-if="serverError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
+      <div
+        v-if="serverError"
+        role="alert"
+        class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger"
+      >
         {{ serverError }}
       </div>
       <div>
@@ -49,9 +58,11 @@ async function save(): Promise<void> {
           autocomplete="new-password"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
           :aria-invalid="Boolean(errors.password)"
-            :aria-describedby="errors.password ? 'reset-password-error' : undefined"
+          :aria-describedby="errors.password ? 'reset-password-error' : undefined"
         />
-        <p v-if="errors.password" id="reset-password-error" role="alert" class="mt-1 text-status-danger">{{ errors.password }}</p>
+        <p v-if="errors.password" id="reset-password-error" role="alert" class="mt-1 text-status-danger">
+          {{ errors.password }}
+        </p>
       </div>
     </form>
     <template #footer>

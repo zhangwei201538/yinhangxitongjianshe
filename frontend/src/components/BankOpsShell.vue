@@ -163,7 +163,8 @@ async function handleLogout() {
               :href="aamHref"
               role="menuitem"
               data-testid="bank-aam-login"
-            >AAM 统一身份重新认证</a>
+              >AAM 统一身份重新认证</a
+            >
             <button type="button" class="bank-menu-item" role="menuitem" @click="handleLogout">退出登录</button>
           </div>
         </div>

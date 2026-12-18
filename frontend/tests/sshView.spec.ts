@@ -30,38 +30,38 @@ const h = vi.hoisted(() => {
       load_avg: 0,
       services: {},
       description: '',
-        last_heartbeat: null,
-        created_at: null,
-      },
-      {
-        id: 8,
-        hostname: 'ssh-test-8',
-        ip: '10.20.0.8',
-        port: 22,
-        ssh_user: 'root',
-        auth_type: 'password',
-        group_name: 'test-group',
-        region: '',
-        os_info: '',
-        cpu_cores: 0,
-        memory_gb: 0,
-        disk_gb: 0,
-        tags: [],
-        status: 'online',
-        cpu_usage: 0,
-        mem_usage: 0,
-        disk_usage: 0,
-        disk_io_mbps: 0,
-        net_in_kbps: 0,
-        net_out_kbps: 0,
-        load_avg: 0,
-        services: {},
-        description: '',
-        last_heartbeat: null,
-        created_at: null,
-      },
-    ]
-    return { assets, openWs: vi.fn(), confirmDialog: vi.fn(async () => true) }
+      last_heartbeat: null,
+      created_at: null,
+    },
+    {
+      id: 8,
+      hostname: 'ssh-test-8',
+      ip: '10.20.0.8',
+      port: 22,
+      ssh_user: 'root',
+      auth_type: 'password',
+      group_name: 'test-group',
+      region: '',
+      os_info: '',
+      cpu_cores: 0,
+      memory_gb: 0,
+      disk_gb: 0,
+      tags: [],
+      status: 'online',
+      cpu_usage: 0,
+      mem_usage: 0,
+      disk_usage: 0,
+      disk_io_mbps: 0,
+      net_in_kbps: 0,
+      net_out_kbps: 0,
+      load_avg: 0,
+      services: {},
+      description: '',
+      last_heartbeat: null,
+      created_at: null,
+    },
+  ]
+  return { assets, openWs: vi.fn(), confirmDialog: vi.fn(async () => true) }
 })
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
@@ -93,7 +93,11 @@ vi.mock('@xterm/xterm', () => ({
     dispose(): void {}
   },
 }))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit(): void {} } }))
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    fit(): void {}
+  },
+}))
 
 class FakeSocket {
   static OPEN = 1
@@ -121,10 +125,13 @@ const mounted: VueWrapper[] = []
 
 async function mountView(): Promise<VueWrapper> {
   vi.stubGlobal('WebSocket', FakeSocket)
-  vi.stubGlobal('ResizeObserver', class {
-    observe(): void {}
-    disconnect(): void {}
-  })
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe(): void {}
+      disconnect(): void {}
+    },
+  )
   const wrapper = mount(SshView)
   mounted.push(wrapper)
   await flushPromises()

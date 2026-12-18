@@ -115,7 +115,9 @@ export function getPaasOverview(): Promise<PaasOverviewResponse> {
 }
 
 export function listGiteaActions(owner: string, repo: string, limit = 10): Promise<{ items: GiteaActionRunItem[] }> {
-  return api.get(`${PAAS_BASE}/gitea/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions?limit=${limit}`)
+  return api.get(
+    `${PAAS_BASE}/gitea/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions?limit=${limit}`,
+  )
 }
 
 export function dispatchGiteaAction(

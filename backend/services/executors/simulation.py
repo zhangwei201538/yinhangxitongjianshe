@@ -15,7 +15,7 @@ from backend.services.variable_service import resolve_effective_variables
 
 def deterministic_digest(app_code: str, version_ref: str, image_tag: str, git_commit: str, run_id: int) -> str:
     """演练摘要：由应用、版本与运行编号推导，只用于串联演练流程，不是任何真实镜像的 Digest。"""
-    seed = f"{app_code}|{version_ref}|{image_tag}|{git_commit}|{run_id}".encode("utf-8")
+    seed = f"{app_code}|{version_ref}|{image_tag}|{git_commit}|{run_id}".encode()
     return "sha256:" + hashlib.sha256(seed).hexdigest()
 
 

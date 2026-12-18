@@ -1,16 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import {
-  ArrowRight,
-  GitBranch,
-  Globe,
-  Layers,
-  Lock,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-} from '@lucide/vue'
+import { ArrowRight, GitBranch, Globe, Layers, Lock, Plus, RefreshCw, ShieldAlert } from '@lucide/vue'
 import BaseModal from '@/components/BaseModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -276,16 +267,18 @@ watch(
           v-model="activeEnvView"
           test-id-prefix="registry-env"
           aria-label="镜像库分栏切换"
-          :counts="{ all: images.length, dev: devImages.length, preprod: preprodImages.length, prod: prodImages.length }"
+          :counts="{
+            all: images.length,
+            dev: devImages.length,
+            preprod: preprodImages.length,
+            prod: prodImages.length,
+          }"
           @change="(val) => appContext.setEnv(val)"
         />
       </div>
 
       <!-- Three Environment Columns -->
-      <div
-        class="grid grid-cols-1 gap-4"
-        :class="activeEnvView === 'all' ? 'xl:grid-cols-3' : 'grid-cols-1'"
-      >
+      <div class="grid grid-cols-1 gap-4" :class="activeEnvView === 'all' ? 'xl:grid-cols-3' : 'grid-cols-1'">
         <!-- DEV Column -->
         <div v-if="activeEnvView === 'all' || activeEnvView === 'dev'" class="surface-card flex flex-col gap-3 p-4">
           <div class="border-b border-line pb-2.5">
@@ -434,7 +427,8 @@ watch(
             <div>
               <ShieldAlert class="mr-1 inline h-3.5 w-3.5" />
               <strong>红线受控：prod 禁止手工直推或直接从仓库晋级。</strong>
-              生产镜像必须通过可视化流水线完成 QA 测试二次比对签核与 Ops 审批门禁，携带冻结 ReleaseBundle 按 SHA256 Digest 自动放行。
+              生产镜像必须通过可视化流水线完成 QA 测试二次比对签核与 Ops 审批门禁，携带冻结 ReleaseBundle 按 SHA256
+              Digest 自动放行。
             </div>
             <button
               type="button"
@@ -447,9 +441,7 @@ watch(
             </button>
           </div>
 
-          <div v-if="prodImages.length === 0" class="py-6 text-center text-xs text-ink-subtle">
-            暂无生产镜像
-          </div>
+          <div v-if="prodImages.length === 0" class="py-6 text-center text-xs text-ink-subtle">暂无生产镜像</div>
           <div v-else class="space-y-2.5">
             <div
               v-for="img in prodImages"
@@ -504,9 +496,13 @@ watch(
               <tr v-for="prom in promotions" :key="prom.id" class="hover:bg-surface-hover/60">
                 <td class="px-4 py-2.5">
                   <div class="flex items-center gap-1.5">
-                    <span class="env-pill" :class="`env-pill-${prom.source_env}`">{{ prom.source_env.toUpperCase() }}</span>
+                    <span class="env-pill" :class="`env-pill-${prom.source_env}`">{{
+                      prom.source_env.toUpperCase()
+                    }}</span>
                     <ArrowRight class="h-3 w-3 text-ink-subtle" />
-                    <span class="env-pill" :class="`env-pill-${prom.target_env}`">{{ prom.target_env.toUpperCase() }}</span>
+                    <span class="env-pill" :class="`env-pill-${prom.target_env}`">{{
+                      prom.target_env.toUpperCase()
+                    }}</span>
                   </div>
                 </td>
                 <td class="tabular-mono px-4 py-2.5 text-ink">
@@ -523,10 +519,7 @@ watch(
                   </span>
                 </td>
                 <td class="px-4 py-2.5">
-                  <StatusBadge
-                    :tone="digestConsistencyMeta(prom).tone"
-                    :label="digestConsistencyMeta(prom).label"
-                  />
+                  <StatusBadge :tone="digestConsistencyMeta(prom).tone" :label="digestConsistencyMeta(prom).label" />
                 </td>
                 <td class="px-4 py-2.5 text-[11px] text-ink-muted">
                   <div>{{ prom.promoted_by }}</div>
@@ -558,11 +551,20 @@ watch(
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label class="mb-1 block text-xs font-medium text-ink-muted">镜像名称 *</label>
-            <input v-model="devForm.image_name" type="text" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
+            <input
+              v-model="devForm.image_name"
+              type="text"
+              class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
+            />
           </div>
           <div>
             <label class="mb-1 block text-xs font-medium text-ink-muted">镜像 Tag *</label>
-            <input v-model="devForm.image_tag" type="text" placeholder="如 v1.0.0" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
+            <input
+              v-model="devForm.image_tag"
+              type="text"
+              placeholder="如 v1.0.0"
+              class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
+            />
           </div>
         </div>
         <div>
@@ -591,7 +593,12 @@ watch(
         </div>
         <div>
           <label class="mb-1 block text-xs font-medium text-ink-muted">Git Commit（可选）</label>
-          <input v-model="devForm.git_commit" type="text" placeholder="如 7 位或 40 位 Commit SHA" class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono" />
+          <input
+            v-model="devForm.git_commit"
+            type="text"
+            placeholder="如 7 位或 40 位 Commit SHA"
+            class="cyber-input w-full px-3 py-1.5 text-xs tabular-mono"
+          />
         </div>
       </form>
       <template #footer>

@@ -34,9 +34,7 @@ const approvalFormOpen = ref(false)
 const approvalForm = reactive({ title: '', document_content: '' })
 let pollTimer: number | undefined
 
-const filteredPipelines = computed(() =>
-  pipelines.value.filter((pipeline) => pipeline.pipeline_type === typeTab.value),
-)
+const filteredPipelines = computed(() => pipelines.value.filter((pipeline) => pipeline.pipeline_type === typeTab.value))
 
 const pendingApprovals = computed(() => approvals.value.filter((item) => item.status === 'pending'))
 
@@ -320,7 +318,9 @@ void loadAll()
           </span>
         </button>
       </div>
-      <span class="text-xs text-ink-subtle">当前应用 / 日期：{{ application || '未填写' }} · {{ releaseDate || '未指定' }}</span>
+      <span class="text-xs text-ink-subtle"
+        >当前应用 / 日期：{{ application || '未填写' }} · {{ releaseDate || '未指定' }}</span
+      >
     </div>
 
     <template v-if="activeTab === 'pipelines'">
@@ -382,17 +382,26 @@ void loadAll()
           <div>
             <h3 class="section-title">部署进度 · {{ currentDeployment.pipeline_name }} #{{ currentDeployment.id }}</h3>
             <p class="section-caption">
-              {{ currentDeployment.application }} · {{ currentDeployment.release_date }} · {{ currentDeployment.requested_by }} · {{ fmtTime(currentDeployment.started_at) }}
+              {{ currentDeployment.application }} · {{ currentDeployment.release_date }} ·
+              {{ currentDeployment.requested_by }} · {{ fmtTime(currentDeployment.started_at) }}
             </p>
           </div>
-          <StatusBadge :tone="deploymentTone(currentDeployment.status)" :label="`${currentDeployment.status} · ${currentDeployment.progress}%`" />
+          <StatusBadge
+            :tone="deploymentTone(currentDeployment.status)"
+            :label="`${currentDeployment.status} · ${currentDeployment.progress}%`"
+          />
         </div>
         <div class="mb-3 h-1.5 overflow-hidden rounded-full bg-surface-sunken">
-          <div class="h-full rounded-full bg-brand-600 transition-all" :style="{ width: `${currentDeployment.progress}%` }"></div>
+          <div
+            class="h-full rounded-full bg-brand-600 transition-all"
+            :style="{ width: `${currentDeployment.progress}%` }"
+          ></div>
         </div>
         <PipelineFlow :stages="currentDeployment.stages" />
         <details class="mt-3 rounded-control border border-line bg-surface-raised px-3 py-2">
-          <summary class="cursor-pointer text-xs text-ink-muted">部署日志（{{ currentDeployment.logs.length }}）</summary>
+          <summary class="cursor-pointer text-xs text-ink-muted">
+            部署日志（{{ currentDeployment.logs.length }}）
+          </summary>
           <div class="mt-2 space-y-1 font-mono text-[11px] text-ink-muted">
             <div v-for="(log, index) in currentDeployment.logs" :key="index">{{ log.time }} · {{ log.message }}</div>
           </div>
@@ -491,20 +500,38 @@ void loadAll()
                   <StatusBadge :tone="approvalTone(item.status)" :label="approvalLabel(item.status)" />
                 </div>
                 <div class="tabular-mono mt-1 text-xs text-ink-subtle">
-                  审批 #{{ item.id }} · {{ item.application }} · {{ item.release_date }} · 提交人 {{ item.submitted_by }} · {{ fmtTime(item.created_at) }}
+                  审批 #{{ item.id }} · {{ item.application }} · {{ item.release_date }} · 提交人
+                  {{ item.submitted_by }} · {{ fmtTime(item.created_at) }}
                 </div>
               </div>
               <div v-if="auth.isAdmin && item.status === 'pending'" class="flex gap-2">
-                <button type="button" class="btn btn-primary btn-sm" :disabled="approvingId === item.id" @click="reviewApproval(item, 'approved')">通过</button>
-                <button type="button" class="btn btn-danger btn-sm" :disabled="approvingId === item.id" @click="reviewApproval(item, 'rejected')">驳回</button>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="approvingId === item.id"
+                  @click="reviewApproval(item, 'approved')"
+                >
+                  通过
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  :disabled="approvingId === item.id"
+                  @click="reviewApproval(item, 'rejected')"
+                >
+                  驳回
+                </button>
               </div>
             </div>
             <details class="mt-3 rounded-control border border-line bg-surface-raised px-3 py-2">
               <summary class="cursor-pointer text-xs text-ink-muted">查看投产文档</summary>
-              <pre class="mt-2 whitespace-pre-wrap break-words font-sans text-xs leading-6 text-ink">{{ item.document_content }}</pre>
+              <pre class="mt-2 whitespace-pre-wrap break-words font-sans text-xs leading-6 text-ink">{{
+                item.document_content
+              }}</pre>
             </details>
             <p v-if="item.reviewed_by" class="mt-2 text-xs text-ink-muted">
-              审批人 {{ item.reviewed_by }} · {{ fmtTime(item.reviewed_at) }}<span v-if="item.review_comment"> · 意见：{{ item.review_comment }}</span>
+              审批人 {{ item.reviewed_by }} · {{ fmtTime(item.reviewed_at)
+              }}<span v-if="item.review_comment"> · 意见：{{ item.review_comment }}</span>
             </p>
           </article>
         </div>

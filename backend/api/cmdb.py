@@ -302,7 +302,7 @@ def create_asset(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail=f"主机名 {req.hostname} 已存在")
+        raise HTTPException(status_code=409, detail=f"主机名 {req.hostname} 已存在") from None
     db.refresh(asset)
 
     record_audit(
@@ -371,7 +371,7 @@ def update_asset(
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail=f"主机名 {data.get('hostname', asset.hostname)} 已存在")
+        raise HTTPException(status_code=409, detail=f"主机名 {data.get('hostname', asset.hostname)} 已存在") from None
     db.refresh(asset)
     if host_fp_change is not None:
         record_audit(

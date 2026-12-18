@@ -604,7 +604,7 @@ def get_wiki_image(
     try:
         data = (_image_dir(row.app_id, row.page_id) / row.name).read_bytes()
     except OSError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片文件不存在")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片文件不存在") from None
     headers = {
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, max-age=3600",

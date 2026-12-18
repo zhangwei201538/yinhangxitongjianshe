@@ -9,6 +9,7 @@ Rules for adding a migration:
   * make it idempotent (IF NOT EXISTS / column_exists checks) and portable across SQLite/PostgreSQL;
   * add a test in tests/test_migrations.py.
 """
+
 import logging
 import threading
 from typing import Callable, List, Tuple
@@ -71,21 +72,14 @@ def _m005_alert_rule_notify_on_resolve(conn: Connection) -> None:
 def _m006_batch_job_result_asset_index(conn: Connection) -> None:
     """Batch results are queried/filtered by asset; add the missing FK index."""
     if inspect(conn).has_table("batch_job_results"):
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_batch_job_results_asset_id "
-                "ON batch_job_results (asset_id)"
-            )
-        )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_batch_job_results_asset_id ON batch_job_results (asset_id)"))
 
 
 def _m007_user_aam_subject(conn: Connection) -> None:
     """Bind AAM/OIDC identities to users by immutable subject."""
     if inspect(conn).has_table("users"):
         add_column_if_missing(conn, "users", "aam_subject", "VARCHAR(255)")
-        conn.execute(
-            text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_aam_subject ON users (aam_subject)")
-        )
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_aam_subject ON users (aam_subject)"))
 
 
 def _m008_release_audit_scoped_assets(conn: Connection) -> None:
@@ -135,23 +129,16 @@ def _m010_bank_platform_app_rbac_indexes(conn: Connection) -> None:
     inspector = inspect(conn)
     if inspector.has_table("app_permissions"):
         conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_app_permissions_user_app "
-                "ON app_permissions (user_id, app_id)"
-            )
+            text("CREATE INDEX IF NOT EXISTS ix_app_permissions_user_app ON app_permissions (user_id, app_id)")
         )
     if inspector.has_table("permission_requests"):
         conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_permission_requests_status_app "
-                "ON permission_requests (status, app_id)"
-            )
+            text("CREATE INDEX IF NOT EXISTS ix_permission_requests_status_app ON permission_requests (status, app_id)")
         )
     if inspector.has_table("app_announcements"):
         conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS ix_app_announcements_app_created "
-                "ON app_announcements (app_id, created_at)"
+                "CREATE INDEX IF NOT EXISTS ix_app_announcements_app_created ON app_announcements (app_id, created_at)"
             )
         )
 
@@ -187,29 +174,19 @@ def _m012_bank_platform_registry_bundle_indexes(conn: Connection) -> None:
     if inspector.has_table("image_records"):
         conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS ix_image_records_app_env_created "
-                "ON image_records (app_id, env, created_at)"
+                "CREATE INDEX IF NOT EXISTS ix_image_records_app_env_created ON image_records (app_id, env, created_at)"
             )
         )
         conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_image_records_app_digest "
-                "ON image_records (app_id, image_digest)"
-            )
+            text("CREATE INDEX IF NOT EXISTS ix_image_records_app_digest ON image_records (app_id, image_digest)")
         )
     if inspector.has_table("image_promotions"):
         conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_image_promotions_app_created "
-                "ON image_promotions (app_id, created_at)"
-            )
+            text("CREATE INDEX IF NOT EXISTS ix_image_promotions_app_created ON image_promotions (app_id, created_at)")
         )
     if inspector.has_table("release_bundles"):
         conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_release_bundles_app_version "
-                "ON release_bundles (app_id, version_ref)"
-            )
+            text("CREATE INDEX IF NOT EXISTS ix_release_bundles_app_version ON release_bundles (app_id, version_ref)")
         )
         conn.execute(
             text(
@@ -224,10 +201,7 @@ def _m013_bank_platform_visual_pipeline_indexes(conn: Connection) -> None:
     inspector = inspect(conn)
     if inspector.has_table("visual_pipelines"):
         conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_visual_pipelines_app_created "
-                "ON visual_pipelines (app_id, created_at)"
-            )
+            text("CREATE INDEX IF NOT EXISTS ix_visual_pipelines_app_created ON visual_pipelines (app_id, created_at)")
         )
     if inspector.has_table("pipeline_runs"):
         conn.execute(
@@ -278,8 +252,7 @@ def _m014_bank_platform_collab_wiki_packages_indexes(conn: Connection) -> None:
     if inspector.has_table("wiki_pages"):
         conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS ix_wiki_pages_app_cat_updated "
-                "ON wiki_pages (app_id, category, updated_at)"
+                "CREATE INDEX IF NOT EXISTS ix_wiki_pages_app_cat_updated ON wiki_pages (app_id, category, updated_at)"
             )
         )
     if inspector.has_table("software_packages"):
@@ -306,8 +279,7 @@ def _m016_cleanup_orphan_asset_refs(conn: Connection) -> None:
     if inspector.has_table("metric_snapshots"):
         conn.execute(
             text(
-                "DELETE FROM metric_snapshots "
-                "WHERE asset_id IS NULL OR asset_id NOT IN (SELECT id FROM server_assets)"
+                "DELETE FROM metric_snapshots WHERE asset_id IS NULL OR asset_id NOT IN (SELECT id FROM server_assets)"
             )
         )
     for table in ("system_logs", "alert_events", "batch_job_results"):
@@ -318,6 +290,7 @@ def _m016_cleanup_orphan_asset_refs(conn: Connection) -> None:
                     "WHERE asset_id IS NOT NULL AND asset_id NOT IN (SELECT id FROM server_assets)"
                 )
             )
+
 
 def _m017_bank_platform_role_owners(conn: Connection) -> None:
     """Add dev/qa/ops role owners to applications; backfill from the legacy single owner."""
@@ -353,9 +326,7 @@ def _m019_p0_security_columns(conn: Connection) -> None:
     if inspector.has_table("users"):
         add_column_if_missing(conn, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
     if inspector.has_table("server_assets"):
-        add_column_if_missing(
-            conn, "server_assets", "ssh_host_key_fingerprint", "VARCHAR(128) NOT NULL DEFAULT ''"
-        )
+        add_column_if_missing(conn, "server_assets", "ssh_host_key_fingerprint", "VARCHAR(128) NOT NULL DEFAULT ''")
 
 
 def _m020_encrypt_and_redact_legacy_security_data(conn: Connection) -> None:
@@ -408,16 +379,12 @@ def _m020_encrypt_and_redact_legacy_security_data(conn: Connection) -> None:
     if inspector.has_table("batch_jobs"):
         job_cols = {c["name"] for c in inspector.get_columns("batch_jobs")}
         rows = (
-            conn.execute(text("SELECT id, command FROM batch_jobs")).fetchall()
-            if {"id", "command"} <= job_cols
-            else []
+            conn.execute(text("SELECT id, command FROM batch_jobs")).fetchall() if {"id", "command"} <= job_cols else []
         )
         for rid, command in rows:
             clean = redact_sensitive_text(command) if command else command
             if clean != command:
-                conn.execute(
-                    text("UPDATE batch_jobs SET command=:c WHERE id=:i"), {"c": clean, "i": rid}
-                )
+                conn.execute(text("UPDATE batch_jobs SET command=:c WHERE id=:i"), {"c": clean, "i": rid})
     if inspector.has_table("batch_job_results"):
         result_cols = {c["name"] for c in inspector.get_columns("batch_job_results")}
         rows = (
@@ -433,6 +400,8 @@ def _m020_encrypt_and_redact_legacy_security_data(conn: Connection) -> None:
                     text("UPDATE batch_job_results SET stdout=:o, stderr=:e WHERE id=:i"),
                     {"o": clean_out, "e": clean_err, "i": rid},
                 )
+
+
 def _m015_paas_integration_bindings(conn: Connection) -> None:
     inspector = inspect(conn)
     if inspector.has_table("applications"):
@@ -440,9 +409,91 @@ def _m015_paas_integration_bindings(conn: Connection) -> None:
         add_column_if_missing(conn, "applications", "coolify_app_uuid", "VARCHAR(128) DEFAULT ''")
         add_column_if_missing(conn, "applications", "traefik_domain", "VARCHAR(256) DEFAULT ''")
         conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_applications_coolify_app_uuid ON applications (coolify_app_uuid)")
+        )
+
+
+def _m021_audit_chain(conn: Connection) -> None:
+    """Tamper-evident audit hash chain columns + single-row head (legacy rows stay NULL)."""
+    inspector = inspect(conn)
+    if inspector.has_table("audit_logs"):
+        add_column_if_missing(conn, "audit_logs", "prev_hash", "VARCHAR(64) NULL")
+        add_column_if_missing(conn, "audit_logs", "entry_hash", "VARCHAR(64) NULL")
+    if not inspector.has_table("audit_chain_head"):
+        conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS ix_applications_coolify_app_uuid "
-                "ON applications (coolify_app_uuid)"
+                "CREATE TABLE audit_chain_head ("
+                "id INTEGER PRIMARY KEY, last_hash VARCHAR(64) NOT NULL, last_id INTEGER NULL)"
+            )
+        )
+    conn.execute(
+        text("INSERT INTO audit_chain_head (id, last_hash, last_id) VALUES (1, :h, NULL) ON CONFLICT (id) DO NOTHING"),
+        {"h": "0" * 64},
+    )
+
+
+def _m022_seed_lock(conn: Connection) -> None:
+    """Single-row cross-process lock table for first-start seeding."""
+    if not inspect(conn).has_table("ops_seed_lock"):
+        conn.execute(
+            text(
+                "CREATE TABLE ops_seed_lock ("
+                "id INTEGER PRIMARY KEY, acquired_at TIMESTAMP NULL, owner VARCHAR(128) NULL)"
+            )
+        )
+
+
+def _m023_aam_mfa_session_policies_and_demo_marker(conn: Connection) -> None:
+    """Add AAM TOTP MFA table, session last_seen_at/mfa_verified, and seeded_demo markers."""
+    inspector = inspect(conn)
+    if not inspector.has_table("aam_mfa_credentials"):
+        conn.execute(
+            text(
+                "CREATE TABLE aam_mfa_credentials ("
+                "id INTEGER PRIMARY KEY, "
+                "username VARCHAR(64) NOT NULL UNIQUE, "
+                "secret_encrypted TEXT NOT NULL, "
+                "confirmed_at DATETIME, "
+                "last_used_step INTEGER NOT NULL DEFAULT -1, "
+                "created_at DATETIME NOT NULL)"
+            )
+            if conn.dialect.name == "sqlite"
+            else text(
+                "CREATE TABLE aam_mfa_credentials ("
+                "id SERIAL PRIMARY KEY, "
+                "username VARCHAR(64) NOT NULL UNIQUE, "
+                "secret_encrypted TEXT NOT NULL, "
+                "confirmed_at TIMESTAMP, "
+                "last_used_step INTEGER NOT NULL DEFAULT -1, "
+                "created_at TIMESTAMP NOT NULL)"
+            )
+        )
+        conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_aam_mfa_credentials_username ON aam_mfa_credentials (username)")
+        )
+
+    if inspector.has_table("aam_auth_codes"):
+        add_column_if_missing(conn, "aam_auth_codes", "mfa_verified", "BOOLEAN NOT NULL DEFAULT FALSE")
+
+    if inspector.has_table("aam_sessions"):
+        add_column_if_missing(conn, "aam_sessions", "last_seen_at", "DATETIME" if conn.dialect.name == "sqlite" else "TIMESTAMP")
+        add_column_if_missing(conn, "aam_sessions", "seeded_demo", "BOOLEAN NOT NULL DEFAULT FALSE")
+        conn.execute(
+            text(
+                "UPDATE aam_sessions SET seeded_demo = TRUE "
+                "WHERE username IN ('zhanggong', 'chenyu.cs', 'zhoumin') AND client_id LIKE 'bank-%'"
+            )
+        )
+
+    if inspector.has_table("aam_audit_logs"):
+        add_column_if_missing(conn, "aam_audit_logs", "seeded_demo", "BOOLEAN NOT NULL DEFAULT FALSE")
+        conn.execute(
+            text(
+                "UPDATE aam_audit_logs SET seeded_demo = TRUE "
+                "WHERE (event_type = 'AAM_BOOTSTRAP' "
+                "AND detail = '初始化 AAM OIDC Discovery、RS256 签名密钥与 SoD 角色矩阵') "
+                "OR (event_type = 'OIDC_TOKEN_ISSUED' "
+                "AND detail = 'PKCE S256 授权码换取 RS256 ID Token 成功')"
             )
         )
 
@@ -468,6 +519,9 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (18, "audit_logs_app_id", _m018_audit_logs_app_id),
     (19, "p0_security_columns", _m019_p0_security_columns),
     (20, "encrypt_and_redact_legacy_security_data", _m020_encrypt_and_redact_legacy_security_data),
+    (21, "audit_chain", _m021_audit_chain),
+    (22, "seed_lock", _m022_seed_lock),
+    (23, "aam_mfa_session_policies_and_demo_marker", _m023_aam_mfa_session_policies_and_demo_marker),
 ]
 
 
@@ -523,9 +577,7 @@ def run_migrations(engine: Engine) -> List[int]:
                     with conn.begin():
                         applied = _apply_pending(conn)
                 finally:
-                    conn.execute(
-                        text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_ADVISORY_KEY}
-                    )
+                    conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_ADVISORY_KEY})
                     conn.commit()
             return applied
 

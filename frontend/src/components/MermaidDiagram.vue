@@ -161,7 +161,13 @@ watch(
         <button type="button" class="btn btn-ghost btn-sm" title="放大" aria-label="放大架构图" @click="zoomIn">
           <ZoomIn class="h-3.5 w-3.5" />
         </button>
-        <button type="button" class="btn btn-ghost btn-sm" title="重置缩放" aria-label="重置架构图缩放" @click="resetZoom">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          title="重置缩放"
+          aria-label="重置架构图缩放"
+          @click="resetZoom"
+        >
           <RotateCcw class="h-3.5 w-3.5" />
         </button>
         <button
@@ -178,9 +184,7 @@ watch(
       </div>
     </div>
 
-    <div v-if="!hasCode" class="py-8 text-center text-xs text-ink-subtle">
-      暂未配置 Mermaid 架构图定义。
-    </div>
+    <div v-if="!hasCode" class="py-8 text-center text-xs text-ink-subtle">暂未配置 Mermaid 架构图定义。</div>
     <div v-else-if="loading && !rendered" class="py-8 text-center text-xs text-ink-muted">
       正在渲染 Mermaid 拓扑图...
     </div>
@@ -194,11 +198,7 @@ watch(
     </div>
 
     <div class="flex flex-1 justify-center overflow-auto">
-      <div
-        ref="containerRef"
-        class="origin-top transition-transform"
-        :style="{ transform: `scale(${scale})` }"
-      ></div>
+      <div ref="containerRef" class="origin-top transition-transform" :style="{ transform: `scale(${scale})` }"></div>
     </div>
   </div>
 </template>

@@ -112,7 +112,11 @@ async function submitAnnouncement(): Promise<void> {
         </div>
         <div>
           <label class="mb-1 block text-xs font-medium text-ink-muted">预计更新窗口</label>
-          <input v-model="form.planned_update_time" type="datetime-local" class="cyber-input w-full px-2.5 py-1.5 text-xs" />
+          <input
+            v-model="form.planned_update_time"
+            type="datetime-local"
+            class="cyber-input w-full px-2.5 py-1.5 text-xs"
+          />
         </div>
       </div>
       <div>

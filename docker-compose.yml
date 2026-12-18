@@ -28,6 +28,7 @@ x-relying-party-env: &relying-party-env
   OPS_AAM_AUTHORIZATION_URL: http://aam.localhost/oauth/authorize
   OPS_AAM_TOKEN_URL: http://aam-portal:8000/oauth/token
   OPS_AAM_USERINFO_URL: http://aam-portal:8000/oauth/userinfo
+  OPS_AAM_JWKS_URL: http://aam-portal:8000/.well-known/jwks.json
   OPS_AAM_ISSUER: ""
   OPS_AAM_SCOPES: "openid profile email roles"
   OPS_AAM_USERNAME_CLAIM: preferred_username
@@ -52,10 +53,17 @@ x-subsystem-build-args: &subsystem-build-args
   VITE_INFRA_URL: http://infra.localhost
   VITE_OBS_URL: http://obs.localhost
 
+x-compose-logging: &compose-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16-alpine
     container_name: aether-db
+    logging: *compose-logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-aether}
       POSTGRES_DB: ${POSTGRES_DB:-aether_ops}
@@ -72,6 +80,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: aether-redis
+    logging: *compose-logging
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
@@ -88,8 +97,9 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
     container_name: aether-api
+    logging: *compose-logging
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
       OPS_ENV: ${OPS_ENV:-production}
@@ -178,6 +188,7 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
     container_name: aether-celery-worker
+    logging: *compose-logging
     command: celery -A backend.tasks.celery_app.celery_app worker --loglevel=info --concurrency=4
     environment:
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
@@ -233,6 +244,7 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
     container_name: aether-scheduler
+    logging: *compose-logging
     command: python -m backend.scheduler
     environment:
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
@@ -309,6 +321,7 @@ services:
   prometheus:
     image: prom/prometheus:v2.55.1
     container_name: aether-prometheus
+    logging: *compose-logging
     ports:
       # 仅本机可访问，避免把 Prometheus 管理面暴露到网络。
       - "127.0.0.1:9090:9090"
@@ -330,6 +343,7 @@ services:
   traefik:
     image: traefik:v3.2
     container_name: aether-traefik
+    logging: *compose-logging
     ports:
       - "${GATEWAY_HTTP_PORT:-80}:80"
       # 管理面板仅绑定宿主机回环地址，便于本地排障。
@@ -361,6 +375,7 @@ services:
       dockerfile: deploy/Dockerfile
       args: *subsystem-build-args
     container_name: aether-aam-portal
+    logging: *compose-logging
     command: ["uvicorn", "backend.aam_portal.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
     environment:
       <<: *subsystem-env
@@ -390,12 +405,13 @@ services:
       dockerfile: deploy/Dockerfile
       args: *subsystem-build-args
     container_name: aether-dev-release-hub
+    logging: *compose-logging
     command: ["uvicorn", "backend.dev_release_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/dev-release
       OPS_AAM_CLIENT_ID: bank-dev-release-hub
-      OPS_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:-dev-hub-secret-2026}
+      OPS_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:?set DEV_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://dev.localhost/api/v1/auth/aam/callback
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
@@ -419,12 +435,13 @@ services:
       dockerfile: deploy/Dockerfile
       args: *subsystem-build-args
     container_name: aether-release-audit
+    logging: *compose-logging
     command: ["uvicorn", "backend.release_audit_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/release-audit
       OPS_AAM_CLIENT_ID: bank-release-audit
-      OPS_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:-release-audit-secret-2026}
+      OPS_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:?set AUDIT_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://audit.localhost/api/v1/auth/aam/callback
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
@@ -448,12 +465,13 @@ services:
       dockerfile: deploy/Dockerfile
       args: *subsystem-build-args
     container_name: aether-infra-ops
+    logging: *compose-logging
     command: ["uvicorn", "backend.infra_ops.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/infra
       OPS_AAM_CLIENT_ID: bank-infra-ops
-      OPS_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:-infra-ops-secret-2026}
+      OPS_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:?set INFRA_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://infra.localhost/api/v1/auth/aam/callback
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
@@ -477,12 +495,13 @@ services:
       dockerfile: deploy/Dockerfile
       args: *subsystem-build-args
     container_name: aether-obs-collab
+    logging: *compose-logging
     command: ["uvicorn", "backend.obs_collab.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/obs
       OPS_AAM_CLIENT_ID: bank-observability-collab
-      OPS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:-obs-collab-secret-2026}
+      OPS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:?set OBS_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://obs.localhost/api/v1/auth/aam/callback
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
@@ -511,13 +530,13 @@ services:
       AAM_INTERNAL_URL: http://aam-portal:8000
       OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
       OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
-      DEV_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:-dev-hub-secret-2026}
+      DEV_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:?set DEV_AAM_CLIENT_SECRET in .env}
       DEV_AAM_REDIRECT_URI: http://dev.localhost/api/v1/auth/aam/callback
-      AUDIT_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:-release-audit-secret-2026}
+      AUDIT_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:?set AUDIT_AAM_CLIENT_SECRET in .env}
       AUDIT_AAM_REDIRECT_URI: http://audit.localhost/api/v1/auth/aam/callback
-      INFRA_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:-infra-ops-secret-2026}
+      INFRA_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:?set INFRA_AAM_CLIENT_SECRET in .env}
       INFRA_AAM_REDIRECT_URI: http://infra.localhost/api/v1/auth/aam/callback
-      OBS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:-obs-collab-secret-2026}
+      OBS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:?set OBS_AAM_CLIENT_SECRET in .env}
       OBS_AAM_REDIRECT_URI: http://obs.localhost/api/v1/auth/aam/callback
     depends_on:
       aam-portal:

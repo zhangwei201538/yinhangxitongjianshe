@@ -160,9 +160,7 @@ void loadPipelines().then(loadReleaseDates)
             按应用编码与投产日期加载对应环境资产，对部署文档与参数文档执行红线 01–06 确定性审核与模型辅助研判。
           </p>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" @click="emit('open-history')">
-          查看历史审核记录
-        </button>
+        <button type="button" class="btn btn-secondary btn-sm" @click="emit('open-history')">查看历史审核记录</button>
       </div>
 
       <form class="space-y-4" @submit.prevent="runAudit">

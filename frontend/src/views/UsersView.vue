@@ -119,12 +119,14 @@ void loadUsers()
           <code class="code-inline text-ink-brand">admin</code> (删除/本机终端/用户管理)
         </p>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" @click="userModalOpen = true">
-        + 创建新用户
-      </button>
+      <button type="button" class="btn btn-primary btn-sm" @click="userModalOpen = true">+ 创建新用户</button>
     </div>
 
-    <div v-if="error" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-4 py-2 text-xs text-status-danger">
+    <div
+      v-if="error"
+      role="alert"
+      class="rounded-control border border-status-danger/40 bg-rose-500/10 px-4 py-2 text-xs text-status-danger"
+    >
       {{ error }}
     </div>
 
@@ -154,9 +156,7 @@ void loadUsers()
               <td class="px-4 py-3">
                 <div class="font-semibold text-ink-strong">
                   {{ user.username }}
-                  <span v-if="user.id === auth.user?.id" class="status-badge status-badge-info ml-1">
-                    当前
-                  </span>
+                  <span v-if="user.id === auth.user?.id" class="status-badge status-badge-info ml-1"> 当前 </span>
                 </div>
                 <div class="text-ink-muted">{{ user.full_name }}</div>
               </td>
@@ -175,22 +175,13 @@ void loadUsers()
                 </select>
               </td>
               <td class="whitespace-nowrap px-4 py-3">
-                <span
-                  class="status-badge"
-                  :class="user.is_active ? 'status-badge-success' : 'status-badge-danger'"
-                >
+                <span class="status-badge" :class="user.is_active ? 'status-badge-success' : 'status-badge-danger'">
                   {{ user.is_active ? '已启用' : '已禁用' }}
                 </span>
               </td>
               <td class="whitespace-nowrap px-4 py-3 font-mono text-ink-subtle">{{ fmtTime(user.last_login_at) }}</td>
               <td class="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  @click="openReset(user)"
-                >
-                  重置密码
-                </button>
+                <button type="button" class="btn btn-secondary btn-sm" @click="openReset(user)">重置密码</button>
                 <button
                   v-if="user.id !== auth.user?.id"
                   type="button"
@@ -209,11 +200,6 @@ void loadUsers()
     </div>
 
     <UserModal v-if="userModalOpen" @close="userModalOpen = false" @saved="onUserCreated" />
-    <ResetPasswordModal
-      v-if="resetTarget"
-      :user="resetTarget"
-      @close="resetTarget = null"
-      @saved="onPasswordReset"
-    />
+    <ResetPasswordModal v-if="resetTarget" :user="resetTarget" @close="resetTarget = null" @saved="onPasswordReset" />
   </section>
 </template>

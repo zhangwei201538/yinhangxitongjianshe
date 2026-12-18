@@ -9,6 +9,10 @@ export interface AamOverviewResponse {
     mfa_required: boolean
     pkce_s256_required: boolean
   }
+  demo_seeded?: boolean
+  data_source?: 'seeded_demo' | 'mixed' | 'live'
+  mfa_enrolled_users?: number
+  mfa_unenrolled_users?: number
   recent_audits: AamAuditItem[]
 }
 
@@ -45,13 +49,37 @@ export interface AamRbacItem {
 export interface AamPolicyConfig {
   mfa_required: boolean
   mfa_methods: string[]
+  supported_mfa_methods?: string[]
   pkce_s256_required: boolean
   session_timeout_minutes: number
   idle_lock_minutes: number
   max_concurrent_sessions: number
   password_rotation_days: number
+  password_rotation_enforced?: boolean
   updated_by?: string
   updated_at?: string | null
+}
+
+export interface AamMfaStatus {
+  username: string
+  enrolled: boolean
+  confirmed: boolean
+  created_at: string | null
+  confirmed_at: string | null
+}
+
+export interface AamAuditVerifyResult {
+  ok: boolean
+  checked: number
+  first_break_id: number | null
+}
+
+export interface AamPurgeDemoResult {
+  dry_run: boolean
+  sessions_to_delete: number
+  audits_to_delete: number
+  deleted_sessions: number
+  deleted_audits: number
 }
 
 export interface AamSigningKeyItem {
@@ -119,10 +147,7 @@ export function createAamClient(payload: {
   return api.post<AamOidcClientItem>('/aam/clients', payload)
 }
 
-export function updateAamClient(
-  clientId: string,
-  payload: Partial<AamOidcClientItem> & { rotate_secret?: boolean },
-) {
+export function updateAamClient(clientId: string, payload: Partial<AamOidcClientItem> & { rotate_secret?: boolean }) {
   return api.put<AamOidcClientItem>(`/aam/clients/${encodeURIComponent(clientId)}`, payload)
 }
 
@@ -131,11 +156,11 @@ export function deleteAamClient(clientId: string) {
 }
 
 export function listAamRbac() {
-  return api.get<{ items: AamRbacItem[] }>('/aam/rbac')
+  return api.get<{ enforced?: boolean; enforcement_note?: string; items: AamRbacItem[] }>('/aam/rbac')
 }
 
 export function saveAamRbac(items: AamRbacItem[]) {
-  return api.put<{ items: AamRbacItem[] }>('/aam/rbac', { items })
+  return api.put<{ enforced?: boolean; enforcement_note?: string; items: AamRbacItem[] }>('/aam/rbac', { items })
 }
 
 export function getAamPolicies() {
@@ -151,7 +176,10 @@ export function listAamKeys() {
 }
 
 export function rotateAamKey() {
-  return api.post<{ kid: string; algorithm: string; fingerprint_sha256: string; status: string }>('/aam/keys/rotate', {})
+  return api.post<{ kid: string; algorithm: string; fingerprint_sha256: string; status: string }>(
+    '/aam/keys/rotate',
+    {},
+  )
 }
 
 export function listAamSessions() {
@@ -165,16 +193,35 @@ export function revokeAamSession(sessionId: string) {
   )
 }
 
-export function issueAamTestToken(payload: {
-  client_id: string
-  username: string
-  role: string
-  ttl_minutes: number
-}) {
+export function issueAamTestToken(payload: { client_id: string; username: string; role: string; ttl_minutes: number }) {
   return api.post<{ access_token: string; session_id: string; expires_in: number }>('/aam/tokens/test-issue', payload)
 }
 
 export function listAamAudit(status?: string) {
   const qs = status ? `?status=${encodeURIComponent(status)}` : ''
   return api.get<{ items: AamAuditItem[] }>(`/aam/audit${qs}`)
+}
+
+export function verifyAamAuditChain() {
+  return api.get<AamAuditVerifyResult>('/aam/audit/verify')
+}
+
+export function getAamMfaStatus() {
+  return api.get<AamMfaStatus>('/aam/mfa/status')
+}
+
+export function enrollAamMfa() {
+  return api.post<{ username: string; secret: string; otpauth_uri: string }>('/aam/mfa/enroll', {})
+}
+
+export function verifyAamMfa(code: string) {
+  return api.post<{ ok: boolean; confirmed_at: string }>('/aam/mfa/verify', { code })
+}
+
+export function resetAamMfa(payload: { current_password?: string; username?: string }) {
+  return api.del<{ ok: boolean; username: string }>('/aam/mfa', { body: payload })
+}
+
+export function purgeAamDemo(confirm: boolean) {
+  return api.post<AamPurgeDemoResult>('/aam/maintenance/purge-demo', { confirm })
 }

@@ -125,11 +125,7 @@ function rawRequest(path: string, options: RequestOptions, absolute = false): Pr
   }
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
   const requestBody =
-    options.body === undefined
-      ? undefined
-      : isFormData
-        ? (options.body as FormData)
-        : JSON.stringify(options.body)
+    options.body === undefined ? undefined : isFormData ? (options.body as FormData) : JSON.stringify(options.body)
   return fetchWithTimeout(
     absolute ? path : `${API_BASE}${path}`,
     {

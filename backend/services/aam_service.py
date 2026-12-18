@@ -5,6 +5,7 @@ standard OAuth2 Authorization Code flow with PKCE and reads identity claims from
 the provider's userinfo endpoint. Endpoints may be configured explicitly or
 discovered from ``<issuer>/.well-known/openid-configuration``.
 """
+
 from __future__ import annotations
 
 import base64
@@ -13,11 +14,15 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 from typing import Any, Optional
 from urllib.parse import urlencode, urlsplit
 
 import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
@@ -32,6 +37,9 @@ _STATE_TTL_SECONDS = 300
 _ROLE_LEVEL = {"viewer": 1, "operator": 2, "admin": 3}
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
 _SAFE_CLAIMS_MAX = 512
+_JWKS_TTL_SECONDS = 300
+_JWKS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_JWKS_LOCK = threading.Lock()
 
 
 class AAMError(RuntimeError):
@@ -102,7 +110,10 @@ def get_aam_metadata() -> dict[str, str]:
         "userinfo_endpoint": settings.AAM_USERINFO_URL,
     }
     if all(explicit.values()):
-        return {key: _validate_url(value, key) for key, value in explicit.items()}
+        metadata = {key: _validate_url(value, key) for key, value in explicit.items()}
+        if settings.AAM_JWKS_URL:
+            metadata["jwks_uri"] = _validate_url(settings.AAM_JWKS_URL, "jwks_uri")
+        return metadata
     if not settings.AAM_ISSUER:
         raise AAMError("aam_config_invalid", "缺少 AAM 授权端点或 issuer")
     issuer = _validate_url(settings.AAM_ISSUER, "issuer").rstrip("/")
@@ -130,7 +141,11 @@ def get_aam_metadata() -> dict[str, str]:
     }
     if not all(metadata.values()):
         raise AAMError("aam_discovery_failed", "AAM discovery 缺少必要端点")
-    return {key: _validate_url(value, key) for key, value in metadata.items()}
+    resolved = {key: _validate_url(value, key) for key, value in metadata.items()}
+    jwks_uri = str(payload.get("jwks_uri") or "").strip() or settings.AAM_JWKS_URL
+    if jwks_uri:
+        resolved["jwks_uri"] = _validate_url(jwks_uri, "jwks_uri")
+    return resolved
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -240,7 +255,172 @@ def exchange_code(code: str, state_record: dict[str, Any]) -> dict[str, Any]:
         raise AAMError("aam_provider_unreachable", "AAM 服务暂时不可用") from exc
     if not isinstance(claims, dict):
         raise AAMError("aam_userinfo_failed", "AAM 用户信息格式不合法")
-    return claims
+    return {
+        "claims": claims,
+        "id_token": token_payload.get("id_token") if isinstance(token_payload, dict) else None,
+        "access_token": access_token,
+        "expires_in": token_payload.get("expires_in") if isinstance(token_payload, dict) else None,
+    }
+
+
+def _b64url_json(segment: str) -> dict[str, Any]:
+    try:
+        padding_len = "=" * (-len(segment) % 4)
+        value = base64.urlsafe_b64decode(segment + padding_len)
+        decoded = json.loads(value.decode("utf-8"))
+        if not isinstance(decoded, dict):
+            raise ValueError("not object")
+        return decoded
+    except Exception as exc:  # noqa: BLE001
+        raise AAMError("aam_claims_invalid", "AAM 令牌格式不合法") from exc
+
+
+def _resolve_jwks_uri(metadata: dict[str, str]) -> str:
+    if settings.AAM_JWKS_URL:
+        return _validate_url(settings.AAM_JWKS_URL, "jwks_uri")
+    if metadata.get("jwks_uri"):
+        return _validate_url(metadata["jwks_uri"], "jwks_uri")
+    if settings.AAM_ISSUER:
+        issuer = _validate_url(settings.AAM_ISSUER, "issuer").rstrip("/")
+        discovery_url = f"{issuer}/.well-known/openid-configuration"
+        try:
+            with _http_client() as client:
+                response = client.get(discovery_url, headers={"Accept": "application/json"})
+                if response.status_code != 200:
+                    raise AAMError("aam_jwks_failed", "AAM discovery 请求失败")
+                payload = response.json()
+        except AAMError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AAMError("aam_jwks_failed", "AAM discovery 请求失败") from exc
+        jwks_uri = str(payload.get("jwks_uri") or "").strip() if isinstance(payload, dict) else ""
+        if jwks_uri:
+            return _validate_url(jwks_uri, "jwks_uri")
+    raise AAMError("aam_jwks_failed", "缺少 AAM JWKS 地址")
+
+
+def _fetch_jwks(jwks_uri: str, *, force_refresh: bool = False) -> list[dict[str, Any]]:
+    now = time.time()
+    with _JWKS_LOCK:
+        cached = _JWKS_CACHE.get(jwks_uri)
+        if cached and not force_refresh and cached[0] > now:
+            return cached[1]
+        try:
+            with _http_client() as client:
+                response = client.get(jwks_uri, headers={"Accept": "application/json"})
+                if response.status_code != 200:
+                    raise AAMError("aam_jwks_failed", "AAM JWKS 请求失败")
+                payload = response.json()
+            keys = payload.get("keys") if isinstance(payload, dict) else None
+            if not isinstance(keys, list) or not keys:
+                raise AAMError("aam_jwks_failed", "AAM JWKS 响应格式不合法")
+            valid_keys = [k for k in keys if isinstance(k, dict) and k.get("kty") == "RSA"]
+            if not valid_keys:
+                raise AAMError("aam_jwks_failed", "AAM JWKS 缺少 RSA 公钥")
+        except AAMError:
+            # Do not cache failures; keep serving a previous unexpired cache only if not forced.
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[AAM] JWKS fetch failed: %s", type(exc).__name__)
+            raise AAMError("aam_jwks_failed", "AAM JWKS 请求失败") from exc
+        _JWKS_CACHE[jwks_uri] = (now + _JWKS_TTL_SECONDS, valid_keys)
+        return valid_keys
+
+
+def _rsa_key_from_jwk(jwk: dict[str, Any]) -> rsa.RSAPublicKey:
+    try:
+        n_raw = base64.urlsafe_b64decode(str(jwk["n"]) + "=" * (-len(str(jwk["n"])) % 4))
+        e_raw = base64.urlsafe_b64decode(str(jwk["e"]) + "=" * (-len(str(jwk["e"])) % 4))
+        return rsa.RSAPublicNumbers(int.from_bytes(e_raw, "big"), int.from_bytes(n_raw, "big")).public_key()
+    except Exception as exc:  # noqa: BLE001
+        raise AAMError("aam_jwks_failed", "AAM JWKS 公钥不合法") from exc
+
+
+def _expected_issuer(metadata: dict[str, str]) -> str:
+    if settings.AAM_ISSUER:
+        return settings.AAM_ISSUER.rstrip("/")
+    token_endpoint = metadata.get("token_endpoint", "")
+    parsed = urlsplit(token_endpoint)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    raise AAMError("aam_claims_invalid", "无法确定 AAM issuer")
+
+
+def _verify_rs256_token(token: str, state_record: dict[str, Any], metadata: dict[str, str]) -> dict[str, Any]:
+    try:
+        h_b64, p_b64, s_b64 = token.split(".")
+    except (AttributeError, ValueError) as exc:
+        raise AAMError("aam_claims_invalid", "AAM 令牌格式不合法") from exc
+    header = _b64url_json(h_b64)
+    if header.get("alg") != "RS256":
+        raise AAMError("aam_claims_invalid", "AAM 令牌签名算法不受支持")
+    kid = str(header.get("kid") or "")
+    if not kid:
+        raise AAMError("aam_claims_invalid", "AAM 令牌缺少 kid")
+    jwks_uri = _resolve_jwks_uri(metadata)
+    keys = _fetch_jwks(jwks_uri)
+    matching = [k for k in keys if str(k.get("kid") or "") == kid]
+    if not matching:
+        matching = [k for k in _fetch_jwks(jwks_uri, force_refresh=True) if str(k.get("kid") or "") == kid]
+    if len(matching) != 1:
+        raise AAMError("aam_claims_invalid", "AAM 令牌签名密钥未知")
+    try:
+        signature = base64.urlsafe_b64decode(s_b64 + "=" * (-len(s_b64) % 4))
+    except Exception as exc:  # noqa: BLE001
+        raise AAMError("aam_claims_invalid", "AAM 令牌签名不合法") from exc
+    try:
+        _rsa_key_from_jwk(matching[0]).verify(
+            signature, f"{h_b64}.{p_b64}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256()
+        )
+    except (InvalidSignature, ValueError, TypeError) as exc:
+        raise AAMError("aam_claims_invalid", "AAM 令牌签名校验失败") from exc
+    payload = _b64url_json(p_b64)
+    now = int(time.time())
+    try:
+        exp = int(payload.get("exp", 0))
+    except (TypeError, ValueError) as exc:
+        raise AAMError("aam_claims_invalid", "AAM 令牌过期时间不合法") from exc
+    if exp <= now:
+        raise AAMError("aam_claims_invalid", "AAM 令牌已过期")
+    expected_issuer = _expected_issuer(metadata)
+    if str(payload.get("iss") or "").rstrip("/") != expected_issuer:
+        raise AAMError("aam_claims_invalid", "AAM 令牌 issuer 不匹配")
+    aud = payload.get("aud")
+    audiences = aud if isinstance(aud, list) else [aud]
+    if settings.AAM_CLIENT_ID not in audiences:
+        raise AAMError("aam_claims_invalid", "AAM 令牌 aud 不匹配")
+    expected_nonce = state_record.get("nonce")
+    if not expected_nonce or payload.get("nonce") != expected_nonce:
+        raise AAMError("aam_claims_invalid", "AAM 令牌 nonce 不匹配")
+    return payload
+
+
+def _verify_id_token(claims: dict[str, Any], state_record: dict[str, Any], metadata: dict[str, str]) -> dict[str, Any]:
+    """Verify the OIDC id_token (or fall back to the RS256 access_token) and return its claims.
+
+    The returned payload always contains a verified ``sid``; any signature/issuer/
+    audience/nonce/expiry/JWKS failure is rejected (never trust-on-failure).
+    """
+    if not isinstance(claims, dict):
+        raise AAMError("aam_claims_invalid", "AAM 令牌响应不合法")
+    id_token = claims.get("id_token")
+    access_token = claims.get("access_token")
+    verified: Optional[dict[str, Any]] = None
+    if isinstance(id_token, str) and id_token:
+        verified = _verify_rs256_token(id_token, state_record, metadata)
+    if verified is None:
+        if not isinstance(access_token, str) or not access_token:
+            raise AAMError("aam_claims_invalid", "AAM 未返回可校验的令牌")
+        verified = _verify_rs256_token(access_token, state_record, metadata)
+    sid = verified.get("sid")
+    if not sid and isinstance(access_token, str) and access_token and access_token != id_token:
+        fallback = _verify_rs256_token(access_token, state_record, metadata)
+        sid = fallback.get("sid")
+        if sid:
+            verified = fallback
+    if not isinstance(sid, str) or not sid.strip():
+        raise AAMError("aam_claims_invalid", "AAM 令牌缺少会话标识 sid")
+    return verified
 
 
 def _claim_text(claims: dict[str, Any], name: str, max_length: int = _SAFE_CLAIMS_MAX) -> str:

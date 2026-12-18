@@ -38,9 +38,8 @@ export function topologyTooltip(params: TopologyTooltipParams, theme: 'light' | 
   if (params.dataType !== 'node' || !params.data) return ''
   const d = params.data
   const accent = resolveAccent(theme)
-  const hint = d.category === 2
-    ? `<div style="color:${accent};margin-top:4px;font-size:11px">点击查看节点时序监控 →</div>`
-    : ''
+  const hint =
+    d.category === 2 ? `<div style="color:${accent};margin-top:4px;font-size:11px">点击查看节点时序监控 →</div>` : ''
   const rawStatus = String(d.status ?? 'online')
   const statusText = STATUS_TEXT[rawStatus] ?? rawStatus.toUpperCase()
   return `<div style="font-weight:600;color:${accent}">${escapeHtml(d.name)}</div>

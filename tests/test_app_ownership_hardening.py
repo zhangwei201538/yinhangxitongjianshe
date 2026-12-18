@@ -293,7 +293,7 @@ def test_application_input_is_validated():
     with TestClient(app) as client:
         admin_headers = _login(client, *ADMIN)
 
-        for bad_code in (f"bad code {suffix}", f"-lead-{suffix}", f"a", f"非法{suffix}"):
+        for bad_code in (f"bad code {suffix}", f"-lead-{suffix}", "a", f"非法{suffix}"):
             resp = client.post(
                 "/api/v1/apps",
                 headers=admin_headers,

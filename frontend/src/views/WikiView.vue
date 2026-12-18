@@ -468,7 +468,9 @@ watch(categoryFilter, () => {
           <!-- Full-Text Search -->
           <form class="flex items-center gap-1.5" @submit.prevent="loadWikiTree()">
             <div class="relative flex-1">
-              <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+              <Search
+                class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle"
+              />
               <input
                 v-model="searchQuery"
                 type="search"
@@ -477,15 +479,8 @@ watch(categoryFilter, () => {
                 class="cyber-input w-full py-1.5 pl-8 pr-2.5 text-xs"
               />
             </div>
-            <button type="submit" data-testid="wiki-search-btn" class="btn btn-secondary btn-sm">
-              检索
-            </button>
-            <button
-              v-if="searchQuery"
-              type="button"
-              class="btn btn-ghost btn-sm"
-              @click="clearSearchAndReload"
-            >
+            <button type="submit" data-testid="wiki-search-btn" class="btn btn-secondary btn-sm">检索</button>
+            <button v-if="searchQuery" type="button" class="btn btn-ghost btn-sm" @click="clearSearchAndReload">
               清空
             </button>
           </form>
@@ -571,11 +566,7 @@ watch(categoryFilter, () => {
                 {{ editorMode === 'create' ? '新建业务 Wiki 文档' : `编辑文档：${selectedPage?.title}` }}
               </h3>
               <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  @click="showLivePreview = !showLivePreview"
-                >
+                <button type="button" class="btn btn-secondary btn-sm" @click="showLivePreview = !showLivePreview">
                   <Eye class="h-3.5 w-3.5" />
                   <span>{{ showLivePreview ? '隐藏实时预览' : '显示实时预览' }}</span>
                 </button>
@@ -605,7 +596,11 @@ watch(categoryFilter, () => {
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-ink-muted">文档分类</label>
-                <select v-model="editForm.category" data-testid="wiki-category-select" class="cyber-input w-full px-3 py-1.5 text-xs">
+                <select
+                  v-model="editForm.category"
+                  data-testid="wiki-category-select"
+                  class="cyber-input w-full px-3 py-1.5 text-xs"
+                >
                   <option v-for="cat in WIKI_CATEGORIES" :key="cat.value" :value="cat.value">
                     {{ cat.label }}
                   </option>
@@ -613,7 +608,11 @@ watch(categoryFilter, () => {
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-ink-muted">父级页面（可选）</label>
-                <select v-model="editForm.parent_id" data-testid="wiki-parent-select" class="cyber-input w-full px-3 py-1.5 text-xs">
+                <select
+                  v-model="editForm.parent_id"
+                  data-testid="wiki-parent-select"
+                  class="cyber-input w-full px-3 py-1.5 text-xs"
+                >
                   <option value="">（顶级文档）</option>
                   <option v-for="item in parentCandidatePages" :key="item.page.id" :value="item.page.id">
                     {{ '— '.repeat(item.depth) }}{{ item.page.title }}
@@ -670,15 +669,22 @@ watch(categoryFilter, () => {
             <div class="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
               <div>
                 <div class="flex flex-wrap items-center gap-2">
-                  <StatusBadge :tone="categoryTone(selectedPage.category)" :label="categoryLabel(selectedPage.category)" />
-                  <span class="tabular-mono rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-semibold text-ink-brand">
+                  <StatusBadge
+                    :tone="categoryTone(selectedPage.category)"
+                    :label="categoryLabel(selectedPage.category)"
+                  />
+                  <span
+                    class="tabular-mono rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-semibold text-ink-brand"
+                  >
                     v{{ selectedPage.version }}
                   </span>
                   <span class="tabular-mono text-[11px] text-ink-subtle">{{ selectedPage.slug }}</span>
                 </div>
                 <h2 class="mt-2 text-lg font-bold text-ink-strong">{{ selectedPage.title }}</h2>
                 <div class="mt-1 text-[11px] text-ink-muted">
-                  最近更新人：<span class="font-semibold text-ink-strong">{{ selectedPage.updated_by || 'system' }}</span>
+                  最近更新人：<span class="font-semibold text-ink-strong">{{
+                    selectedPage.updated_by || 'system'
+                  }}</span>
                   · 更新时间：<span class="tabular-mono">{{ fmtTime(selectedPage.updated_at) }}</span>
                 </div>
               </div>
@@ -756,7 +762,11 @@ watch(categoryFilter, () => {
             :key="ver.version"
             type="button"
             class="flex w-full flex-col rounded-control border p-2.5 text-left text-xs"
-            :class="previewVersion?.version === ver.version ? 'border-brand-600 bg-brand-600/10' : 'border-line bg-surface-raised hover:bg-surface-hover'"
+            :class="
+              previewVersion?.version === ver.version
+                ? 'border-brand-600 bg-brand-600/10'
+                : 'border-line bg-surface-raised hover:bg-surface-hover'
+            "
             @click="selectVersionPreview(ver)"
           >
             <div class="flex items-center justify-between">
@@ -770,7 +780,9 @@ watch(categoryFilter, () => {
         <div class="flex flex-col gap-2 md:col-span-8">
           <template v-if="previewVersion">
             <div class="flex items-center justify-between gap-2 border-b border-line pb-2">
-              <span class="text-xs font-semibold text-ink-strong">v{{ previewVersion.version }} · {{ previewVersion.title }}</span>
+              <span class="text-xs font-semibold text-ink-strong"
+                >v{{ previewVersion.version }} · {{ previewVersion.title }}</span
+              >
               <button
                 v-if="canWriteWiki && previewVersion.version !== selectedPage?.version"
                 type="button"

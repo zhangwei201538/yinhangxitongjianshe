@@ -105,12 +105,7 @@ async function submitCreateApp(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal
-    title="新增业务应用纳管向导"
-    width-class="max-w-2xl"
-    :close-on-overlay="false"
-    @close="emit('close')"
-  >
+  <BaseModal title="新增业务应用纳管向导" width-class="max-w-2xl" :close-on-overlay="false" @close="emit('close')">
     <form
       id="cmdb-create-app-form"
       data-testid="create-app-modal"

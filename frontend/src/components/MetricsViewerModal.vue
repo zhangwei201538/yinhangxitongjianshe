@@ -23,17 +23,16 @@ onMounted(async () => {
 <template>
   <BaseModal title="Prometheus 原始指标 (/metrics)" width-class="max-w-4xl" @close="emit('close')">
     <div v-if="loading" class="py-10 text-center text-ink-muted">正在加载鉴权指标...</div>
-    <div v-else-if="error" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger">
+    <div
+      v-else-if="error"
+      role="alert"
+      class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-status-danger"
+    >
       {{ error }}
     </div>
-    <pre
-      v-else
-      class="code-block max-h-[65vh] overflow-auto text-[11px] leading-relaxed"
-    >{{ content }}</pre>
+    <pre v-else class="code-block max-h-[65vh] overflow-auto text-[11px] leading-relaxed">{{ content }}</pre>
     <template #footer>
-      <button type="button" class="btn btn-secondary" @click="emit('close')">
-        关闭
-      </button>
+      <button type="button" class="btn btn-secondary" @click="emit('close')">关闭</button>
     </template>
   </BaseModal>
 </template>

@@ -77,12 +77,7 @@ async function submitEditApp(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal
-    title="编辑业务系统档案"
-    width-class="max-w-2xl"
-    :close-on-overlay="false"
-    @close="emit('close')"
-  >
+  <BaseModal title="编辑业务系统档案" width-class="max-w-2xl" :close-on-overlay="false" @close="emit('close')">
     <form id="app-edit-form" class="space-y-3 text-ink" @submit.prevent="submitEditApp">
       <ErrorBanner :message="errorMessage" />
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

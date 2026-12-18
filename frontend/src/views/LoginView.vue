@@ -22,9 +22,7 @@ function nextPath(): string {
   return safeNextPath(route.query.next)
 }
 
-const aamLoginHref = computed(
-  () => `/api/v1/auth/aam/login?next=${encodeURIComponent(nextPath())}`,
-)
+const aamLoginHref = computed(() => `/api/v1/auth/aam/login?next=${encodeURIComponent(nextPath())}`)
 
 const AAM_ERRORS: Record<string, string> = {
   aam_state_invalid: 'AAM 登录状态已失效，请重新发起登录',
@@ -112,7 +110,9 @@ function fillDemoAccount(username: string, password: string): void {
             :aria-describedby="errors.username ? 'login-username-error' : undefined"
           />
         </label>
-        <p v-if="errors.username" id="login-username-error" class="-mt-2 text-xs text-status-danger" role="alert">{{ errors.username }}</p>
+        <p v-if="errors.username" id="login-username-error" class="-mt-2 text-xs text-status-danger" role="alert">
+          {{ errors.username }}
+        </p>
         <label for="login-password" class="field-label">
           安全密码
           <input
@@ -127,8 +127,15 @@ function fillDemoAccount(username: string, password: string): void {
             :aria-describedby="errors.password ? 'login-password-error' : undefined"
           />
         </label>
-        <p v-if="errors.password" id="login-password-error" class="-mt-2 text-xs text-status-danger" role="alert">{{ errors.password }}</p>
-        <p v-if="loginError" id="login-form-error" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs leading-5 text-status-danger">
+        <p v-if="errors.password" id="login-password-error" class="-mt-2 text-xs text-status-danger" role="alert">
+          {{ errors.password }}
+        </p>
+        <p
+          v-if="loginError"
+          id="login-form-error"
+          role="alert"
+          class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 text-xs leading-5 text-status-danger"
+        >
           {{ loginError }}
         </p>
         <button type="submit" :disabled="loading" class="btn btn-primary w-full py-2.5 text-sm">
@@ -139,7 +146,13 @@ function fillDemoAccount(username: string, password: string): void {
       <div v-else class="info-callout mt-5 space-y-3">
         <p class="font-medium text-ink-strong">当前已启用 {{ auth.aamProviderName }} 强制登录</p>
         <p class="leading-5 text-ink-muted">本地口令登录已停用，请通过 AAM 统一身份验证进入系统。</p>
-        <p v-if="loginError" role="alert" class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 leading-5 text-status-danger">{{ loginError }}</p>
+        <p
+          v-if="loginError"
+          role="alert"
+          class="rounded-control border border-status-danger/40 bg-rose-500/10 px-3 py-2 leading-5 text-status-danger"
+        >
+          {{ loginError }}
+        </p>
       </div>
 
       <div v-if="auth.aamEnabled" class="mt-6 space-y-3 border-t border-line pt-5">
@@ -157,10 +170,11 @@ function fillDemoAccount(username: string, password: string): void {
       </div>
 
       <div v-if="auth.demoMode && auth.localLoginEnabled" class="mt-6 border-t border-line pt-4">
-        <div class="mb-2 text-xs text-ink-subtle">演示账号快速填充</div>
+        <div class="mb-2 text-xs text-ink-subtle">本地演示默认口令</div>
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn btn-secondary btn-sm" @click="fillDemoAccount('admin', 'admin123')">admin</button>
-          <button type="button" class="btn btn-secondary btn-sm" @click="fillDemoAccount('sre_ops', 'ops123456')">sre_ops</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="fillDemoAccount('admin', 'admin123')">
+            admin（本地演示默认口令）
+          </button>
         </div>
       </div>
     </section>

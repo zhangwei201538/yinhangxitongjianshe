@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from backend.core.database import SessionLocal
 from backend.core.security import hash_password
 from backend.main import app
-from backend.models.bank_platform import AppPermission, Application
+from backend.models.bank_platform import Application, AppPermission
 from backend.models.models import User
 
 PASSWORD = "Pass1234!"
@@ -267,7 +267,7 @@ def test_audit_rows_carry_app_id_and_audit_logs_can_filter_by_it():
             )
             assert resp.status_code == 201, resp.text
 
-        for app_id_x, code_x in ((app_id, code), (other_app_id, other_code)):
+        for app_id_x, _code_x in ((app_id, code), (other_app_id, other_code)):
             filtered = client.get(f"/api/v1/audit/logs?app_id={app_id_x}&module=REGISTRY", headers=admin)
             assert filtered.status_code == 200, filtered.text
             rows = filtered.json()
