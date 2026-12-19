@@ -17,6 +17,7 @@ from backend.core.config import settings
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, get_db, init_db
 from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
+from backend.itsm_hub.router import router as itsm_router
 from backend.models.models import User
 from backend.schemas.schemas import LoginRequest, TokenResponse
 from backend.services.seed_service import seed_initial_data
@@ -83,7 +84,7 @@ def console_login(req: LoginRequest, request: Request, response: Response, db: S
 
 app.include_router(auth_api.router, prefix=settings.API_PREFIX)
 # Pages that moved into AAM: user management, permission approval / "my grants", app picker, capabilities.
-for _router in (users.router, permissions.router, apps.router, system.router):
+for _router in (users.router, permissions.router, apps.router, system.router, itsm_router):
     app.include_router(_router, prefix=settings.API_PREFIX)
 
 

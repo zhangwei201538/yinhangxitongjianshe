@@ -1,4 +1,7 @@
 import { api } from '@/api/client'
+import type { SubsystemKey } from '@/config/subsystems'
+
+export type DataSourceStatus = 'live' | 'unavailable'
 
 export type InboxCategory = 'approval' | 'dual_control' | 'incident'
 
@@ -10,20 +13,20 @@ export interface InboxItem {
   priority: 'P1' | 'P2' | 'P3' | 'normal'
   app_code?: string
   env?: 'dev' | 'preprod' | 'prod'
-  subsystem: 'aam' | 'dev-release' | 'release-audit' | 'infra' | 'obs'
+  subsystem: SubsystemKey
   target_path: string
   resource_id?: string
   applicant?: string
   created_at: string
   read?: boolean
-  mock?: boolean
 }
 
 export interface InboxResponse {
   unread_count: number
   items: InboxItem[]
-  source?: 'live' | 'mock_fallback'
+  source?: DataSourceStatus
   message?: string
+  counts?: Record<string, number>
 }
 
 export type ChangeLevel = 'standard' | 'major' | 'emergency'
@@ -33,9 +36,11 @@ export type ChangeStatus =
 export interface ChangeApprovalRecord {
   id?: number
   stage: string
+  level?: number
   approver: string
   decision: 'approved' | 'rejected' | 'pending'
   comment: string
+  aam_verified?: boolean
   approval_token_ref?: string
   decided_at: string | null
 }
@@ -44,9 +49,10 @@ export interface ChangeRequestItem {
   id: number
   cr_number: string
   title: string
+  description?: string
   app_code: string
   app_tier: 'A' | 'B' | 'C' | string
-  env: 'dev' | 'preprod' | 'prod'
+  env?: 'dev' | 'preprod' | 'prod'
   change_level: ChangeLevel
   status: ChangeStatus
   impact_summary: string
@@ -55,25 +61,30 @@ export interface ChangeRequestItem {
   planned_window_end: string
   freeze_exemption_ref?: string
   requester: string
+  cab_approvers: string[]
+  dual_approval_required: boolean
+  required_approvals: number
   cab_approvals: ChangeApprovalRecord[]
-  pvt_result?: 'passed' | 'failed' | 'pending' | string
+  pvt_result?: 'passed' | 'failed' | 'rolled_back' | string
   pvt_note?: string
   pvt_verified_by?: string
+  pvt_verified_at?: string | null
   created_at: string
   updated_at?: string
 }
 
 export interface ChangeRequestCreatePayload {
   title: string
+  description?: string
   app_code: string
   app_tier: 'A' | 'B' | 'C'
-  env: 'dev' | 'preprod' | 'prod'
   change_level: ChangeLevel
   impact_summary: string
   rollback_plan: string
-  planned_window_start: string
-  planned_window_end: string
+  planned_window_start?: string
+  planned_window_end?: string
   freeze_exemption_ref?: string
+  cab_approvers: string[]
 }
 
 export interface ActionItemRecord {
@@ -84,210 +95,428 @@ export interface ActionItemRecord {
   status: 'open' | 'in_progress' | 'done'
 }
 
+export type RegulatoryReportStatus = 'reported' | 'not_recorded'
+
 export interface MajorIncidentReportItem {
   id: number
   incident_code: string
   title: string
-  severity: 'P1' | 'P2' | string
-  status: 'investigating' | 'mitigated' | 'resolved' | 'closed'
+  severity: 'P1' | 'P2' | 'P3' | 'P4' | string
+  status: 'open' | 'investigating' | 'reported' | 'correcting' | 'closed' | string
   affected_systems: string[]
+  impact_scope?: string
   commander: string
-  regulatory_report_status: 'pending' | 'submitted' | 'not_required' | 'unconfigured'
-  regulatory_deadline?: string
+  regulatory_report?: string
+  regulatory_report_status: RegulatoryReportStatus
+  regulatory_deadline?: string | null
   started_at: string
   rca_summary: string
   action_items: ActionItemRecord[]
 }
 
-export const FALLBACK_INBOX_ITEMS: InboxItem[] = [
-  {
-    id: 'mock-cr-2026-042',
-    category: 'approval',
-    title: 'CR-2026-0042 核心账务 v3.2.0 生产变更待 CAB 会签',
-    subtitle: '重大变更 · 核心 A 级 · 需双人复核令牌（契约示例）',
-    priority: 'P1',
-    app_code: 'CBS',
-    env: 'prod',
-    subsystem: 'release-audit',
-    target_path: '/?tab=itsm&cr=CR-2026-0042',
-    resource_id: 'CR-2026-0042',
-    applicant: 'chenyu.cs',
-    created_at: '2026-12-19T08:30:00Z',
-    read: false,
-    mock: true,
-  },
-  {
-    id: 'mock-dc-9001',
-    category: 'dual_control',
-    title: '双人复核：生产数据库参数调优（prod-core-db-01）',
-    subtitle: '待第二复核人验证密码/TOTP 后签发令牌（契约示例）',
-    priority: 'P2',
-    app_code: 'CBS',
-    env: 'prod',
-    subsystem: 'aam',
-    target_path: '/?tab=audit',
-    resource_id: 'prod-core-db-01',
-    applicant: 'ops_li',
-    created_at: '2026-12-19T09:00:00Z',
-    read: false,
-    mock: true,
-  },
-  {
-    id: 'mock-inc-108',
-    category: 'incident',
-    title: 'INC-2026-0108 支付清算网关 P99 延迟突破阈值告警',
-    subtitle: '待主值班认领并确认处置进展（契约示例）',
-    priority: 'P1',
-    app_code: 'PCC',
-    env: 'prod',
-    subsystem: 'obs',
-    target_path: '/?tab=incident',
-    resource_id: 'INC-2026-0108',
-    created_at: '2026-12-19T09:15:00Z',
-    read: false,
-    mock: true,
-  },
+interface BackendChangeApproval {
+  id?: number
+  change_id?: number
+  approver?: string
+  level?: number
+  decision?: string
+  comment?: string
+  aam_verified?: boolean
+  decided_at?: string | null
+  created_at?: string | null
+}
+
+interface BackendChangeRequest {
+  id: number
+  change_no?: string
+  title?: string
+  description?: string
+  change_type?: string
+  application_id?: number | null
+  application?: string
+  system_tier?: string
+  system_classification?: string
+  impact_scope?: string
+  rollback_plan?: string
+  planned_start?: string | null
+  planned_end?: string | null
+  status?: string
+  applicant?: string
+  cab_approvers?: string[]
+  dual_approval_required?: boolean
+  required_approvals?: number
+  emergency_exemption_no?: string
+  emergency_exemption_note?: string
+  pvt_result?: string
+  pvt_summary?: string
+  pvt_verified_by?: string | null
+  pvt_verified_at?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  approvals?: BackendChangeApproval[]
+}
+
+interface BackendActionItem {
+  id?: number | string
+  title?: string
+  owner?: string
+  due_date?: string
+  status?: string
+}
+
+interface BackendMajorIncident {
+  id: number
+  incident_no?: string
+  title?: string
+  severity?: string
+  application?: string
+  summary?: string
+  impact_scope?: string
+  regulatory_report?: string
+  root_cause?: string
+  rca?: string
+  action_items?: BackendActionItem[]
+  status?: string
+  detected_at?: string | null
+  created_by?: string | null
+}
+
+interface BackendInboxItem {
+  id: string
+  type?: string
+  source?: string
+  entity_id?: number | string
+  approval_id?: number
+  title?: string
+  description?: string
+  priority?: string
+  status?: string
+  created_at?: string | null
+  link?: string
+  actions?: string[]
+}
+
+interface BackendInboxResponse {
+  generated_at?: string
+  user?: string
+  counts?: Record<string, number>
+  items?: BackendInboxItem[]
+}
+
+const VALID_CHANGE_LEVELS = new Set<ChangeLevel>(['standard', 'major', 'emergency'])
+const VALID_CHANGE_STATUSES = new Set<ChangeStatus>([
+  'draft',
+  'pending_cab',
+  'approved',
+  'executing',
+  'pvt_pending',
+  'closed',
+  'rolled_back',
+  'rejected',
+])
+const VALID_PRIORITIES = new Set<InboxItem['priority']>(['P1', 'P2', 'P3', 'normal'])
+
+const LINK_PREFIX_TO_SUBSYSTEM: ReadonlyArray<[string, SubsystemKey]> = [
+  ['/aam', 'aam'],
+  ['/dev-release', 'dev-release'],
+  ['/release-audit', 'release-audit'],
+  ['/infra', 'infra'],
+  ['/obs', 'obs'],
 ]
 
-export const FALLBACK_CHANGES: ChangeRequestItem[] = [
-  {
-    id: 1,
-    cr_number: 'CR-2026-0042',
-    title: '核心账务日终批量调度参数优化',
-    app_code: 'CBS',
-    app_tier: 'A',
-    env: 'prod',
-    change_level: 'major',
-    status: 'pending_cab',
-    impact_summary: '影响夜间 01:00-01:20 批量作业吞吐，联机交易无中断。',
-    rollback_plan: '恢复上一版本配置基线并重启批处理节点，预计回退耗时 5 分钟。',
-    planned_window_start: '2026-12-20T01:00:00Z',
-    planned_window_end: '2026-12-20T02:00:00Z',
-    requester: 'chenyu.cs',
-    cab_approvals: [
-      {
-        stage: 'QA 复核',
-        approver: 'zhoumin',
-        decision: 'approved',
-        comment: '预演压测通过，回退脚本已验证',
-        approval_token_ref: 'dc_demo_ref',
-        decided_at: '2026-12-19T07:50:00Z',
-      },
-      {
-        stage: 'CAB 终审',
-        approver: '待指派',
-        decision: 'pending',
-        comment: '',
-        decided_at: null,
-      },
-    ],
-    pvt_result: 'pending',
-    created_at: '2026-12-19T06:00:00Z',
-  },
-]
+const SOURCE_TO_SUBSYSTEM: Record<string, SubsystemKey> = {
+  aam: 'aam',
+  'dev-release': 'dev-release',
+  'release-audit': 'release-audit',
+  infra: 'infra',
+  alerting: 'infra',
+  obs: 'obs',
+  itsm: 'release-audit',
+}
 
-export const FALLBACK_MAJOR_INCIDENTS: MajorIncidentReportItem[] = [
-  {
-    id: 1,
-    incident_code: 'INC-2026-0108',
-    title: '支付清算前置网关短时超时抖动（契约示例）',
-    severity: 'P1',
-    status: 'investigating',
-    affected_systems: ['PCC', 'OPENAPI'],
-    commander: '王值班',
-    regulatory_report_status: 'pending',
-    regulatory_deadline: '2026-12-19T11:15:00Z',
-    started_at: '2026-12-19T09:12:00Z',
-    rca_summary: '待后端 ITSM 重大故障接口接入后展示真实根因分析记录。',
-    action_items: [
-      {
-        id: 'AI-1',
-        title: '核查上游连接池上限与限流阈值',
-        owner: '支付运维组',
-        due_date: '2026-12-21',
-        status: 'in_progress',
-      },
-      {
-        id: 'AI-2',
-        title: '补充慢调用自动摘除回归用例',
-        owner: '质量保障部',
-        due_date: '2026-12-24',
-        status: 'open',
-      },
-    ],
-  },
-]
+function unwrapItem<T>(res: { item?: T } | T): T {
+  if (res && typeof res === 'object' && 'item' in res && (res as { item?: T }).item) {
+    return (res as { item: T }).item
+  }
+  return res as T
+}
+
+function toIsoUtcOrUndefined(raw?: string): string | undefined {
+  const value = (raw || '').trim()
+  if (!value) return undefined
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return value
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
+}
+
+function errorText(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return `${fallback}：${err.message}`
+  return fallback
+}
+
+function mapApproval(raw: BackendChangeApproval): ChangeApprovalRecord {
+  const decision = raw.decision === 'approved' || raw.decision === 'rejected' ? raw.decision : 'pending'
+  const verified = Boolean(raw.aam_verified)
+  return {
+    id: raw.id,
+    level: raw.level,
+    stage: typeof raw.level === 'number' ? `第 ${raw.level} 级会签` : 'CAB 会签',
+    approver: raw.approver || '',
+    decision,
+    comment: raw.comment || '',
+    aam_verified: verified,
+    approval_token_ref: verified ? '已核验' : '',
+    decided_at: raw.decided_at ?? null,
+  }
+}
+
+export function mapBackendChange(raw: BackendChangeRequest): ChangeRequestItem {
+  const levelRaw = String(raw.change_type || 'standard').toLowerCase() as ChangeLevel
+  const statusRaw = String(raw.status || 'draft').toLowerCase() as ChangeStatus
+  return {
+    id: Number(raw.id),
+    cr_number: raw.change_no || '',
+    title: raw.title || '',
+    description: raw.description || '',
+    app_code: raw.application || '',
+    app_tier: raw.system_tier || '',
+    change_level: VALID_CHANGE_LEVELS.has(levelRaw) ? levelRaw : 'standard',
+    status: VALID_CHANGE_STATUSES.has(statusRaw) ? statusRaw : 'draft',
+    impact_summary: raw.impact_scope || '',
+    rollback_plan: raw.rollback_plan || '',
+    planned_window_start: raw.planned_start || '',
+    planned_window_end: raw.planned_end || '',
+    freeze_exemption_ref: raw.emergency_exemption_no || '',
+    requester: raw.applicant || '',
+    cab_approvers: Array.isArray(raw.cab_approvers) ? raw.cab_approvers.map(String) : [],
+    dual_approval_required: Boolean(raw.dual_approval_required),
+    required_approvals: typeof raw.required_approvals === 'number' ? raw.required_approvals : 1,
+    cab_approvals: Array.isArray(raw.approvals) ? raw.approvals.map(mapApproval) : [],
+    pvt_result: raw.pvt_result || undefined,
+    pvt_note: raw.pvt_summary || '',
+    pvt_verified_by: raw.pvt_verified_by || undefined,
+    pvt_verified_at: raw.pvt_verified_at ?? null,
+    created_at: raw.created_at || '',
+    updated_at: raw.updated_at ?? undefined,
+  }
+}
+
+export function mapBackendIncident(raw: BackendMajorIncident): MajorIncidentReportItem {
+  const regulatoryReport = (raw.regulatory_report || '').trim()
+  const application = (raw.application || '').trim()
+  const actions: ActionItemRecord[] = Array.isArray(raw.action_items)
+    ? raw.action_items.map((item, idx) => {
+        const s = String(item.status || 'open').toLowerCase()
+        const status: ActionItemRecord['status'] =
+          s === 'closed' ? 'done' : s === 'in_progress' ? 'in_progress' : 'open'
+        return {
+          id: String(item.id ?? idx + 1),
+          title: item.title || '',
+          owner: item.owner || '',
+          due_date: item.due_date || '',
+          status,
+        }
+      })
+    : []
+  return {
+    id: Number(raw.id),
+    incident_code: raw.incident_no || '',
+    title: raw.title || '',
+    severity: raw.severity || '',
+    status: raw.status || 'open',
+    affected_systems: application ? [application] : [],
+    impact_scope: raw.impact_scope || '',
+    commander: raw.created_by || '',
+    regulatory_report: regulatoryReport,
+    regulatory_report_status: regulatoryReport ? 'reported' : 'not_recorded',
+    regulatory_deadline: null,
+    started_at: raw.detected_at || '',
+    rca_summary: (raw.root_cause || '').trim() || (raw.rca || '').trim(),
+    action_items: actions,
+  }
+}
+
+function mapInboxCategory(rawType?: string): InboxCategory {
+  if (rawType === 'dual_control') return 'dual_control'
+  if (rawType === 'change_approval' || rawType === 'permission_request' || rawType === 'release_approval') {
+    return 'approval'
+  }
+  return 'incident'
+}
+
+function deriveInboxSubsystem(link: string, source?: string): SubsystemKey {
+  for (const [prefix, key] of LINK_PREFIX_TO_SUBSYSTEM) {
+    if (link === prefix || link.startsWith(`${prefix}/`) || link.startsWith(`${prefix}?`)) return key
+  }
+  if (source && SOURCE_TO_SUBSYSTEM[source]) return SOURCE_TO_SUBSYSTEM[source]
+  return 'release-audit'
+}
+
+function stripSubsystemPrefix(link: string): string {
+  for (const [prefix] of LINK_PREFIX_TO_SUBSYSTEM) {
+    if (link === prefix) return '/'
+    if (link.startsWith(`${prefix}/`) || link.startsWith(`${prefix}?`)) {
+      const rest = link.slice(prefix.length)
+      return rest.startsWith('/') ? rest || '/' : `/${rest}`
+    }
+  }
+  return link
+}
+
+export function mapBackendInboxItem(raw: BackendInboxItem): InboxItem {
+  const safeLink =
+    typeof raw.link === 'string' && raw.link.startsWith('/') && !raw.link.startsWith('//') ? raw.link : '/'
+  const priorityRaw = String(raw.priority || '').trim() as InboxItem['priority']
+  return {
+    id: String(raw.id),
+    category: mapInboxCategory(raw.type),
+    title: raw.title || '',
+    subtitle: raw.description || '',
+    priority: VALID_PRIORITIES.has(priorityRaw) ? priorityRaw : 'normal',
+    subsystem: deriveInboxSubsystem(safeLink, raw.source),
+    // Backend links carry the subsystem prefix (e.g. /release-audit?tab=itsm); each standalone
+    // app serves its SPA at "/", and its catch-all redirect would drop the query string.
+    target_path: stripSubsystemPrefix(safeLink),
+    resource_id: raw.entity_id !== undefined && raw.entity_id !== null ? String(raw.entity_id) : undefined,
+    created_at: raw.created_at || '',
+    read: false,
+  }
+}
 
 export async function fetchUnifiedInbox(): Promise<InboxResponse> {
   try {
-    const res = await api.get<InboxResponse>('/itsm/inbox', { timeoutMs: 6000 })
-    const items = Array.isArray(res.items) ? res.items : []
+    const res = await api.get<BackendInboxResponse>('/itsm/inbox', { timeoutMs: 6000 })
+    const items = Array.isArray(res.items) ? res.items.map(mapBackendInboxItem) : []
     return {
-      unread_count: typeof res.unread_count === 'number' ? res.unread_count : items.filter((i) => !i.read).length,
+      unread_count: items.filter((i) => !i.read).length,
       items,
+      counts: res.counts,
       source: 'live',
     }
-  } catch {
+  } catch (err) {
     return {
-      unread_count: FALLBACK_INBOX_ITEMS.filter((i) => !i.read).length,
-      items: FALLBACK_INBOX_ITEMS.map((item) => ({ ...item })),
-      source: 'mock_fallback',
-      message: '未接入：/api/v1/itsm/inbox 暂不可用，当前展示契约示例数据（非真实待办）',
+      unread_count: 0,
+      items: [],
+      source: 'unavailable',
+      message: errorText(err, '未接入：/api/v1/itsm/inbox 暂不可用'),
     }
   }
 }
 
 export async function listChangeRequests(): Promise<{
   items: ChangeRequestItem[]
-  source: 'live' | 'mock_fallback'
+  source: DataSourceStatus
   message?: string
 }> {
   try {
-    const res = await api.get<{ items?: ChangeRequestItem[] } | ChangeRequestItem[]>('/itsm/changes', {
+    const res = await api.get<{ items?: BackendChangeRequest[] } | BackendChangeRequest[]>('/itsm/changes', {
       timeoutMs: 6000,
     })
-    const items = Array.isArray(res) ? res : Array.isArray(res.items) ? res.items : []
-    return { items, source: 'live' }
-  } catch {
+    const rows = Array.isArray(res) ? res : Array.isArray(res.items) ? res.items : []
+    return { items: rows.map(mapBackendChange), source: 'live' }
+  } catch (err) {
     return {
-      items: FALLBACK_CHANGES.map((item) => ({ ...item, cab_approvals: [...item.cab_approvals] })),
-      source: 'mock_fallback',
-      message: '未接入：/api/v1/itsm/changes 暂不可用，当前为本地契约演示模式，提交仅做前端校验。',
+      items: [],
+      source: 'unavailable',
+      message: errorText(err, '未接入：/api/v1/itsm/changes 暂不可用'),
     }
   }
 }
 
-export function createChangeRequest(payload: ChangeRequestCreatePayload) {
-  return api.post<ChangeRequestItem>('/itsm/changes', payload)
+export async function createChangeRequest(payload: ChangeRequestCreatePayload): Promise<ChangeRequestItem> {
+  const body: Record<string, unknown> = {
+    title: payload.title.trim(),
+    application: payload.app_code.trim(),
+    system_tier: payload.app_tier,
+    change_type: payload.change_level,
+    impact_scope: payload.impact_summary.trim(),
+    rollback_plan: payload.rollback_plan.trim(),
+    cab_approvers: Array.from(new Set((payload.cab_approvers || []).map((s) => s.trim()).filter(Boolean))),
+    emergency_exemption_no: (payload.freeze_exemption_ref || '').trim(),
+  }
+  if (payload.description?.trim()) body.description = payload.description.trim()
+  const plannedStart = toIsoUtcOrUndefined(payload.planned_window_start)
+  const plannedEnd = toIsoUtcOrUndefined(payload.planned_window_end)
+  if (plannedStart) body.planned_start = plannedStart
+  if (plannedEnd) body.planned_end = plannedEnd
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>('/itsm/changes', body)
+  return mapBackendChange(unwrapItem(res))
 }
 
-export function approveChangeRequest(
+export async function submitChangeRequest(crId: number): Promise<ChangeRequestItem> {
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/submit`, {})
+  return mapBackendChange(unwrapItem(res))
+}
+
+export async function approveChangeRequest(
   crId: number,
-  payload: { decision: 'approved' | 'rejected'; comment: string; approval_token?: string },
-) {
-  return api.post<ChangeRequestItem>(`/itsm/changes/${crId}/approve`, payload)
+  payload: { comment: string; approval_token?: string },
+): Promise<ChangeRequestItem> {
+  const body: { comment: string; approval_token?: string } = { comment: payload.comment.trim() }
+  if (payload.approval_token) body.approval_token = payload.approval_token
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(
+    `/itsm/changes/${crId}/approve`,
+    body,
+  )
+  return mapBackendChange(unwrapItem(res))
 }
 
-export function closeChangeRequestPvt(crId: number, payload: { pvt_result: 'passed' | 'failed'; pvt_note: string }) {
-  return api.post<ChangeRequestItem>(`/itsm/changes/${crId}/pvt-close`, payload)
+export async function rejectChangeRequest(crId: number, payload: { comment: string }): Promise<ChangeRequestItem> {
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/reject`, {
+    comment: payload.comment.trim(),
+  })
+  return mapBackendChange(unwrapItem(res))
+}
+
+export async function executeChangeRequest(crId: number): Promise<ChangeRequestItem> {
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/execute`, {})
+  return mapBackendChange(unwrapItem(res))
+}
+
+export async function startPvtChangeRequest(crId: number): Promise<ChangeRequestItem> {
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(
+    `/itsm/changes/${crId}/start-pvt`,
+    {},
+  )
+  return mapBackendChange(unwrapItem(res))
+}
+
+export async function closeChangeRequestPvt(
+  crId: number,
+  payload: { result: 'passed' | 'failed'; summary: string; approval_token?: string },
+): Promise<ChangeRequestItem> {
+  const body: { result: 'passed' | 'failed'; summary: string; approval_token?: string } = {
+    result: payload.result,
+    summary: payload.summary.trim(),
+  }
+  if (payload.approval_token) body.approval_token = payload.approval_token
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/pvt`, body)
+  return mapBackendChange(unwrapItem(res))
+}
+
+export async function rollbackChangeRequest(crId: number, payload: { reason: string }): Promise<ChangeRequestItem> {
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/rollback`, {
+    reason: payload.reason.trim(),
+  })
+  return mapBackendChange(unwrapItem(res))
 }
 
 export async function listMajorIncidents(): Promise<{
   items: MajorIncidentReportItem[]
-  source: 'live' | 'mock_fallback'
+  source: DataSourceStatus
   message?: string
 }> {
   try {
-    const res = await api.get<{ items?: MajorIncidentReportItem[] } | MajorIncidentReportItem[]>('/itsm/incidents', {
+    const res = await api.get<{ items?: BackendMajorIncident[] } | BackendMajorIncident[]>('/itsm/incidents', {
       timeoutMs: 6000,
     })
-    const items = Array.isArray(res) ? res : Array.isArray(res.items) ? res.items : []
-    return { items, source: 'live' }
-  } catch {
+    const rows = Array.isArray(res) ? res : Array.isArray(res.items) ? res.items : []
+    return { items: rows.map(mapBackendIncident), source: 'live' }
+  } catch (err) {
     return {
-      items: FALLBACK_MAJOR_INCIDENTS.map((item) => ({ ...item, action_items: [...item.action_items] })),
-      source: 'mock_fallback',
-      message: '未接入：/api/v1/itsm/incidents 暂不可用，当前展示重大故障契约示例。',
+      items: [],
+      source: 'unavailable',
+      message: errorText(err, '未接入：/api/v1/itsm/incidents 暂不可用'),
     }
   }
 }

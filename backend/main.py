@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, compliance, dashboard, directory, observability, paas, packages, pam, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
+from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, compliance, dashboard, directory, metrics, observability, paas, packages, pam, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
 from backend.aam_portal.router import aam_api_router, oidc_router
 from backend.infra_ops.router import router as infra_ops_router
 from backend.itsm_hub.router import router as itsm_router
@@ -310,6 +310,7 @@ app.include_router(obs_collab_router, prefix=settings.API_PREFIX)
 app.include_router(itsm_router, prefix=settings.API_PREFIX)
 app.include_router(pam.router, prefix=settings.API_PREFIX)
 app.include_router(qa_gate_router, prefix=settings.API_PREFIX)
+app.include_router(metrics.router, prefix=settings.API_PREFIX)
 app.include_router(directory.router, prefix=settings.API_PREFIX)
 app.include_router(compliance.router, prefix=settings.API_PREFIX)
 

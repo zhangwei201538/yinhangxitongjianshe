@@ -122,41 +122,17 @@ export function buildEmptyJourneyStages(): ReleaseJourneyStage[] {
   ]
 }
 
+function errorText(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return `${fallback}（${err.message}）`
+  return fallback
+}
+
 export async function fetchExecutiveMetrics(): Promise<ExecutiveMetricsResponse> {
-  // Prefer dedicated executive endpoint when backend exposes it.
+  // Rely exclusively on the backend aggregation endpoint; never probe nonexistent same-origin paths.
   try {
     const res = await api.get<ExecutiveMetricsResponse>('/metrics/executive', { timeoutMs: 6000 })
     return { ...res, source: res.source ?? 'live' }
-  } catch {
-    // Gracefully compose any genuinely live compliance signals without inventing missing metrics.
-    const [infraOv, aamAudit, bizAudit, freeze] = await Promise.allSettled([
-      api.get<{ key_alerts?: number }>('/infra/overview', { timeoutMs: 4000 }),
-      api.get<{ ok?: boolean }>('/aam/audit/verify', { timeoutMs: 4000 }),
-      api.get<{ ok?: boolean }>('/audit/verify', { timeoutMs: 4000 }),
-      api.get<{ active?: boolean; name?: string }>('/release/freeze/status', { timeoutMs: 4000 }),
-    ])
-
-    const compliance: ComplianceHealthMetrics = {
-      unconfirmed_ssh_hosts:
-        infraOv.status === 'fulfilled' && typeof infraOv.value.key_alerts === 'number'
-          ? infraOv.value.key_alerts
-          : null,
-      overdue_password_users: null,
-      freeze_window_active:
-        freeze.status === 'fulfilled' && typeof freeze.value.active === 'boolean' ? freeze.value.active : null,
-      freeze_window_name: freeze.status === 'fulfilled' && freeze.value.name ? freeze.value.name : '',
-      aam_audit_chain_ok:
-        aamAudit.status === 'fulfilled' && typeof aamAudit.value.ok === 'boolean' ? aamAudit.value.ok : null,
-      business_audit_chain_ok:
-        bizAudit.status === 'fulfilled' && typeof bizAudit.value.ok === 'boolean' ? bizAudit.value.ok : null,
-    }
-
-    const hasAnyCompliance =
-      compliance.unconfirmed_ssh_hosts !== null ||
-      compliance.freeze_window_active !== null ||
-      compliance.aam_audit_chain_ok !== null ||
-      compliance.business_audit_chain_ok !== null
-
+  } catch (err) {
     return {
       dora: {
         deploy_frequency_per_week: null,
@@ -192,9 +168,19 @@ export async function fetchExecutiveMetrics(): Promise<ExecutiveMetricsResponse>
           status: 'unconfigured',
         },
       ],
-      compliance,
-      source: hasAnyCompliance ? 'partial' : 'unconfigured',
-      message: 'DORA 指标与 SLA 汇总接口（/api/v1/metrics/executive）暂未接入；未采集项明确展示“未采集 / 待校验”。',
+      compliance: {
+        unconfirmed_ssh_hosts: null,
+        overdue_password_users: null,
+        freeze_window_active: null,
+        freeze_window_name: '',
+        aam_audit_chain_ok: null,
+        business_audit_chain_ok: null,
+      },
+      source: 'unconfigured',
+      message: errorText(
+        err,
+        '未接入：DORA 指标与 SLA 汇总接口（/api/v1/metrics/executive）暂不可用，未采集项明确展示“未采集 / 待校验”',
+      ),
     }
   }
 }
@@ -206,19 +192,24 @@ export async function fetchReleaseJourneys(appCode?: string): Promise<{
 }> {
   const qs = appCode ? `?app_code=${encodeURIComponent(appCode)}` : ''
   try {
-    const res = await api.get<{ items?: ReleaseJourneyItem[] } | ReleaseJourneyItem[]>(
+    const res = await api.get<{ items?: ReleaseJourneyItem[]; message?: string } | ReleaseJourneyItem[]>(
       `/metrics/release-journey${qs}`,
       {
         timeoutMs: 6000,
       },
     )
     const items = Array.isArray(res) ? res : Array.isArray(res.items) ? res.items : []
-    return { items, source: 'live' }
-  } catch {
+    const backendMessage = !Array.isArray(res) && typeof res.message === 'string' ? res.message : undefined
+    return {
+      items,
+      source: items.length > 0 ? 'live' : 'unconfigured',
+      message: items.length > 0 ? backendMessage : backendMessage || '未采集：当前暂无可展示的版本发布全景记录。',
+    }
+  } catch (err) {
     return {
       items: [],
       source: 'unconfigured',
-      message: '未接入：/api/v1/metrics/release-journey 暂不可用，以下展示标准 6 阶段发布全景占位（待接入）。',
+      message: errorText(err, '未接入：/api/v1/metrics/release-journey 暂不可用，以下展示标准 6 阶段发布全景占位'),
     }
   }
 }

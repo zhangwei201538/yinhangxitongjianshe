@@ -123,3 +123,48 @@ def _preserve_demo_operator_state():
             db.commit()
     finally:
         db.close()
+
+
+@pytest.fixture
+def isolated_api_factory(tmp_path):
+    """Build an in-process FastAPI app on a brand-new migrated SQLite file (never the shared DB)."""
+    from fastapi import FastAPI
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.api import auth
+    from backend.core.config import settings
+    from backend.core.database import Base, get_db
+    from backend.main import app as _registered_routers  # noqa: F401 - registers every ORM model on Base
+
+    engines = []
+
+    def _factory(*routers):
+        index = len(engines)
+        db_path = tmp_path / f"isolated_api_{index}.db"
+        engine = create_engine(
+            f"sqlite:///{db_path.as_posix()}",
+            connect_args={"check_same_thread": False},
+        )
+        Base.metadata.create_all(bind=engine)
+        session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        engines.append(engine)
+
+        def _override_get_db():
+            db = session_local()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        instance = FastAPI()
+        instance.include_router(auth.router, prefix=settings.API_PREFIX)
+        for router in routers:
+            instance.include_router(router, prefix=settings.API_PREFIX)
+        instance.dependency_overrides[get_db] = _override_get_db
+        instance.state.test_session = session_local
+        return instance, session_local
+
+    yield _factory
+    for engine in engines:
+        engine.dispose()

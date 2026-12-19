@@ -17,6 +17,7 @@ from backend.api import (
     cmdb,
     collaborations,
     dashboard,
+    metrics,
     observability,
     permissions,
     pipelines,
@@ -29,6 +30,7 @@ from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
 from backend.core.spa_static import readiness_response
 from backend.core.state_store import state_backend_is_shared
+from backend.itsm_hub.router import router as itsm_router
 from backend.models.models import User
 from backend.obs_collab.router import router as obs_router
 from backend.obs_collab.seed import seed_obs_demo
@@ -95,6 +97,7 @@ def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
     install_correlation_middleware(instance)
     instance.include_router(auth.router, prefix=settings.API_PREFIX)
     instance.include_router(obs_router, prefix=settings.API_PREFIX)
+    instance.include_router(itsm_router, prefix=settings.API_PREFIX)
     # 旧总览 / 监控协同 / 业务 Wiki / 告警与可观测页面所需路由（含 logs WebSocket）。
     for router in (
         dashboard.router,
@@ -108,6 +111,7 @@ def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
         pipelines.router,
         cmdb.router,
         system.router,
+        metrics.router,
     ):
         instance.include_router(router, prefix=settings.API_PREFIX)
 

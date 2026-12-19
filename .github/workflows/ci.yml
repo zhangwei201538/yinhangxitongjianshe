@@ -154,7 +154,6 @@ jobs:
       - name: Install Playwright runner and Chromium
         working-directory: frontend
         run: |
-          npm install --no-save --no-package-lock @playwright/test@^1.50.0
           npx playwright install --with-deps chromium
       - name: Start five subsystems and run Playwright smoke
         run: |

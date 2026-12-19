@@ -136,8 +136,8 @@ def serialize_uat(row: UatSignoff) -> dict[str, Any]:
     }
 
 
-def serialize_reservation(row) -> dict[str, Any]:
-    return {
+def serialize_reservation(row, include_token: bool = False) -> dict[str, Any]:
+    data: dict[str, Any] = {
         "id": row.id,
         "environment": row.environment,
         "application": row.application or "",
@@ -145,13 +145,15 @@ def serialize_reservation(row) -> dict[str, Any]:
         "image_digest": row.image_digest or "",
         "purpose": row.purpose or "",
         "owner": row.owner,
-        "lock_token": row.lock_token,
         "status": row.status,
         "acquired_at": utc_iso_z(row.acquired_at),
         "expires_at": utc_iso_z(row.expires_at),
         "released_at": utc_iso_z(row.released_at),
         "force_released": bool(row.force_released),
     }
+    if include_token:
+        data["lock_token"] = row.lock_token
+    return data
 
 
 def _status_check(status: str, summary: dict[str, Any]) -> tuple[str, str]:

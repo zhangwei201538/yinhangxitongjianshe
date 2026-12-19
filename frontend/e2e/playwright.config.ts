@@ -3,12 +3,12 @@ import { defineConfig } from '@playwright/test'
 /**
  * Minimal E2E smoke suite config for the 5 standalone AETHER-OPS subsystems.
  *
- * Environment variables (with local defaults):
- *   AAM_URL            default http://127.0.0.1:8001
- *   DEV_RELEASE_URL    default http://127.0.0.1:8002
- *   RELEASE_AUDIT_URL  default http://127.0.0.1:8003
- *   INFRA_OPS_URL      default http://127.0.0.1:8004
- *   OBS_COLLAB_URL     default http://127.0.0.1:8005
+ * Environment variables (with local defaults matching deploy/local_subsystems.py):
+ *   AAM_URL            default http://127.0.0.1:8181
+ *   DEV_RELEASE_URL    default http://127.0.0.1:8182
+ *   RELEASE_AUDIT_URL  default http://127.0.0.1:8183
+ *   INFRA_OPS_URL      default http://127.0.0.1:8184
+ *   OBS_COLLAB_URL     default http://127.0.0.1:8185
  */
 export default defineConfig({
   testDir: '.',

@@ -66,8 +66,29 @@ const auth = useAuthStore()
 const canWrite = computed(() => auth.can('operator'))
 const isAdmin = computed(() => auth.can('admin'))
 
+const OBS_TABS: ReadonlyArray<TabId> = [
+  'dashboard',
+  'executive',
+  'logs',
+  'alerts',
+  'incident',
+  'wiki',
+  'ops-overview',
+  'monitor-collab',
+  'legacy-wiki',
+]
+
+function tabFromQuery(fullPath: string): TabId | null {
+  const query = fullPath.includes('?') ? fullPath.split('?', 2)[1] : ''
+  const requested = new URLSearchParams(query).get('tab')
+  if (requested && (OBS_TABS as ReadonlyArray<string>).includes(requested)) return requested as TabId
+  return null
+}
+
 function resolveInitialTab(): TabId {
   const fullPath = router?.currentRoute?.value?.fullPath || window.location.pathname || ''
+  const requested = tabFromQuery(fullPath)
+  if (requested) return requested
   const path = fullPath.split('?')[0]
   if (path === '/dashboard') return 'ops-overview'
   if (path === '/monitor-collab' || path === '/observability' || path === '/alerts') return 'monitor-collab'
@@ -121,7 +142,13 @@ function handleMobileOncallAction(actionId: string) {
 watch(
   () => router?.currentRoute?.value?.fullPath,
   () => {
-    const path = (router?.currentRoute?.value?.fullPath || '').split('?')[0]
+    const fullPath = router?.currentRoute?.value?.fullPath || ''
+    const requested = tabFromQuery(fullPath)
+    if (requested) {
+      activeTab.value = requested
+      return
+    }
+    const path = fullPath.split('?')[0]
     if (path === '/dashboard') activeTab.value = 'ops-overview'
     else if (path === '/monitor-collab' || path === '/observability' || path === '/alerts')
       activeTab.value = 'monitor-collab'

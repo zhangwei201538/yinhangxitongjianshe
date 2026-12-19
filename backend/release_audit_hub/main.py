@@ -7,13 +7,27 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.api import apps, audit, auth, permissions, pipelines, registries, release_audit, system, users, variables
+from backend.api import (
+    apps,
+    audit,
+    auth,
+    metrics,
+    permissions,
+    pipelines,
+    registries,
+    release_audit,
+    system,
+    users,
+    variables,
+)
 from backend.core.config import settings
 from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
 from backend.core.readonly_router import readonly_router
 from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
+from backend.itsm_hub.router import router as itsm_router
+from backend.qa_gate.router import router as qa_gate_router
 from backend.services.seed_service import seed_initial_data
 from backend.services.subsystem_hosting import install_subsystem_metrics
 
@@ -64,6 +78,9 @@ for router in (
     audit.router,
     registries.router,
     system.router,
+    itsm_router,
+    qa_gate_router,
+    metrics.router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
 

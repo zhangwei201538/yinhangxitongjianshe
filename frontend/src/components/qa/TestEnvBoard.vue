@@ -42,8 +42,12 @@ const DEFAULT_SLOTS = ['SIT', 'UAT', 'PREPROD']
             <dd class="bank-mono">{{ env.baseline_version || '未采集' }}</dd>
           </div>
           <div>
-            <dt>占用人 / 变更单</dt>
-            <dd>{{ env.owner || '—' }} · {{ env.change_request_id || '无' }}</dd>
+            <dt>占用人 / 应用 / 用途</dt>
+            <dd>{{ env.owner || '—' }} · {{ env.application || '未指定应用' }} · {{ env.purpose || '未备注用途' }}</dd>
+          </div>
+          <div>
+            <dt>变更单</dt>
+            <dd class="bank-mono">{{ env.change_request_id || '—' }}</dd>
           </div>
           <div>
             <dt>锁定状态</dt>
@@ -64,7 +68,9 @@ const DEFAULT_SLOTS = ['SIT', 'UAT', 'PREPROD']
           <strong class="bank-mono env-name">{{ slot }}</strong>
           <span class="bank-badge is-warn">未采集</span>
         </div>
-        <p class="bank-muted env-empty-text">后端环境锁接口（/api/v1/qa/envs）暂未接入，无法确认当前基线与占用状态。</p>
+        <p class="bank-muted env-empty-text">
+          后端环境锁接口（/api/v1/qa/environments）暂未接入或当前无活动占用锁，无法确认实时占用状态。
+        </p>
       </article>
     </div>
   </section>

@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 from datetime import UTC, datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
+from backend.aam_portal.models import AamDualControlChallenge
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
 from backend.core.time_utils import utc_iso_z, utc_now
@@ -24,6 +27,7 @@ from backend.release_audit.freeze import ChangeFreezeWindow
 from backend.services.audit_service import record_audit
 
 router = APIRouter(prefix="/itsm", tags=["ITSM 变更与重大故障"])
+logger = logging.getLogger(__name__)
 
 CHANGE_TYPES = {"standard", "major", "emergency"}
 CHANGE_STATUSES = {"draft", "pending_cab", "approved", "executing", "pvt_pending", "closed", "rolled_back", "rejected"}
@@ -277,7 +281,13 @@ def _validate_change_fields(db: Session, row: ChangeRequest) -> None:
     row.required_approvals = required
 
 
-class ChangeCreate(BaseModel):
+class _StrictRequest(BaseModel):
+    """Reject unknown request fields instead of silently dropping them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ChangeCreate(_StrictRequest):
     title: str = Field(..., min_length=1, max_length=240)
     description: str = Field("", max_length=8000)
     change_type: str = Field("standard", max_length=24)
@@ -293,7 +303,7 @@ class ChangeCreate(BaseModel):
     emergency_exemption_note: str = Field("", max_length=2000)
 
 
-class ChangeUpdate(BaseModel):
+class ChangeUpdate(_StrictRequest):
     title: Optional[str] = Field(None, min_length=1, max_length=240)
     description: Optional[str] = Field(None, max_length=8000)
     change_type: Optional[str] = Field(None, max_length=24)
@@ -309,22 +319,22 @@ class ChangeUpdate(BaseModel):
     emergency_exemption_note: Optional[str] = Field(None, max_length=2000)
 
 
-class DecisionIn(BaseModel):
+class DecisionIn(_StrictRequest):
     comment: str = Field("", max_length=2000)
     approval_token: Optional[str] = Field(None, max_length=512)
 
 
-class PvtIn(BaseModel):
+class PvtIn(_StrictRequest):
     result: str = Field(..., max_length=16)
     summary: str = Field("", max_length=4000)
     approval_token: Optional[str] = Field(None, max_length=512)
 
 
-class RollbackIn(BaseModel):
+class RollbackIn(_StrictRequest):
     reason: str = Field(..., min_length=1, max_length=4000)
 
 
-class IncidentCreate(BaseModel):
+class IncidentCreate(_StrictRequest):
     title: str = Field(..., min_length=1, max_length=240)
     severity: str = Field("P1", max_length=16)
     application: str = Field("", max_length=128)
@@ -338,7 +348,7 @@ class IncidentCreate(BaseModel):
     resolved_at: Optional[datetime] = None
 
 
-class IncidentUpdate(BaseModel):
+class IncidentUpdate(_StrictRequest):
     title: Optional[str] = Field(None, min_length=1, max_length=240)
     severity: Optional[str] = Field(None, max_length=16)
     application: Optional[str] = Field(None, max_length=128)
@@ -352,7 +362,7 @@ class IncidentUpdate(BaseModel):
     resolved_at: Optional[datetime] = None
 
 
-class ActionCloseIn(BaseModel):
+class ActionCloseIn(_StrictRequest):
     completion_note: str = Field(..., min_length=1, max_length=4000)
     evidence: str = Field("", max_length=1000)
 
@@ -964,6 +974,50 @@ def close_incident_report(
     return {"item": _serialize_incident(row)}
 
 
+def _dual_control_items(db: Session, user: User, now: datetime) -> list[dict[str, Any]]:
+    """Pending four-eyes reviews raised by other users; old schemas degrade to no items."""
+    try:
+        rows = (
+            db.query(AamDualControlChallenge)
+            .filter(
+                AamDualControlChallenge.status == "pending",
+                AamDualControlChallenge.expires_at > now,
+                AamDualControlChallenge.requester != user.username,
+            )
+            .order_by(AamDualControlChallenge.id.asc())
+            .limit(200)
+            .all()
+        )
+    except (OperationalError, ProgrammingError):
+        # The challenge table belongs to the AAM schema and may be absent in an old DB.
+        # Clear the failed transaction so the remaining inbox sources still load.
+        db.rollback()
+        logger.warning("AAM dual-control table unavailable; /itsm/inbox omits dual_control items")
+        return []
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        reason = str(row.reason or "").strip()
+        if len(reason) > 80:
+            reason = reason[:80] + "…"
+        change_ref = str(row.change_request_id or "").strip() or str(row.resource_id or "")
+        items.append(
+            {
+                "id": f"dual-control:{row.challenge_id}",
+                "type": "dual_control",
+                "source": "release-audit",
+                "entity_id": row.challenge_id,
+                "title": f"双人复核：{row.action}",
+                "description": f"{row.resource_id} · 申请人 {row.requester} · {reason}",
+                "priority": "P2",
+                "status": "pending",
+                "created_at": utc_iso_z(row.created_at),
+                "link": f"/release-audit?tab=itsm&cr={change_ref}",
+                "actions": ["review"],
+            }
+        )
+    return items
+
+
 @router.get("/inbox")
 def unified_inbox(
     db: Session = Depends(get_db),
@@ -1000,7 +1054,7 @@ def unified_inbox(
                     "priority": "P1" if change.system_tier == "A" or change.change_type == "major" else "P2",
                     "status": "pending",
                     "created_at": utc_iso_z(change.created_at),
-                    "link": f"/infra?tab=itsm&change={change.id}",
+                    "link": f"/release-audit?tab=itsm&change={change.id}",
                     "actions": ["approve", "reject"],
                 }
             )
@@ -1044,7 +1098,7 @@ def unified_inbox(
                     "priority": "P2",
                     "status": "pending",
                     "created_at": utc_iso_z(rel.created_at),
-                    "link": "/release-audit?tab=approvals",
+                    "link": f"/dev-release?tab=workbench&approval={rel.id}",
                     "actions": ["review"],
                 }
             )
@@ -1070,7 +1124,7 @@ def unified_inbox(
                 "priority": "P1" if alert.severity == "critical" else "P2",
                 "status": alert.status,
                 "created_at": utc_iso_z(alert.fired_at),
-                "link": "/infra?tab=alerts",
+                "link": "/obs?tab=alerts",
                 "actions": ["claim"],
             }
         )
@@ -1096,10 +1150,11 @@ def unified_inbox(
                 "priority": incident.severity,
                 "status": incident.status,
                 "created_at": utc_iso_z(incident.created_at),
-                "link": "/obs?tab=incidents",
+                "link": "/obs?tab=incident",
                 "actions": ["claim"],
             }
         )
+    items.extend(_dual_control_items(db, user, now))
     items.sort(key=lambda item: (str(item.get("created_at") or ""), item["id"]), reverse=True)
     counts = {
         "changes": sum(1 for i in items if i["type"] == "change_approval"),
@@ -1107,6 +1162,7 @@ def unified_inbox(
         "releases": sum(1 for i in items if i["type"] == "release_approval"),
         "alerts": sum(1 for i in items if i["type"] == "alert"),
         "incidents": sum(1 for i in items if i["type"] == "incident"),
+        "dual_control": sum(1 for i in items if i["type"] == "dual_control"),
     }
     counts["total"] = len(items)
     return {"generated_at": utc_iso_z(now), "user": user.username, "counts": counts, "items": items}

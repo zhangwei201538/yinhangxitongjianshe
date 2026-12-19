@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ExternalLink, RefreshCw, X } from '@lucide/vue'
-import { fetchUnifiedInbox, type InboxCategory, type InboxItem } from '@/api/itsm'
+import { fetchUnifiedInbox, type DataSourceStatus, type InboxCategory, type InboxItem } from '@/api/itsm'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
 import { buildSubsystemUrlWithContext } from '@/config/subsystems'
 
@@ -19,9 +19,10 @@ type FilterTab = 'all' | InboxCategory
 const loading = ref(false)
 const activeTab = ref<FilterTab>('all')
 const items = ref<InboxItem[]>([])
-const source = ref<'live' | 'mock_fallback'>('live')
+const source = ref<DataSourceStatus>('live')
 const statusMessage = ref('')
 const selectedId = ref<string>('')
+const readIds = new Set<string>()
 
 const tabOptions: Array<{ id: FilterTab; label: string }> = [
   { id: 'all', label: '全部' },
@@ -73,11 +74,11 @@ async function loadInbox(): Promise<void> {
   loading.value = true
   try {
     const res = await fetchUnifiedInbox()
-    items.value = res.items
+    items.value = res.items.map((item) => ({ ...item, read: Boolean(item.read || readIds.has(item.id)) }))
     source.value = res.source ?? 'live'
     statusMessage.value = res.message || ''
-    if (!selectedId.value && res.items.length > 0) selectedId.value = res.items[0].id
-    emit('unread-change', res.unread_count)
+    if (!selectedId.value && items.value.length > 0) selectedId.value = items.value[0].id
+    emit('unread-change', unreadCount.value)
   } finally {
     loading.value = false
   }
@@ -85,6 +86,7 @@ async function loadInbox(): Promise<void> {
 
 function markItemRead(item: InboxItem): void {
   if (item.read) return
+  readIds.add(item.id)
   item.read = true
   emit('unread-change', unreadCount.value)
 }
@@ -158,12 +160,12 @@ onBeforeUnmount(() => {
       </header>
 
       <div
-        v-if="source === 'mock_fallback'"
+        v-if="source === 'unavailable'"
         class="inbox-fallback-banner"
         role="status"
         data-testid="inbox-fallback-banner"
       >
-        {{ statusMessage || '未接入：/api/v1/itsm/inbox 不可用，当前显示契约示例数据。' }}
+        {{ statusMessage || '未接入：/api/v1/itsm/inbox 不可用。' }}
       </div>
 
       <div class="inbox-tabs" role="tablist" aria-label="待办分类">
@@ -199,7 +201,6 @@ onBeforeUnmount(() => {
                 {{ item.priority }}
               </span>
               <span class="bank-badge is-info">{{ categoryLabel[item.category] }}</span>
-              <span v-if="item.mock" class="bank-badge">示例</span>
               <span v-if="item.app_code" class="bank-mono inbox-app">{{ item.app_code }}</span>
             </div>
             <div class="inbox-item-title">{{ item.title }}</div>
@@ -212,7 +213,7 @@ onBeforeUnmount(() => {
                 :data-testid="`inbox-jump-${item.id}`"
                 @click.prevent="handleNavigate(item)"
               >
-                <span>一键处理</span>
+                <span>{{ item.category === 'incident' ? '立即认领' : '前往处理' }}</span>
                 <ExternalLink :size="12" />
               </a>
             </div>

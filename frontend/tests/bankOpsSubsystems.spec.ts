@@ -10,8 +10,16 @@ import { useAuthStore } from '@/stores/auth'
 import type { Role, User } from '@/api/types'
 
 const mockPush = vi.fn()
+const mockRouterState = vi.hoisted(() => ({ fullPath: '/subsystems/infra' }))
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mockPush, currentRoute: { value: { fullPath: '/subsystems/infra' } } }),
+  useRouter: () => ({
+    push: mockPush,
+    currentRoute: {
+      get value() {
+        return { fullPath: mockRouterState.fullPath }
+      },
+    },
+  }),
 }))
 
 vi.mock('@/api/infraOps', () => ({
@@ -558,6 +566,19 @@ describe('InfraOpsView 基础设施与运维中心', () => {
 })
 
 describe('ObservabilityCollabView 可观测性与协同中心', () => {
+  it('A-22 支持通过 ?tab= 直达应急事件页签（待办跳转）', async () => {
+    mockRouterState.fullPath = '/?tab=incident'
+    try {
+      const pinia = authFor('operator')
+      const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+      await settle()
+      expect(wrapper.find('[data-testid="add-incident-btn"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('INC-DEMO-014')
+    } finally {
+      mockRouterState.fullPath = '/subsystems/infra'
+    }
+  })
+
   it('operator 展示大盘、告警规则与路由、应急事件并可一键沉淀 Wiki', async () => {
     const pinia = authFor('operator')
     const promoted: obsApi.ObsIncident = { ...incidentDetail, promoted_wiki_id: 301 }

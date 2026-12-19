@@ -11,6 +11,7 @@ from backend.api import (
     apps,
     auth,
     collaborations,
+    metrics,
     paas,
     packages,
     permissions,
@@ -27,6 +28,8 @@ from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
 from backend.core.readonly_router import readonly_router
 from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
+from backend.itsm_hub.router import router as itsm_router
+from backend.qa_gate.router import router as qa_gate_router
 from backend.services.seed_service import seed_initial_data
 from backend.services.subsystem_hosting import install_subsystem_metrics
 from backend.services.visual_pipeline_service import (
@@ -87,6 +90,9 @@ for router in (
     registries.router,
     packages.router,
     system.router,
+    itsm_router,
+    qa_gate_router,
+    metrics.router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
 

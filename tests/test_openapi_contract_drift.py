@@ -81,6 +81,8 @@ def test_validation_errors_keep_detail_envelope_and_new_domains_are_documented()
         "/api/v1/directory/status": {"get"},
         "/api/v1/cmdb/impact": {"get"},
         "/api/v1/compliance/bundles": {"get", "post"},
+        "/api/v1/metrics/executive": {"get"},
+        "/api/v1/metrics/release-journey": {"get"},
     }
     for path, methods in expected.items():
         assert path in paths, f"new domain endpoint absent from OpenAPI: {path}"

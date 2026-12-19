@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { listMajorIncidents, type ActionItemRecord, type MajorIncidentReportItem } from '@/api/itsm'
+import {
+  listMajorIncidents,
+  type ActionItemRecord,
+  type DataSourceStatus,
+  type MajorIncidentReportItem,
+} from '@/api/itsm'
 
 const loading = ref(false)
-const source = ref<'live' | 'mock_fallback'>('live')
+const source = ref<DataSourceStatus>('live')
 const statusNote = ref('')
 const incidents = ref<MajorIncidentReportItem[]>([])
 
-const REGULATORY_LABEL: Record<string, { label: string; tone: string }> = {
-  submitted: { label: '已上报监管', tone: 'is-ok' },
-  pending: { label: '待报送', tone: 'is-bad' },
-  not_required: { label: '无需报送', tone: 'is-neutral' },
-  unconfigured: { label: '未接入', tone: 'is-warn' },
+const REGULATORY_LABEL: Record<MajorIncidentReportItem['regulatory_report_status'], { label: string; tone: string }> = {
+  reported: { label: '已填报（待校验）', tone: 'is-info' },
+  not_recorded: { label: '未填报', tone: 'is-neutral' },
 }
 
 const ACTION_STATUS_LABEL: Record<ActionItemRecord['status'], string> = {
@@ -55,8 +58,8 @@ onMounted(() => {
       </span>
     </div>
 
-    <div v-if="source === 'mock_fallback'" class="mi-banner" role="status" data-testid="mi-fallback-banner">
-      {{ statusNote || '未接入：/api/v1/itsm/incidents 不可用，展示契约示例。' }}
+    <div v-if="source === 'unavailable'" class="mi-banner" role="status" data-testid="mi-fallback-banner">
+      {{ statusNote || '未接入：/api/v1/itsm/incidents 不可用。' }}
     </div>
 
     <div v-if="incidents.length === 0 && !loading" class="bank-empty">当前暂无重大故障报告。</div>
@@ -80,7 +83,7 @@ onMounted(() => {
         </div>
         <div class="bank-kv">
           <span>受影响系统</span>
-          <b>{{ inc.affected_systems.join(' / ') || '—' }}</b>
+          <b>{{ inc.affected_systems.join(' / ') || inc.impact_scope || '—' }}</b>
         </div>
         <div class="bank-kv">
           <span>发生时间</span>

@@ -303,11 +303,18 @@ def test_test_environment_reservation_prevents_parallel_baseline_conflict():
         )
         assert same.status_code == 200
         assert same.json()["item"]["id"] == rid
+        assert same.json()["item"]["lock_token"] == reservation["lock_token"]
+
+        listed = client.get("/api/v1/qa/environments", headers=admin, params={"environment": env_name})
+        assert listed.status_code == 200, listed.text
+        listed_item = next(item for item in listed.json()["items"] if item["id"] == rid)
+        assert "lock_token" not in listed_item
 
         released = client.post(
             f"/api/v1/qa/environments/{rid}/release", headers=admin, json={"lock_token": reservation["lock_token"]}
         )
         assert released.status_code == 200 and released.json()["item"]["status"] == "released"
+        assert "lock_token" not in released.json()["item"]
         next_res = client.post(
             "/api/v1/qa/environments/reserve",
             headers=admin,

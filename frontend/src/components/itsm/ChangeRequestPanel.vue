@@ -4,10 +4,16 @@ import {
   approveChangeRequest,
   closeChangeRequestPvt,
   createChangeRequest,
+  executeChangeRequest,
   listChangeRequests,
+  rejectChangeRequest,
+  rollbackChangeRequest,
+  startPvtChangeRequest,
+  submitChangeRequest,
   type ChangeLevel,
   type ChangeRequestItem,
   type ChangeStatus,
+  type DataSourceStatus,
 } from '@/api/itsm'
 import DualControlModal, { type DualControlConfirmPayload } from '@/components/DualControlModal.vue'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
@@ -19,26 +25,29 @@ const ui = useUiStore()
 const canWrite = computed(() => auth.can('operator'))
 
 const loading = ref(false)
-const source = ref<'live' | 'mock_fallback'>('live')
+const acting = ref(false)
+const source = ref<DataSourceStatus>('live')
 const statusNote = ref('')
 const items = ref<ChangeRequestItem[]>([])
 const selectedId = ref<number | null>(null)
 const formOpen = ref(false)
 const formError = ref('')
+const rejectComment = ref('')
 const pvtNote = ref('')
+const rollbackReason = ref('')
 const dualModalOpen = ref(false)
 
 const form = reactive({
   title: '',
   app_code: 'CBS',
   app_tier: 'A' as 'A' | 'B' | 'C',
-  env: 'prod' as 'dev' | 'preprod' | 'prod',
   change_level: 'major' as ChangeLevel,
   impact_summary: '',
   rollback_plan: '',
   planned_window_start: '2026-12-20T01:00',
   planned_window_end: '2026-12-20T02:00',
   freeze_exemption_ref: '',
+  cab_approvers_text: '',
 })
 
 const STEPS: ChangeStatus[] = ['draft', 'pending_cab', 'approved', 'executing', 'pvt_pending', 'closed']
@@ -59,17 +68,39 @@ const LEVEL_LABELS: Record<ChangeLevel, string> = {
 }
 
 const selected = computed(() => items.value.find((i) => i.id === selectedId.value) ?? items.value[0] ?? null)
+const canRollback = computed(
+  () => selected.value !== null && ['approved', 'executing', 'pvt_pending'].includes(selected.value.status),
+)
 
 const mobileActions = computed<MobileActionItem[]>(() => {
-  if (!canWrite.value || !selected.value) return []
-  return [
-    { id: 'approve', label: 'CAB 双人复核', tone: 'primary', disabled: selected.value.status === 'closed' },
-    { id: 'pvt', label: 'PVT 关闭', disabled: selected.value.status !== 'pvt_pending' },
-  ]
+  const cur = selected.value
+  if (!canWrite.value || !cur) return []
+  if (cur.status === 'draft') return [{ id: 'submit', label: '提交 CAB 会签', tone: 'primary' }]
+  if (cur.status === 'pending_cab') return [{ id: 'approve', label: 'CAB 双人复核', tone: 'primary' }]
+  if (cur.status === 'approved') return [{ id: 'execute', label: '开始实施', tone: 'primary' }]
+  if (cur.status === 'executing') return [{ id: 'start-pvt', label: '进入 PVT 验证', tone: 'primary' }]
+  if (cur.status === 'pvt_pending') {
+    return [
+      { id: 'pvt-pass', label: 'PVT 通过', tone: 'primary' },
+      { id: 'pvt-fail', label: 'PVT 不通过' },
+    ]
+  }
+  return []
 })
 
 function stepIndex(status: ChangeStatus): number {
   return STEPS.indexOf(status)
+}
+
+function parseApprovers(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  )
 }
 
 async function loadChanges() {
@@ -79,7 +110,9 @@ async function loadChanges() {
     items.value = res.items
     source.value = res.source
     statusNote.value = res.message || ''
-    if (selectedId.value === null && res.items.length > 0) {
+    if (res.items.length === 0) {
+      selectedId.value = null
+    } else if (selectedId.value === null || !res.items.some((i) => i.id === selectedId.value)) {
       selectedId.value = res.items[0].id
     }
   } finally {
@@ -94,20 +127,33 @@ function validateCreateForm(): string {
   if (form.change_level === 'emergency' && !form.freeze_exemption_ref.trim()) {
     return '紧急变更（尤其封网期内）必须填写豁免批复单号。'
   }
+  const approvers = parseApprovers(form.cab_approvers_text)
+  const applicant = (auth.user?.username || '').trim().toLowerCase()
+  const eligible = approvers.filter((name) => name.toLowerCase() !== applicant)
+  const required = form.change_level === 'major' || form.app_tier === 'A' ? 2 : 1
+  if (eligible.length < required) {
+    return `职责分离校验：该变更至少需要 ${required} 名非申请人 CAB 审批人（当前有效 ${eligible.length} 名）。`
+  }
   return ''
 }
 
 async function handleCreateSubmit() {
   formError.value = validateCreateForm()
   if (formError.value) return
-  if (source.value === 'mock_fallback') {
-    ui.notify('本地契约演示模式：表单校验已通过，待后端 /api/v1/itsm/changes 接入后持久化。', 'info')
-    formOpen.value = false
-    return
-  }
   try {
-    const created = await createChangeRequest({ ...form })
-    ui.notify(`变更单 ${created.cr_number} 已提交`, 'success')
+    const created = await createChangeRequest({
+      title: form.title,
+      app_code: form.app_code,
+      app_tier: form.app_tier,
+      change_level: form.change_level,
+      impact_summary: form.impact_summary,
+      rollback_plan: form.rollback_plan,
+      planned_window_start: form.planned_window_start,
+      planned_window_end: form.planned_window_end,
+      freeze_exemption_ref: form.freeze_exemption_ref,
+      cab_approvers: parseApprovers(form.cab_approvers_text),
+    })
+    ui.notify(`变更单 ${created.cr_number} 已创建（草稿）`, 'success')
     formOpen.value = false
     await loadChanges()
     selectedId.value = created.id
@@ -116,24 +162,75 @@ async function handleCreateSubmit() {
   }
 }
 
+async function runAction(fn: () => Promise<unknown>, okMsg: string, failMsg: string) {
+  acting.value = true
+  try {
+    await fn()
+    ui.notify(okMsg, 'success')
+    await loadChanges()
+  } catch (err) {
+    ui.notify(err instanceof Error ? err.message : failMsg, 'error')
+  } finally {
+    acting.value = false
+  }
+}
+
+async function handleSubmitCab() {
+  if (!selected.value) return
+  await runAction(
+    () => submitChangeRequest(selected.value!.id),
+    `变更单 ${selected.value.cr_number} 已提交 CAB 会签`,
+    '提交 CAB 会签失败',
+  )
+}
+
 async function handleDualControlApproved(payload: DualControlConfirmPayload) {
   dualModalOpen.value = false
   if (!selected.value) return
-  if (source.value === 'mock_fallback') {
-    ui.notify(`复核令牌 ${payload.challengeId || 'demo'} 已通过校验（本地契约演示模式，未写入后端变更单）。`, 'info')
+  await runAction(
+    () =>
+      approveChangeRequest(selected.value!.id, {
+        comment: payload.comment,
+        approval_token: payload.approvalToken,
+      }),
+    `变更单 ${selected.value.cr_number} CAB 会签通过`,
+    'CAB 会签失败',
+  )
+}
+
+async function handleReject() {
+  if (!selected.value) return
+  if (!rejectComment.value.trim()) {
+    ui.notify('请填写驳回意见', 'error')
     return
   }
-  try {
-    await approveChangeRequest(selected.value.id, {
-      decision: 'approved',
-      comment: payload.comment,
-      approval_token: payload.approvalToken,
-    })
-    ui.notify(`变更单 ${selected.value.cr_number} CAB 会签通过`, 'success')
-    await loadChanges()
-  } catch (err) {
-    ui.notify(err instanceof Error ? err.message : 'CAB 会签失败', 'error')
-  }
+  const comment = rejectComment.value.trim()
+  await runAction(
+    async () => {
+      await rejectChangeRequest(selected.value!.id, { comment })
+      rejectComment.value = ''
+    },
+    `变更单 ${selected.value.cr_number} 已驳回`,
+    '驳回失败',
+  )
+}
+
+async function handleExecute() {
+  if (!selected.value) return
+  await runAction(
+    () => executeChangeRequest(selected.value!.id),
+    `变更单 ${selected.value.cr_number} 已开始实施`,
+    '开始实施失败',
+  )
+}
+
+async function handleStartPvt() {
+  if (!selected.value) return
+  await runAction(
+    () => startPvtChangeRequest(selected.value!.id),
+    `变更单 ${selected.value.cr_number} 已进入 PVT 验证`,
+    '进入 PVT 验证失败',
+  )
 }
 
 async function handlePvtClose(result: 'passed' | 'failed') {
@@ -142,23 +239,41 @@ async function handlePvtClose(result: 'passed' | 'failed') {
     ui.notify('请填写 PVT 生产验证说明', 'error')
     return
   }
-  if (source.value === 'mock_fallback') {
-    ui.notify('本地契约演示模式：PVT 关闭操作需等待后端接口接入。', 'info')
+  const summary = pvtNote.value.trim()
+  await runAction(
+    async () => {
+      await closeChangeRequestPvt(selected.value!.id, { result, summary })
+      pvtNote.value = ''
+    },
+    `变更单 ${selected.value.cr_number} 已登记 PVT ${result === 'passed' ? '通过' : '不通过'}`,
+    '登记 PVT 结果失败',
+  )
+}
+
+async function handleRollback() {
+  if (!selected.value) return
+  if (!rollbackReason.value.trim()) {
+    ui.notify('请填写回滚原因', 'error')
     return
   }
-  try {
-    await closeChangeRequestPvt(selected.value.id, { pvt_result: result, pvt_note: pvtNote.value.trim() })
-    pvtNote.value = ''
-    ui.notify(`变更单 ${selected.value.cr_number} 已完成 PVT 核验`, 'success')
-    await loadChanges()
-  } catch (err) {
-    ui.notify(err instanceof Error ? err.message : 'PVT 关闭失败', 'error')
-  }
+  const reason = rollbackReason.value.trim()
+  await runAction(
+    async () => {
+      await rollbackChangeRequest(selected.value!.id, { reason })
+      rollbackReason.value = ''
+    },
+    `变更单 ${selected.value.cr_number} 已登记回滚`,
+    '登记回滚失败',
+  )
 }
 
 function handleMobileAction(id: string) {
+  if (id === 'submit') void handleSubmitCab()
   if (id === 'approve') dualModalOpen.value = true
-  if (id === 'pvt') void handlePvtClose('passed')
+  if (id === 'execute') void handleExecute()
+  if (id === 'start-pvt') void handleStartPvt()
+  if (id === 'pvt-pass') void handlePvtClose('passed')
+  if (id === 'pvt-fail') void handlePvtClose('failed')
 }
 
 onMounted(() => {
@@ -174,7 +289,7 @@ onMounted(() => {
         <span class="bank-card-meta">分级管控（常规/重大/紧急）、影响面与回退方案强校验、双人复核令牌会签</span>
       </div>
       <div class="cr-head-actions">
-        <button type="button" class="bank-btn is-sm" @click="loadChanges">刷新</button>
+        <button type="button" class="bank-btn is-sm" data-testid="cr-refresh-btn" @click="loadChanges">刷新</button>
         <button
           v-if="canWrite"
           type="button"
@@ -187,8 +302,8 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="source === 'mock_fallback'" class="cr-fallback-banner" role="status" data-testid="cr-fallback-banner">
-      {{ statusNote || '未接入：/api/v1/itsm/changes 暂不可用，当前仅展示契约示例。' }}
+    <div v-if="source === 'unavailable'" class="cr-fallback-banner" role="status" data-testid="cr-fallback-banner">
+      {{ statusNote || '未接入：/api/v1/itsm/changes 暂不可用。' }}
     </div>
 
     <form v-if="formOpen && canWrite" class="cr-form" data-testid="cr-create-form" @submit.prevent="handleCreateSubmit">
@@ -220,6 +335,23 @@ onMounted(() => {
         <label class="bank-field">
           <span>豁免批复单号（紧急/封网必填）</span>
           <input v-model="form.freeze_exemption_ref" class="bank-input bank-mono" placeholder="EX-2026-..." />
+        </label>
+        <label class="bank-field span-2">
+          <span>CAB 会签人（逗号分隔，重大/A 级至少 2 名非申请人） *</span>
+          <input
+            v-model="form.cab_approvers_text"
+            class="bank-input bank-mono"
+            aria-label="CAB 会签人"
+            placeholder="例如：approver_a, approver_b"
+          />
+        </label>
+        <label class="bank-field">
+          <span>计划开始时间</span>
+          <input v-model="form.planned_window_start" type="datetime-local" class="bank-input bank-mono" />
+        </label>
+        <label class="bank-field">
+          <span>计划结束时间</span>
+          <input v-model="form.planned_window_end" type="datetime-local" class="bank-input bank-mono" />
         </label>
         <label class="bank-field span-3">
           <span>影响面说明 *</span>
@@ -284,12 +416,25 @@ onMounted(() => {
 
         <dl class="bank-kv-grid bank-mt-10">
           <div class="bank-kv">
-            <span>应用 / 等级</span>
-            <b>{{ selected.app_code }} · {{ selected.app_tier }} 类</b>
+            <span>应用 / 等级 / 环境</span>
+            <b
+              >{{ selected.app_code || '未填写' }} · {{ selected.app_tier || '—' }} 类 ·
+              {{ selected.env || '— / 未记录' }}</b
+            >
           </div>
           <div class="bank-kv">
             <span>申请人</span>
             <b>{{ selected.requester }}</b>
+          </div>
+          <div class="bank-kv">
+            <span>计划窗口</span>
+            <b class="bank-mono">
+              {{ selected.planned_window_start || '—' }} ~ {{ selected.planned_window_end || '—' }}
+            </b>
+          </div>
+          <div class="bank-kv">
+            <span>豁免单号</span>
+            <b class="bank-mono">{{ selected.freeze_exemption_ref || '—' }}</b>
           </div>
           <div class="bank-kv">
             <span>影响面说明</span>
@@ -314,7 +459,10 @@ onMounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(ap, idx) in selected.cab_approvals" :key="idx">
+              <tr v-if="selected.cab_approvals.length === 0">
+                <td colspan="5" class="bank-muted">暂无会签记录</td>
+              </tr>
+              <tr v-for="(ap, idx) in selected.cab_approvals" :key="ap.id ?? idx">
                 <td>{{ ap.stage }}</td>
                 <td>{{ ap.approver }}</td>
                 <td>
@@ -334,15 +482,109 @@ onMounted(() => {
 
         <div v-if="canWrite" class="cr-actions bank-mt-12">
           <button
+            v-if="selected.status === 'draft'"
             type="button"
             class="bank-btn is-primary"
-            data-testid="cr-cab-approve-btn"
-            @click="dualModalOpen = true"
+            :disabled="acting"
+            data-testid="cr-submit-cab-btn"
+            @click="handleSubmitCab"
           >
-            发起双人复核并 CAB 会签
+            提交 CAB 会签
           </button>
-          <input v-model="pvtNote" class="bank-input bank-flex-grow-sm" placeholder="PVT 生产验证结果说明" />
-          <button type="button" class="bank-btn" @click="handlePvtClose('passed')">PVT 通过并关闭</button>
+
+          <template v-if="selected.status === 'pending_cab'">
+            <button
+              type="button"
+              class="bank-btn is-primary"
+              :disabled="acting"
+              data-testid="cr-cab-approve-btn"
+              @click="dualModalOpen = true"
+            >
+              CAB 会签通过
+            </button>
+            <input
+              v-model="rejectComment"
+              class="bank-input bank-flex-grow-sm"
+              data-testid="cr-reject-comment-input"
+              placeholder="驳回原因说明"
+            />
+            <button
+              type="button"
+              class="bank-btn is-red"
+              :disabled="acting"
+              data-testid="cr-cab-reject-btn"
+              @click="handleReject"
+            >
+              驳回
+            </button>
+          </template>
+
+          <button
+            v-if="selected.status === 'approved'"
+            type="button"
+            class="bank-btn is-primary"
+            :disabled="acting"
+            data-testid="cr-execute-btn"
+            @click="handleExecute"
+          >
+            开始实施
+          </button>
+
+          <button
+            v-if="selected.status === 'executing'"
+            type="button"
+            class="bank-btn is-primary"
+            :disabled="acting"
+            data-testid="cr-start-pvt-btn"
+            @click="handleStartPvt"
+          >
+            进入 PVT 验证
+          </button>
+
+          <template v-if="selected.status === 'pvt_pending'">
+            <input
+              v-model="pvtNote"
+              class="bank-input bank-flex-grow-sm"
+              data-testid="cr-pvt-note-input"
+              placeholder="PVT 生产验证结果说明"
+            />
+            <button
+              type="button"
+              class="bank-btn is-primary"
+              :disabled="acting"
+              data-testid="cr-pvt-pass-btn"
+              @click="handlePvtClose('passed')"
+            >
+              PVT 通过并关闭
+            </button>
+            <button
+              type="button"
+              class="bank-btn is-red"
+              :disabled="acting"
+              data-testid="cr-pvt-fail-btn"
+              @click="handlePvtClose('failed')"
+            >
+              PVT 不通过
+            </button>
+          </template>
+
+          <template v-if="canRollback">
+            <input
+              v-model="rollbackReason"
+              class="bank-input bank-flex-grow-sm"
+              data-testid="cr-rollback-reason-input"
+              placeholder="回滚原因"
+            />
+            <button
+              type="button"
+              class="bank-btn"
+              :disabled="acting"
+              data-testid="cr-rollback-btn"
+              @click="handleRollback"
+            >
+              登记回滚
+            </button>
+          </template>
         </div>
       </div>
     </div>

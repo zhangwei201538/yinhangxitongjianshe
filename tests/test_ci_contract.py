@@ -1,5 +1,6 @@
 """D-4/D-8: CI pipeline and compose default-safety static contracts."""
 
+import json
 from pathlib import Path
 
 import yaml
@@ -42,6 +43,14 @@ def test_ci_contract_jobs_steps_and_removed_env_name():
     assert "deploy/local_subsystems.py" in smoke_runs and "deploy/smoke_subsystems.py --local" in smoke_runs
     assert "/etc/hosts" in smoke_runs and "actions/upload-artifact" in text
     assert "continue-on-error" not in text
+    assert "--no-save" not in text
+    assert "@playwright/test@" not in text
+    e2e_runs = "\n".join(str(step.get("run", "")) for step in jobs["e2e-smoke"]["steps"])
+    assert "npm ci" in e2e_runs
+    assert "npx playwright install --with-deps chromium" in e2e_runs
+    assert "npm run test:e2e" in e2e_runs
+    frontend_pkg = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    assert "@playwright/test" in frontend_pkg.get("devDependencies", {})
     docker_runs = "\n".join(str(step.get("run", "")) for step in jobs["docker-build"]["steps"])
     assert "docker build --file deploy/Dockerfile" in docker_runs
     assert "docker image inspect aether-ops:ci" in docker_runs

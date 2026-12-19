@@ -9,7 +9,7 @@ from typing import Optional
 
 from fastapi import FastAPI
 
-from backend.api import apps, auth, batch, cmdb, collaborations, pam, release_audit, ssh, system
+from backend.api import apps, auth, batch, cmdb, collaborations, metrics, pam, release_audit, ssh, system
 from backend.core.config import settings
 from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
@@ -71,6 +71,7 @@ def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
     instance.include_router(itsm_router, prefix=settings.API_PREFIX)
     instance.include_router(pam.router, prefix=settings.API_PREFIX)
     instance.include_router(qa_gate_router, prefix=settings.API_PREFIX)
+    instance.include_router(metrics.router, prefix=settings.API_PREFIX)
     # 旧基础设施页面（CMDB / 批量运维 / Web SSH / 环境资产纳管）所需路由。
     for router in (
         cmdb.router,

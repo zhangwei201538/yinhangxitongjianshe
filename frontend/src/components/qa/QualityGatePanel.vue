@@ -34,8 +34,9 @@ const selectedId = ref<number | null>(null)
 
 const signoffForm = reactive({
   status: 'approved' as 'approved' | 'rejected',
-  conclusion: '',
-  attachment_url: '',
+  business_owner: auth.user?.username || '',
+  qa_owner: auth.user?.username || '',
+  opinion: '',
 })
 const signing = ref(false)
 
@@ -52,11 +53,7 @@ const selectedGate = computed(() => gates.value.find((g) => g.id === selectedId.
 const isReleaseBlocked = computed(() => {
   const g = selectedGate.value
   if (!g) return true
-  if (!g.release_allowed) return true
-  if (g.uat_signoff.status !== 'approved') return true
-  if (g.sast_status !== 'passed') return true
-  if ((g.image_vulns.critical ?? -1) !== 0 || (g.sca_vulns.critical ?? -1) !== 0) return true
-  return false
+  return !g.release_allowed
 })
 
 function vulnText(critical: number | null, high: number | null, status: GateCheckStatus): string {
@@ -84,19 +81,30 @@ async function loadAll() {
 async function handleUatSignoff() {
   const g = selectedGate.value
   if (!g) return
-  if (!signoffForm.conclusion.trim()) {
+  if (!signoffForm.business_owner.trim()) {
+    ui.notify('请填写业务负责人', 'error')
+    return
+  }
+  if (!signoffForm.qa_owner.trim()) {
+    ui.notify('请填写测试负责人', 'error')
+    return
+  }
+  if (!signoffForm.opinion.trim()) {
     ui.notify('请填写 UAT 验收结论说明', 'error')
     return
   }
   signing.value = true
   try {
     await submitUatSignoff(g.id, {
+      application: g.app_code,
+      version: g.version_ref,
+      image_digest: g.image_digest || undefined,
+      business_owner: signoffForm.business_owner.trim(),
+      qa_owner: signoffForm.qa_owner.trim(),
       status: signoffForm.status,
-      conclusion: signoffForm.conclusion.trim(),
-      attachment_url: signoffForm.attachment_url.trim() || undefined,
+      opinion: signoffForm.opinion.trim(),
     })
-    signoffForm.conclusion = ''
-    signoffForm.attachment_url = ''
+    signoffForm.opinion = ''
     ui.notify('UAT 验收签字已提交留痕', 'success')
     await loadAll()
   } catch (err) {
@@ -183,9 +191,7 @@ onMounted(() => void loadAll())
             <strong>{{
               selectedGate.coverage_percent === null ? '未采集' : `${selectedGate.coverage_percent}%`
             }}</strong>
-            <span class="bank-badge" :class="STATUS_META[selectedGate.unit_test_status].tone">
-              {{ STATUS_META[selectedGate.unit_test_status].label }}
-            </span>
+            <span class="bank-muted bank-text-xs">单元测试状态：未采集</span>
           </div>
           <div class="qg-metric-card" :class="{ 'is-bad': selectedGate.sast_status === 'failed' }">
             <span class="qg-metric-label">SAST 扫描（{{ selectedGate.sast_tool || '未配置工具' }}）</span>
@@ -264,15 +270,35 @@ onMounted(() => void loadAll())
             </div>
           </dl>
 
-          <form v-if="canWrite" class="qg-signoff-form bank-mt-10" @submit.prevent="handleUatSignoff">
+          <form
+            v-if="canWrite"
+            class="qg-signoff-form bank-mt-10"
+            data-testid="qa-uat-form"
+            @submit.prevent="handleUatSignoff"
+          >
+            <input
+              v-model="signoffForm.business_owner"
+              class="bank-input"
+              aria-label="业务负责人"
+              data-testid="qa-uat-business-owner"
+              placeholder="业务负责人 *"
+            />
+            <input
+              v-model="signoffForm.qa_owner"
+              class="bank-input"
+              aria-label="测试负责人"
+              data-testid="qa-uat-qa-owner"
+              placeholder="测试负责人 *"
+            />
             <select v-model="signoffForm.status" class="bank-select bank-w-130" aria-label="验收结论">
               <option value="approved">签字通过</option>
               <option value="rejected">驳回整改</option>
             </select>
             <input
-              v-model="signoffForm.conclusion"
+              v-model="signoffForm.opinion"
               class="bank-input bank-flex-grow-input"
-              placeholder="填写 UAT 验收结论与遗留风险说明"
+              data-testid="qa-uat-opinion"
+              placeholder="填写 UAT 验收结论与遗留风险说明 *"
             />
             <button type="submit" class="bank-btn is-primary" :disabled="signing">在线签字</button>
           </form>

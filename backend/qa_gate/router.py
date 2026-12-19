@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
@@ -30,6 +30,8 @@ from backend.services.audit_service import record_audit
 router = APIRouter(prefix="/qa", tags=["QA 质量门禁与测试准入"])
 
 SCAN_STATUSES = {"passed", "failed", "warning", "unconfigured"}
+UAT_PASS_CONCLUSIONS = {"passed", "approved", "pass", "accepted"}
+UAT_FAIL_CONCLUSIONS = {"failed", "rejected", "fail", "declined"}
 
 
 def _ip(request: Request) -> str:
@@ -83,7 +85,13 @@ def _normalize_status(raw: str, label: str) -> str:
     return value
 
 
-class GateCreate(BaseModel):
+class _StrictRequest(BaseModel):
+    """Reject unknown request fields instead of silently dropping them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class GateCreate(_StrictRequest):
     application: str = Field(..., min_length=1, max_length=128)
     version: str = Field(..., min_length=1, max_length=128)
     image_digest: str = Field("", max_length=160)
@@ -101,13 +109,13 @@ class GateCreate(BaseModel):
     signature_status: str = Field("unconfigured", max_length=24)
 
 
-class WaiverCreate(BaseModel):
+class WaiverCreate(_StrictRequest):
     vulnerability_id: str = Field(..., min_length=1, max_length=160)
     reason: str = Field(..., min_length=8, max_length=4000)
     expires_at: Optional[datetime] = None
 
 
-class UatCreate(BaseModel):
+class UatCreate(_StrictRequest):
     test_gate_id: Optional[int] = Field(None, ge=1)
     application: str = Field(..., min_length=1, max_length=128)
     version: str = Field(..., min_length=1, max_length=128)
@@ -117,8 +125,18 @@ class UatCreate(BaseModel):
     conclusion: str = Field(..., max_length=24)
     opinion: str = Field("", max_length=8000)
 
+    @field_validator("conclusion")
+    @classmethod
+    def _normalize_conclusion(cls, value: str) -> str:
+        key = (value or "").strip().lower()
+        if key in UAT_PASS_CONCLUSIONS:
+            return "passed"
+        if key in UAT_FAIL_CONCLUSIONS:
+            return "rejected"
+        raise ValueError("UAT 结论只能是 passed/approved/pass/accepted 或 failed/rejected/fail/declined")
 
-class ReserveIn(BaseModel):
+
+class ReserveIn(_StrictRequest):
     environment: str = Field(..., min_length=1, max_length=64)
     application: str = Field("", max_length=128)
     baseline_version: str = Field(..., min_length=1, max_length=128)
@@ -127,7 +145,7 @@ class ReserveIn(BaseModel):
     ttl_minutes: int = Field(60, ge=1, le=1440)
 
 
-class ReleaseIn(BaseModel):
+class ReleaseIn(_StrictRequest):
     lock_token: str = Field(..., min_length=8, max_length=256)
     force: bool = False
 
@@ -412,7 +430,7 @@ def reserve_environment(
         )
         if same:
             response.status_code = 200
-            return {"item": serialize_reservation(row), "reused": True}
+            return {"item": serialize_reservation(row, include_token=True), "reused": True}
         raise HTTPException(
             status_code=409,
             detail=(
@@ -444,7 +462,7 @@ def reserve_environment(
         f"占用 {environment} 环境基线 {row.baseline_version}，TTL={payload.ttl_minutes} 分钟，用途={row.purpose}",
     )
     db.refresh(row)
-    return {"item": serialize_reservation(row), "reused": False}
+    return {"item": serialize_reservation(row, include_token=True), "reused": False}
 
 
 @router.get("/environments")

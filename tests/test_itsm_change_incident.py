@@ -48,7 +48,6 @@ def _create_change(client: TestClient, headers: dict[str, str], **overrides) -> 
         "system_tier": "B",
         "impact_scope": "支付路由只读节点",
         "rollback_plan": "回切上一稳定镜像并核对交易成功率",
-        "applicant": "ignored-from-token",
         "planned_start": (utc_now() + timedelta(hours=1)).isoformat(),
         "planned_end": (utc_now() + timedelta(hours=2)).isoformat(),
         "cab_approvers": ["admin"],
@@ -250,8 +249,12 @@ def test_freeze_allows_only_exempted_emergency_and_inbox_aggregates_work(request
         assert inbox.status_code == 200, inbox.text
         body = inbox.json()
         assert body["counts"]["changes"] >= 1
-        assert any(i["type"] == "change_approval" and i.get("entity_id") == emerg["id"] for i in body["items"])
-        assert any(i["type"] == "alert" for i in body["items"])
+        change_item = next(
+            i for i in body["items"] if i["type"] == "change_approval" and i.get("entity_id") == emerg["id"]
+        )
+        assert change_item["link"] == f"/release-audit?tab=itsm&change={emerg['id']}"
+        alert_item = next(i for i in body["items"] if i["type"] == "alert")
+        assert alert_item["link"] == "/obs?tab=alerts"
         # A different admin is not assigned the CAB row.
         other_inbox = client.get("/api/v1/itsm/inbox", headers=admin).json()
         assert not any(
