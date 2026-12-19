@@ -220,7 +220,11 @@ export const api = {
     URL.revokeObjectURL(url)
   },
   async openWs(path: string): Promise<WebSocket> {
-    const { ticket } = await api.post<{ ticket: string }>('/auth/ws-ticket', {})
+    // The backend ticket endpoint requires an explicit purpose; SSH tickets are also bound
+    // to the target asset id (/ws/ssh/{asset_id}). Sending `{}` always failed with 422.
+    const sshMatch = /^\/ws\/ssh\/(\d+)(?:[?#]|$)/.exec(path)
+    const ticketRequest = sshMatch ? { purpose: 'ssh', asset_id: Number(sshMatch[1]) } : { purpose: 'logs' }
+    const { ticket } = await api.post<{ ticket: string }>('/auth/ws-ticket', ticketRequest)
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const separator = path.includes('?') ? '&' : '?'
     return new WebSocket(`${protocol}//${window.location.host}${path}${separator}ticket=${encodeURIComponent(ticket)}`)
