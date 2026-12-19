@@ -132,7 +132,11 @@
 .bank-tabs {
   display: flex;
   align-items: stretch;
-  justify-content: center;
+
+  /* Keep tabs centred when they fit, but never let overflow spill past the start edge
+     (a plain `center` makes the first tabs unreachable under the brand/actions columns). */
+  justify-content: flex-start;
+  justify-content: safe center;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -1479,6 +1483,39 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Mid-width desktops: move the primary tabs to their own full-width row before the
+   single-row top bar (brand + tabs + actions) becomes too narrow to show every tab. */
+@media (max-width: 1660px) {
+  .bank-ops {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .bank-top {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    min-width: 0;
+  }
+  .bank-brand {
+    border-right: 0;
+    padding: 8px 14px;
+    min-width: 0;
+  }
+  .bank-account {
+    border-left: 1px solid rgba(0, 0, 0, 0.25);
+  }
+  .bank-tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    border-top: 1px solid rgba(0, 0, 0, 0.18);
+    min-width: 0;
+    overflow-x: auto;
+  }
+  .bank-tab {
+    min-height: 42px;
+    font-size: 13px;
+  }
 }
 
 @media (max-width: 1180px) {

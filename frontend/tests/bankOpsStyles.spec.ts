@@ -25,6 +25,14 @@ describe('银行子系统离线视觉规范', () => {
     expect(shell).not.toMatch(/https?:\/\//i)
   })
 
+  it('顶栏主功能页签在中等宽度换行到独立行，且溢出时不会被居中裁切', () => {
+    expect(css).toMatch(/\.bank-tabs\s*\{[^}]*justify-content:\s*flex-start;[^}]*justify-content:\s*safe center;/)
+    expect(css).toMatch(/@media\s*\(max-width:\s*1660px\)\s*\{[\s\S]*?\.bank-tabs\s*\{[^}]*grid-column:\s*1 \/ -1/)
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*1660px\)\s*\{[\s\S]*?\.bank-tabs\s*\{[^}]*justify-content:\s*flex-start;/,
+    )
+  })
+
   it('独立子系统路由注册 infra / obs 页面', () => {
     expect(infraRouter).toContain("path: '/'")
     expect(infraRouter).toContain("import('@/views/InfraOpsView.vue')")

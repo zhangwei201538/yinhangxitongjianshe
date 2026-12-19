@@ -6,6 +6,8 @@ import InfraOpsView from '@/views/InfraOpsView.vue'
 import ObservabilityCollabView from '@/views/ObservabilityCollabView.vue'
 import * as infraApi from '@/api/infraOps'
 import * as obsApi from '@/api/obsCollab'
+import * as bankApi from '@/api/bankPlatform'
+import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import type { Role, User } from '@/api/types'
 
@@ -566,6 +568,19 @@ describe('InfraOpsView 基础设施与运维中心', () => {
 })
 
 describe('ObservabilityCollabView 可观测性与协同中心', () => {
+  it('独立 obs 平台挂载时加载授权应用与通知（修复运营总览/业务 Wiki 空数据）', async () => {
+    const pinia = authFor('operator')
+    const appsSpy = vi.spyOn(bankApi, 'listMyApps').mockResolvedValue([])
+    const notifSpy = vi.spyOn(bankApi, 'listNotifications').mockResolvedValue({ unread_count: 0, total: 0, items: [] })
+    const appContext = useAppContextStore()
+    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    await settle()
+    expect(appsSpy).toHaveBeenCalledTimes(1)
+    expect(notifSpy).toHaveBeenCalledTimes(1)
+    expect(appContext.authorizedApps).toEqual([])
+    expect(wrapper.find('.bank-tabs').exists()).toBe(true)
+  })
+
   it('A-22 支持通过 ?tab= 直达应急事件页签（待办跳转）', async () => {
     mockRouterState.fullPath = '/?tab=incident'
     try {

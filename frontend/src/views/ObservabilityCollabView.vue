@@ -10,6 +10,7 @@ const MonitorCollabView = defineAsyncComponent(() => import('@/views/MonitorColl
 const WikiView = defineAsyncComponent(() => import('@/views/WikiView.vue'))
 const ExecutiveMetricsPanel = defineAsyncComponent(() => import('@/components/metrics/ExecutiveMetricsPanel.vue'))
 const ReleaseJourneyTimeline = defineAsyncComponent(() => import('@/components/metrics/ReleaseJourneyTimeline.vue'))
+import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import {
   ackObsIncidentResponder,
@@ -62,6 +63,7 @@ type TabId =
   | 'legacy-wiki'
 
 const router = useRouter()
+const appContext = useAppContextStore()
 const auth = useAuthStore()
 const canWrite = computed(() => auth.can('operator'))
 const isAdmin = computed(() => auth.can('admin'))
@@ -977,6 +979,10 @@ async function applyWikiFilters() {
 }
 
 onMounted(() => {
+  // The standalone obs app has no AppLayout wrapper: load the authorized app list and
+  // notifications here so DashboardView / WikiView / MonitorCollabView see real data.
+  void appContext.refreshApps()
+  void appContext.refreshNotifications()
   void refreshAll()
 })
 </script>

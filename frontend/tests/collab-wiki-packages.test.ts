@@ -231,7 +231,7 @@ describe('Task 9: Monitor @Collab, Per-App Wiki, Software Packages, Governance, 
     const auth = useAuthStore()
     auth.user = adminUser
     const appContext = useAppContextStore()
-    appContext.authorizedApps = [mockApp]
+    appContext.authorizedApps = [mockApp, { ...mockApp, id: 102, code: 'unified-payment', name: '统一支付网关' }]
     appContext.selectedAppId = 101
     mockRoute.path = '/wiki'
 
@@ -308,12 +308,21 @@ describe('Task 9: Monitor @Collab, Per-App Wiki, Software Packages, Governance, 
       }),
     )
 
-    // Switching appId reloads Wiki tree for new app without cross-app residue
+    // Switching app via the header selector reloads Wiki tree for new app without cross-app residue
     listWikiSpy.mockResolvedValueOnce({ app_id: 102, view: 'tree', total: 0, items: [] })
-    appContext.selectedAppId = 102
+    const appSwitch = wrapper.get('[data-testid="wiki-app-switch"]')
+    await appSwitch.setValue('102')
     await flushPromises()
+    expect(appContext.selectedAppId).toBe(102)
     expect(listWikiSpy).toHaveBeenLastCalledWith(expect.objectContaining({ app_id: 102, view: 'tree' }))
     expect(wrapper.text()).not.toContain('核心账务部署 Runbook')
+
+    // Choosing the empty option returns to the authorized-app picker grid
+    await appSwitch.setValue('')
+    await flushPromises()
+    expect(appContext.selectedAppId).toBeNull()
+    expect(wrapper.text()).toContain('业务 Wiki 按应用隔离存储')
+    expect(wrapper.text()).toContain('统一支付网关')
 
     wrapper.unmount()
   })

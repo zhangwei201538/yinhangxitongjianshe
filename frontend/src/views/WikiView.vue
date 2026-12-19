@@ -94,6 +94,10 @@ const pageLatest = useLatestRequest()
 
 const selectedAppId = computed(() => appContext.selectedAppId)
 
+function handleAppSwitch(value: number | ''): void {
+  appContext.selectApp(value === '' ? null : Number(value))
+}
+
 const canWriteWiki = computed(() => {
   if (auth.isAdmin) return true
   const roles = appContext.selectedApp?.my_roles ?? []
@@ -419,6 +423,14 @@ watch(categoryFilter, () => {
       description="按业务应用严格隔离的树形 Markdown 文档库，覆盖系统概览、接口契约、部署手册、Runbook 与告警故障复盘沉淀。"
     >
       <template #actions>
+        <AppPicker
+          v-if="selectedAppId"
+          mode="select"
+          :model-value="selectedAppId"
+          placeholder="切换业务系统"
+          select-test-id="wiki-app-switch"
+          @update:model-value="handleAppSwitch"
+        />
         <button
           v-if="selectedAppId"
           type="button"
@@ -446,7 +458,7 @@ watch(categoryFilter, () => {
     <template v-if="selectedAppId === null">
       <div class="info-callout flex items-center gap-2">
         <Globe class="h-4 w-4 shrink-0 text-ink-brand" />
-        <span>业务 Wiki 按应用隔离存储。请从左侧应用菜单选择业务系统，或点击下方卡片进入对应文档库。</span>
+        <span>业务 Wiki 按应用隔离存储。请点击下方业务系统卡片进入对应文档库。</span>
       </div>
 
       <AppPicker mode="grid" empty-text="暂无已授权业务系统。" />
