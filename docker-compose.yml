@@ -6,6 +6,10 @@ x-subsystem-env: &subsystem-env
   OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
   OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
   OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
+  OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
+  OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
+  # All five standalone subsystems share ephemeral auth/WS state and the live log relay.
+  OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/2
   OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
   OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
   OPS_RUN_COLLECTOR: "false"
@@ -14,6 +18,13 @@ x-subsystem-env: &subsystem-env
   OPS_ALLOW_LOCAL_EXEC: "false"
   OPS_METRICS_TOKEN: ${OPS_METRICS_TOKEN:?set OPS_METRICS_TOKEN in .env}
   OPS_CORS_ORIGINS: ${OPS_CORS_ORIGINS:-http://127.0.0.1:8000}
+  OPS_CSP_STRICT_STYLE: ${OPS_CSP_STRICT_STYLE:-false}
+  OPS_REQUIRE_CHANGE_TICKET: ${OPS_REQUIRE_CHANGE_TICKET:-false}
+  OPS_SIEM_WEBHOOK_URL: ${OPS_SIEM_WEBHOOK_URL:-}
+  OPS_SIEM_WEBHOOK_TOKEN: ${OPS_SIEM_WEBHOOK_TOKEN:-}
+  OPS_SIEM_EXPORT_BATCH_SIZE: ${OPS_SIEM_EXPORT_BATCH_SIZE:-100}
+  OPS_SUPPLY_CHAIN_GATE_ENABLED: ${OPS_SUPPLY_CHAIN_GATE_ENABLED:-true}
+  OPS_SUPPLY_CHAIN_GATE_REQUIRED: ${OPS_SUPPLY_CHAIN_GATE_REQUIRED:-false}
   # 仅信任固定编排子网 172.30.0.0/16 内 Traefik 转发的 X-Forwarded-* 头。
   OPS_FORWARDED_ALLOW_IPS: ${OPS_GATEWAY_FORWARDED_ALLOW_IPS:-172.30.0.0/16}
 
@@ -29,7 +40,8 @@ x-relying-party-env: &relying-party-env
   OPS_AAM_TOKEN_URL: http://aam-portal:8000/oauth/token
   OPS_AAM_USERINFO_URL: http://aam-portal:8000/oauth/userinfo
   OPS_AAM_JWKS_URL: http://aam-portal:8000/.well-known/jwks.json
-  OPS_AAM_ISSUER: ""
+  # Must match the AAM issuer/audience. Overridden with the public HTTPS origin in prod renders.
+  OPS_AAM_ISSUER: ${OPS_AAM_ISSUER:-http://aam.localhost}
   OPS_AAM_SCOPES: "openid profile email roles"
   OPS_AAM_USERNAME_CLAIM: preferred_username
   OPS_AAM_DISPLAY_NAME_CLAIM: name
@@ -105,12 +117,20 @@ services:
       OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
+      OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
+      OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
       OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
       OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
       OPS_USE_CELERY: "true"
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis:6379/1
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
+      OPS_REQUIRE_CHANGE_TICKET: ${OPS_REQUIRE_CHANGE_TICKET:-false}
+      OPS_SIEM_WEBHOOK_URL: ${OPS_SIEM_WEBHOOK_URL:-}
+      OPS_SIEM_WEBHOOK_TOKEN: ${OPS_SIEM_WEBHOOK_TOKEN:-}
+      OPS_SIEM_EXPORT_BATCH_SIZE: ${OPS_SIEM_EXPORT_BATCH_SIZE:-100}
+      OPS_SUPPLY_CHAIN_GATE_ENABLED: ${OPS_SUPPLY_CHAIN_GATE_ENABLED:-true}
+      OPS_SUPPLY_CHAIN_GATE_REQUIRED: ${OPS_SUPPLY_CHAIN_GATE_REQUIRED:-false}
       OPS_METRICS_TOKEN: ${OPS_METRICS_TOKEN:?set OPS_METRICS_TOKEN in .env}
       # Only trust X-Forwarded-* from these proxy IPs/CIDRs. Loopback default: direct
       # clients cannot forge the audited source IP. Set to the proxy CIDR when behind one.
@@ -196,6 +216,8 @@ services:
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
       # The worker decrypts asset credentials before opening SSH sessions.
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
+      OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
+      OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
       OPS_USE_CELERY: "true"
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis:6379/1
@@ -251,6 +273,8 @@ services:
       OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
+      OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
+      OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
       OPS_RUN_COLLECTOR: "true"
       OPS_COLLECT_INTERVAL: ${OPS_COLLECT_INTERVAL:-5}
@@ -291,7 +315,7 @@ services:
       OPS_WEBHOOK_MAX_RESPONSE_BYTES: ${OPS_WEBHOOK_MAX_RESPONSE_BYTES:-65536}
       # Syslog 接收器（默认关闭）。端口非 514：容器以非 root 运行，不能绑定特权端口。
       OPS_SYSLOG_ENABLED: ${OPS_SYSLOG_ENABLED:-false}
-      OPS_SYSLOG_BIND: ${OPS_SYSLOG_BIND:-0.0.0.0}
+      OPS_SYSLOG_BIND: ${OPS_SYSLOG_BIND:-127.0.0.1}
       OPS_SYSLOG_PORT: ${OPS_SYSLOG_PORT:-5140}
       OPS_SYSLOG_ALLOWED_CIDRS: ${OPS_SYSLOG_ALLOWED_CIDRS:-}
       OPS_SYSLOG_RATE_LIMIT_PER_SOURCE: ${OPS_SYSLOG_RATE_LIMIT_PER_SOURCE:-200}
@@ -334,6 +358,18 @@ services:
       - prometheus_data:/prometheus
     depends_on:
       aether-api:
+        condition: service_healthy
+      # Standalone /metrics targets. Scrapes use the same OPS_METRICS_TOKEN from .env; AAM,
+      # dev and audit become scrape-ready once Antigravity calls install_subsystem_metrics(app).
+      aam-portal:
+        condition: service_healthy
+      dev-release-hub:
+        condition: service_healthy
+      release-audit:
+        condition: service_healthy
+      infra-ops:
+        condition: service_healthy
+      obs-collab:
         condition: service_healthy
     restart: unless-stopped
 
@@ -383,6 +419,7 @@ services:
       # AAM 自身作为身份提供方，不通过自身做 OIDC 登录（不继承 relying-party env）。
       OPS_AAM_ENABLED: "false"
       OPS_AAM_REQUIRED: "false"
+      OPS_AAM_ISSUER: ${OPS_AAM_ISSUER:-http://aam.localhost}
       OPS_AAM_DEV_AUTO_APPROVE: ${OPS_AAM_DEV_AUTO_APPROVE:-false}
       OPS_AAM_POST_LOGOUT_REDIRECTS: ${OPS_AAM_POST_LOGOUT_REDIRECTS:-http://aam.localhost,http://dev.localhost,http://audit.localhost,http://infra.localhost,http://obs.localhost,http://aam.localhost:8181,http://dev.localhost:8182,http://audit.localhost:8183,http://infra.localhost:8184,http://obs.localhost:8185}
     healthcheck:
@@ -393,6 +430,8 @@ services:
       start_period: 20s
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
 
@@ -424,6 +463,8 @@ services:
         condition: service_healthy
       aether-api:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -453,6 +494,8 @@ services:
       db:
         condition: service_healthy
       aether-api:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
 
@@ -484,6 +527,8 @@ services:
         condition: service_healthy
       aether-api:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -513,6 +558,8 @@ services:
       db:
         condition: service_healthy
       aether-api:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
 

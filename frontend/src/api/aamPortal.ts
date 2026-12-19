@@ -225,3 +225,88 @@ export function resetAamMfa(payload: { current_password?: string; username?: str
 export function purgeAamDemo(confirm: boolean) {
   return api.post<AamPurgeDemoResult>('/aam/maintenance/purge-demo', { confirm })
 }
+
+export interface DualControlChallengeItem {
+  challenge_id: string
+  action: string
+  resource_id: string
+  requester: string
+  change_request_id: string
+  reason: string
+  status: 'pending' | 'approved' | 'consumed' | 'expired' | 'rejected' | string
+  approver: string | null
+  comment: string
+  mfa_verified: boolean
+  approved_at: string | null
+  token_expires_at: string | null
+  consumed_at: string | null
+  consumed_by: string | null
+  expires_at: string | null
+  created_at: string | null
+}
+
+export interface DualControlApproveResult {
+  challenge_id: string
+  approval_token: string
+  action: string
+  resource_id: string
+  requester: string
+  approver: string
+  change_request_id: string
+  mfa_verified: boolean
+  ttl_seconds: number
+  expires_at: string | null
+}
+
+export interface DualControlVerifyResult {
+  valid: boolean
+  consumed: boolean
+  error?: string
+  detail?: string
+  challenge_id?: string
+  action?: string
+  resource_id?: string
+  requester?: string
+  approver?: string
+  change_request_id?: string
+  mfa_verified?: boolean
+}
+
+export function listDualControlChallenges(status?: string) {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  return api.get<{ items: DualControlChallengeItem[] }>(`/aam/dual-control/challenges${qs}`)
+}
+
+export function createDualControlChallenge(payload: {
+  action: string
+  resource_id: string
+  requester?: string
+  change_request_id?: string
+  reason?: string
+  ttl_seconds?: number
+}) {
+  return api.post<DualControlChallengeItem>('/aam/dual-control/challenge', payload)
+}
+
+export function approveDualControlChallenge(payload: {
+  challenge_id: string
+  approver_username?: string
+  approver_password: string
+  otp?: string
+  comment: string
+  action_or_role?: string
+  held_roles?: string[]
+  token_ttl_seconds?: number
+}) {
+  return api.post<DualControlApproveResult>('/aam/dual-control/approve', payload)
+}
+
+export function verifyDualControlToken(payload: {
+  approval_token: string
+  action?: string
+  resource_id?: string
+  requester?: string
+  executor?: string
+}) {
+  return api.post<DualControlVerifyResult>('/aam/dual-control/verify', payload)
+}

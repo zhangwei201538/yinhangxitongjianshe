@@ -25,7 +25,8 @@ class Application(Base):
     code = Column(String(64), unique=True, index=True, nullable=False)
     name = Column(String(128), nullable=False)
     department = Column(String(128), default="")
-    tier = Column(String(32), default="tier2")  # tier1 / tier2 / tier3
+    # A/B/C = 核心/重要/一般；tier1/tier2/tier3 为向后兼容别名（映射 A/B/C）。
+    tier = Column(String(32), default="tier2")
     owner_user_id = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )

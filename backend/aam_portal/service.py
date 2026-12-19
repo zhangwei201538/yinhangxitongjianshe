@@ -17,8 +17,10 @@ from sqlalchemy.orm import Session
 
 from backend.aam_portal.models import (
     AamAuditLog,
+    AamDualControlChallenge,
     AamMfaCredential,
     AamOidcClient,
+    AamPasswordPolicyState,
     AamPolicyConfig,
     AamRbacMatrix,
     AamSession,
@@ -365,6 +367,308 @@ def verify_client_credentials(client: AamOidcClient, client_secret: Optional[str
     return verify_password(client_secret, client.client_secret_hash)
 
 
+# ---------------------------------------------------------------------------
+# Runtime SoD (Segregation of Duties) Policy Engine
+# ---------------------------------------------------------------------------
+
+
+def _normalize_role(value: Optional[str]) -> str:
+    return (value or "").strip().lower()
+
+
+def _load_sod_matrix_map(db: Session) -> Dict[str, set[str]]:
+    """Return symmetric conflict map derived from AamRbacMatrix.sod_conflicts."""
+    conflicts_map: Dict[str, set[str]] = {}
+    rows = db.query(AamRbacMatrix).all()
+    for row in rows:
+        rc = _normalize_role(row.role_code)
+        if not rc:
+            continue
+        conflicts_map.setdefault(rc, set())
+        for conflict in row.sod_conflicts or []:
+            cc = _normalize_role(str(conflict))
+            if not cc or cc == rc:
+                continue
+            conflicts_map[rc].add(cc)
+            conflicts_map.setdefault(cc, set()).add(rc)
+    return conflicts_map
+
+
+def check_sod_conflicts(
+    db: Session,
+    username: str,
+    action_or_role: str,
+    target_resource: Optional[str] = None,
+    *,
+    held_roles: Optional[list[str]] = None,
+    applicant: Optional[str] = None,
+    approver: Optional[str] = None,
+    executor: Optional[str] = None,
+    actor: Optional[str] = None,
+    ip_address: str = "127.0.0.1",
+    record_audit: bool = True,
+) -> Dict[str, Any]:
+    """Evaluate runtime SoD rules against mutually exclusive roles and self-approval flows.
+
+    Writes a hash-chained AamAuditLog entry (event_type="SOD_BLOCKED", status="blocked")
+    whenever a conflict is detected and `record_audit` is True.
+    """
+    norm_user = (username or "").strip()
+    norm_target_action = _normalize_role(action_or_role)
+    norm_applicant = (applicant or "").strip()
+    norm_approver = (approver or "").strip()
+    norm_executor = (executor or "").strip()
+
+    conflicts: list[Dict[str, str]] = []
+
+    # 1. Self-review / self-approval / approver==executor checks (four-eyes principle)
+    if norm_applicant and norm_approver and norm_applicant.lower() == norm_approver.lower():
+        conflicts.append(
+            {
+                "rule_id": "SOD_SELF_APPROVAL",
+                "type": "self_approval",
+                "reason": f"违反职责分离四眼原则：申请人（{norm_applicant}）与审批人（{norm_approver}）不能为同一用户",
+            }
+        )
+    if norm_approver and norm_executor and norm_approver.lower() == norm_executor.lower():
+        conflicts.append(
+            {
+                "rule_id": "SOD_APPROVER_EXECUTOR",
+                "type": "approver_executor",
+                "reason": f"违反职责分离原则：审批人（{norm_approver}）与执行人（{norm_executor}）不能为同一用户",
+            }
+        )
+    if norm_applicant and norm_executor and norm_applicant.lower() == norm_executor.lower():
+        conflicts.append(
+            {
+                "rule_id": "SOD_SELF_EXECUTION",
+                "type": "self_execution",
+                "reason": f"违反职责分离原则：申请人（{norm_applicant}）与生产执行人（{norm_executor}）不能为同一用户",
+            }
+        )
+
+    # Also catch implicit self-action when caller only supplies username + applicant/approver
+    if norm_user and norm_applicant and norm_target_action in {"approve", "qa_approve", "ops_approve", "ticket:qa_approve", "ticket:ops_approve"}:
+        if norm_user.lower() == norm_applicant.lower() and not any(c["rule_id"] == "SOD_SELF_APPROVAL" for c in conflicts):
+            conflicts.append(
+                {
+                    "rule_id": "SOD_SELF_APPROVAL",
+                    "type": "self_approval",
+                    "reason": f"违反职责分离四眼原则：用户 {norm_user} 不得审批自己提交的申请",
+                }
+            )
+    if norm_user and norm_approver and norm_target_action in {"execute", "deploy:prod", "deploy"}:
+        if norm_user.lower() == norm_approver.lower() and not any(c["rule_id"] == "SOD_APPROVER_EXECUTOR" for c in conflicts):
+            conflicts.append(
+                {
+                    "rule_id": "SOD_APPROVER_EXECUTOR",
+                    "type": "approver_executor",
+                    "reason": f"违反职责分离原则：用户 {norm_user} 不得执行自己审批通过的变更",
+                }
+            )
+
+    # 2. Mutually exclusive role binding checks from AamRbacMatrix
+    matrix_map = _load_sod_matrix_map(db)
+    effective_roles: set[str] = {_normalize_role(r) for r in (held_roles or []) if _normalize_role(r)}
+    if held_roles is None and norm_user:
+        # Derive currently held roles from active AAM sessions
+        active_sessions = (
+            db.query(AamSession)
+            .filter(AamSession.username == norm_user, AamSession.status == "active")
+            .all()
+        )
+        for sess in active_sessions:
+            sr = _normalize_role(sess.role)
+            if sr:
+                effective_roles.add(sr)
+
+    conflicting_with = matrix_map.get(norm_target_action, set())
+    for existing in sorted(effective_roles):
+        if existing in conflicting_with or norm_target_action in matrix_map.get(existing, set()):
+            pair = sorted([existing, norm_target_action])
+            rule_id = f"SOD_ROLE_{pair[0].upper()}_{pair[1].upper()}"
+            conflicts.append(
+                {
+                    "rule_id": rule_id,
+                    "type": "role_conflict",
+                    "reason": f"角色互斥冲突：用户 {norm_user} 已持有角色 '{existing}'，禁止兼任互斥角色 '{norm_target_action}'",
+                }
+            )
+
+    blocked = len(conflicts) > 0
+    if blocked and record_audit:
+        summary_rules = ",".join(c["rule_id"] for c in conflicts)
+        summary_reason = "；".join(c["reason"] for c in conflicts)
+        res_suffix = f" [resource={target_resource}]" if target_resource else ""
+        record_aam_audit(
+            db,
+            event_type="SOD_BLOCKED",
+            actor=actor or norm_user or "unknown",
+            subject=norm_user,
+            client_id=target_resource or "aam-sod-engine",
+            ip_address=ip_address,
+            status="blocked",
+            detail=f"[{summary_rules}] {summary_reason}{res_suffix}",
+        )
+        db.flush()
+
+    return {
+        "allowed": not blocked,
+        "blocked": blocked,
+        "username": norm_user,
+        "action_or_role": action_or_role,
+        "target_resource": target_resource,
+        "conflicts": conflicts,
+        "rule_id": conflicts[0]["rule_id"] if conflicts else None,
+        "reason": conflicts[0]["reason"] if conflicts else None,
+    }
+
+
+def list_sod_rules(db: Session) -> list[Dict[str, Any]]:
+    """Return all configured role SoD conflict rules plus built-in four-eyes rules."""
+    rows = db.query(AamRbacMatrix).order_by(AamRbacMatrix.id.asc()).all()
+    rules: list[Dict[str, Any]] = [
+        {
+            "rule_id": "SOD_SELF_APPROVAL",
+            "type": "self_approval",
+            "description": "申请人与审批人不能为同一用户（四眼原则）",
+            "roles": ["applicant", "approver"],
+        },
+        {
+            "rule_id": "SOD_APPROVER_EXECUTOR",
+            "type": "approver_executor",
+            "description": "审批人与执行人不能为同一用户",
+            "roles": ["approver", "executor"],
+        },
+        {
+            "rule_id": "SOD_SELF_EXECUTION",
+            "type": "self_execution",
+            "description": "申请人与生产执行人不能为同一用户",
+            "roles": ["applicant", "executor"],
+        },
+    ]
+    seen_pairs: set[tuple[str, str]] = set()
+    for row in rows:
+        rc = _normalize_role(row.role_code)
+        for c in row.sod_conflicts or []:
+            cc = _normalize_role(str(c))
+            if not rc or not cc or rc == cc:
+                continue
+            pair = tuple(sorted((rc, cc)))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            rules.append(
+                {
+                    "rule_id": f"SOD_ROLE_{pair[0].upper()}_{pair[1].upper()}",
+                    "type": "role_conflict",
+                    "description": f"角色 {pair[0]} 与 {pair[1]} 互斥，禁止同一用户兼任",
+                    "roles": list(pair),
+                }
+            )
+    return rules
+
+
+# ---------------------------------------------------------------------------
+# Password Lifecycle & Rotation Enforcement (A-8)
+# ---------------------------------------------------------------------------
+
+PASSWORD_HISTORY_DEPTH = 5
+
+
+def validate_password_complexity(password: str) -> Optional[str]:
+    """Enforce bank-grade password complexity; returns error message or None if valid."""
+    pwd = password or ""
+    if len(pwd) < 12:
+        return "新口令长度至少需要 12 位"
+    if not any(ch.isupper() for ch in pwd):
+        return "新口令必须包含至少一个大写字母"
+    if not any(ch.islower() for ch in pwd):
+        return "新口令必须包含至少一个小写字母"
+    if not any(ch.isdigit() for ch in pwd):
+        return "新口令必须包含至少一个数字"
+    if not any(not ch.isalnum() for ch in pwd):
+        return "新口令必须包含至少一个特殊字符"
+    return None
+
+
+def get_or_create_password_state(db: Session, user: Any) -> AamPasswordPolicyState:
+    state = (
+        db.query(AamPasswordPolicyState)
+        .filter(AamPasswordPolicyState.username == user.username)
+        .first()
+    )
+    if state is None:
+        state = AamPasswordPolicyState(
+            username=user.username,
+            password_changed_at=getattr(user, "created_at", None) or utc_now(),
+            must_change_password=False,
+            history_hashes=[],
+        )
+        db.add(state)
+        db.flush()
+    return state
+
+
+def check_password_change_required(db: Session, user: Any) -> tuple[bool, Optional[str]]:
+    """Return (required, reason) when first-login forced change or rotation expiry triggers."""
+    state = get_or_create_password_state(db, user)
+    if state.must_change_password:
+        return True, "首次登录或管理员要求修改口令，请立即更新口令后继续"
+    policy = get_default_policy(db)
+    rotation_days = max(1, int(policy.password_rotation_days)) if policy and policy.password_rotation_days else 90
+    changed_at = state.password_changed_at or utc_now()
+    if utc_now() - changed_at >= timedelta(days=rotation_days):
+        return True, f"口令已超过 {rotation_days} 天轮换周期，请先修改口令后继续"
+    return False, None
+
+
+def change_user_password(
+    db: Session,
+    user: Any,
+    new_password: str,
+    *,
+    actor: Optional[str] = None,
+    ip_address: str = "127.0.0.1",
+    history_depth: int = PASSWORD_HISTORY_DEPTH,
+) -> tuple[bool, Optional[str]]:
+    """Validate complexity & history reuse, then update user password hash and lifecycle state."""
+    err = validate_password_complexity(new_password)
+    if err:
+        return False, err
+
+    if verify_password(new_password, user.password_hash):
+        return False, "新口令不能与当前口令相同"
+
+    state = get_or_create_password_state(db, user)
+    recent_hashes = list(state.history_hashes or [])[-history_depth:]
+    for old_hash in recent_hashes:
+        if isinstance(old_hash, str) and verify_password(new_password, old_hash):
+            return False, f"新口令不能与最近 {history_depth} 次历史口令重复"
+
+    # Keep only PBKDF2 hashes of prior passwords; never store plaintext.
+    updated_history = (recent_hashes + [user.password_hash])[-history_depth:]
+    user.password_hash = hash_password(new_password)
+    if hasattr(user, "token_version"):
+        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
+    state.history_hashes = updated_history
+    state.password_changed_at = utc_now()
+    state.must_change_password = False
+
+    record_aam_audit(
+        db,
+        event_type="PASSWORD_CHANGED",
+        actor=actor or user.username,
+        subject=user.username,
+        client_id="aam-portal",
+        ip_address=ip_address,
+        status="success",
+        detail=f"用户 {user.username} 完成口令更新（已校验复杂度与最近 {history_depth} 次历史口令）",
+    )
+    db.flush()
+    return True, None
+
+
 def ensure_aam_essentials(db: Session) -> None:
     """Idempotently seed essential AAM policy, RS256 signing key, and RBAC reference matrix."""
     if db.query(AamPolicyConfig).filter(AamPolicyConfig.policy_key == "default").first() is None:
@@ -577,3 +881,283 @@ def seed_aam_defaults(db: Session) -> None:
     """Seed essential AAM config and, when OPS_SEED_DEMO=true in non-prod, demo data."""
     ensure_aam_essentials(db)
     seed_aam_demo(db)
+
+
+# ---------------------------------------------------------------------------
+# Dual-Control Single-Use Approval Token Service (A-14)
+# ---------------------------------------------------------------------------
+
+
+def hash_approval_token(raw_token: str) -> str:
+    """Return hex SHA-256 digest of a raw dual-control approval token."""
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+
+
+def create_dual_control_challenge(
+    db: Session,
+    *,
+    action: str,
+    resource_id: str,
+    requester: str,
+    actor: str,
+    ttl_seconds: int = 300,
+    change_request_id: str = "",
+    reason: str = "",
+    ip_address: str = "127.0.0.1",
+) -> AamDualControlChallenge:
+    """Persist a pending dual-control review challenge and log it to the audit chain."""
+    now = utc_now()
+    bounded_ttl = max(30, min(int(ttl_seconds), 3600))
+    challenge_id = f"dc_{secrets.token_hex(10)}"
+    row = AamDualControlChallenge(
+        challenge_id=challenge_id,
+        action=action.strip(),
+        resource_id=resource_id.strip(),
+        requester=requester.strip(),
+        change_request_id=(change_request_id or "").strip(),
+        reason=(reason or "").strip(),
+        status="pending",
+        expires_at=now + timedelta(seconds=bounded_ttl),
+        created_at=now,
+    )
+    db.add(row)
+    db.flush()
+    record_aam_audit(
+        db,
+        event_type="DUAL_CONTROL_CHALLENGE_CREATED",
+        actor=actor,
+        subject=row.requester,
+        client_id=row.challenge_id,
+        ip_address=ip_address,
+        status="success",
+        detail=f"发起双人复核请求 action={row.action} resource={row.resource_id} cr={row.change_request_id or '-'} ttl={bounded_ttl}s",
+    )
+    return row
+
+
+def issue_dual_control_approval_token(
+    db: Session,
+    challenge: AamDualControlChallenge,
+    *,
+    approver_username: str,
+    comment: str,
+    mfa_verified: bool,
+    token_ttl_seconds: int = 300,
+    submitted_via: str = "",
+    ip_address: str = "127.0.0.1",
+) -> tuple[str, int]:
+    """Mark a pending challenge approved and store only the SHA-256 hash of a one-time token."""
+    now = utc_now()
+    bounded_ttl = max(30, min(int(token_ttl_seconds), 600))
+    raw_token = f"aam_dc_{secrets.token_urlsafe(32)}"
+    token_hash = hash_approval_token(raw_token)
+    expires_at = now + timedelta(seconds=bounded_ttl)
+
+    updated = (
+        db.query(AamDualControlChallenge)
+        .filter(
+            AamDualControlChallenge.id == challenge.id,
+            AamDualControlChallenge.status == "pending",
+        )
+        .update(
+            {
+                "status": "approved",
+                "approver": approver_username,
+                "comment": (comment or "").strip(),
+                "mfa_verified": bool(mfa_verified),
+                "approval_token_hash": token_hash,
+                "approved_at": now,
+                "token_expires_at": expires_at,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        raise ValueError("challenge_already_processed")
+
+    challenge.status = "approved"
+    challenge.approver = approver_username
+    challenge.comment = (comment or "").strip()
+    challenge.mfa_verified = bool(mfa_verified)
+    challenge.approval_token_hash = token_hash
+    challenge.approved_at = now
+    challenge.token_expires_at = expires_at
+
+    via_suffix = f" submitted_via={submitted_via}" if submitted_via and submitted_via != approver_username else ""
+    record_aam_audit(
+        db,
+        event_type="DUAL_CONTROL_APPROVED",
+        actor=approver_username,
+        subject=challenge.requester,
+        client_id=challenge.challenge_id,
+        ip_address=ip_address,
+        status="success",
+        detail=f"双人复核通过并签发一次性令牌 action={challenge.action} resource={challenge.resource_id} mfa={bool(mfa_verified)}{via_suffix}",
+    )
+    return raw_token, bounded_ttl
+
+
+def verify_and_consume_dual_control_token(
+    db: Session,
+    *,
+    approval_token: str,
+    action: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    requester: Optional[str] = None,
+    executor: Optional[str] = None,
+    consumer: str = "system",
+    ip_address: str = "127.0.0.1",
+) -> tuple[int, Dict[str, Any]]:
+    """Validate and atomically consume a single-use approval token. Returns (http_status, payload)."""
+    token_hash = hash_approval_token(approval_token)
+    row = (
+        db.query(AamDualControlChallenge)
+        .filter(AamDualControlChallenge.approval_token_hash == token_hash)
+        .first()
+    )
+    if row is None:
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_VERIFY_FAILED",
+            actor=consumer,
+            client_id="dual-control",
+            ip_address=ip_address,
+            status="blocked",
+            detail="双人复核令牌校验失败：令牌不存在或无效",
+        )
+        db.commit()
+        return 404, {"valid": False, "consumed": False, "error": "token_not_found", "detail": "双人复核令牌无效或不存在"}
+
+    now = utc_now()
+    if row.status == "consumed":
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_REPLAY_BLOCKED",
+            actor=consumer,
+            subject=row.requester,
+            client_id=row.challenge_id,
+            ip_address=ip_address,
+            status="blocked",
+            detail=f"拦截重放双人复核令牌 action={row.action} resource={row.resource_id}",
+        )
+        db.commit()
+        return 409, {"valid": False, "consumed": False, "error": "token_replayed", "detail": "双人复核令牌已被消费，禁止重放"}
+
+    if row.status == "expired" or (row.token_expires_at is not None and now > row.token_expires_at):
+        row.status = "expired"
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_EXPIRED",
+            actor=consumer,
+            subject=row.requester,
+            client_id=row.challenge_id,
+            ip_address=ip_address,
+            status="blocked",
+            detail=f"双人复核令牌已过期 action={row.action} resource={row.resource_id}",
+        )
+        db.commit()
+        return 410, {"valid": False, "consumed": False, "error": "token_expired", "detail": "双人复核令牌已过期，请重新发起复核"}
+
+    if row.status != "approved":
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_VERIFY_FAILED",
+            actor=consumer,
+            subject=row.requester,
+            client_id=row.challenge_id,
+            ip_address=ip_address,
+            status="blocked",
+            detail=f"双人复核令牌状态非法：{row.status}",
+        )
+        db.commit()
+        return 409, {"valid": False, "consumed": False, "error": "token_invalid_state", "detail": f"双人复核令牌当前状态不可用（{row.status}）"}
+
+    if (
+        (action and action.strip() != row.action)
+        or (resource_id and resource_id.strip() != row.resource_id)
+        or (requester and requester.strip().lower() != row.requester.lower())
+    ):
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_SCOPE_MISMATCH",
+            actor=consumer,
+            subject=row.requester,
+            client_id=row.challenge_id,
+            ip_address=ip_address,
+            status="blocked",
+            detail=f"双人复核令牌绑定范围不匹配 expected=({row.action},{row.resource_id},{row.requester})",
+        )
+        db.commit()
+        return 403, {"valid": False, "consumed": False, "error": "scope_mismatch", "detail": "令牌绑定的操作、资源或申请人不匹配"}
+
+    # Prevent approver from executing the same approved change when executor is specified.
+    if executor:
+        sod = check_sod_conflicts(
+            db,
+            username=executor.strip(),
+            action_or_role="execute",
+            target_resource=row.resource_id,
+            approver=row.approver,
+            executor=executor.strip(),
+            actor=consumer,
+            ip_address=ip_address,
+            record_audit=True,
+        )
+        if sod["blocked"]:
+            db.commit()
+            return 403, {"valid": False, "consumed": False, "error": "sod_blocked", "detail": sod["reason"], **sod}
+
+    updated = (
+        db.query(AamDualControlChallenge)
+        .filter(
+            AamDualControlChallenge.id == row.id,
+            AamDualControlChallenge.status == "approved",
+        )
+        .update(
+            {
+                "status": "consumed",
+                "consumed_at": now,
+                "consumed_by": consumer,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_REPLAY_BLOCKED",
+            actor=consumer,
+            subject=row.requester,
+            client_id=row.challenge_id,
+            ip_address=ip_address,
+            status="blocked",
+            detail=f"并发重放拦截 challenge={row.challenge_id}",
+        )
+        db.commit()
+        return 409, {"valid": False, "consumed": False, "error": "token_replayed", "detail": "双人复核令牌已被消费，禁止重放"}
+
+    record_aam_audit(
+        db,
+        event_type="DUAL_CONTROL_CONSUMED",
+        actor=consumer,
+        subject=row.requester,
+        client_id=row.challenge_id,
+        ip_address=ip_address,
+        status="success",
+        detail=f"双人复核令牌校验通过并已原子消费 approver={row.approver} action={row.action} resource={row.resource_id}",
+    )
+    db.commit()
+    return 200, {
+        "valid": True,
+        "consumed": True,
+        "challenge_id": row.challenge_id,
+        "action": row.action,
+        "resource_id": row.resource_id,
+        "requester": row.requester,
+        "approver": row.approver,
+        "change_request_id": row.change_request_id,
+        "mfa_verified": bool(row.mfa_verified),
+        "approved_at": row.approved_at,
+        "consumed_at": now,
+        "consumed_by": consumer,
+    }

@@ -161,6 +161,7 @@ class SpanIngest(BaseModel):
 class OncallUpdate(BaseModel):
     primary_name: str = Field(..., min_length=1, max_length=64)
     secondary_name: str = Field("", max_length=64)
+    manager_name: str = Field("", max_length=64)
     phone_masked: str = Field("", max_length=32)
     change_note: str = Field("", max_length=512)
 
@@ -291,6 +292,7 @@ def _serialize_oncall(row: ObsOncallShift) -> dict:
         "day_label": row.day_label or "",
         "primary_name": row.primary_name,
         "secondary_name": row.secondary_name or "",
+        "manager_name": row.manager_name or "",
         "phone_masked": row.phone_masked or "",
         "shift_range": row.shift_range or "",
         "changed": bool(row.changed),
@@ -875,6 +877,7 @@ def upsert_oncall(
         db.add(row)
     row.primary_name = payload.primary_name.strip()
     row.secondary_name = payload.secondary_name.strip()
+    row.manager_name = payload.manager_name.strip()
     row.phone_masked = payload.phone_masked.strip()
     row.changed = True
     row.change_note = payload.change_note.strip()
@@ -890,6 +893,7 @@ def upsert_oncall(
         (
             f"{'新增' if created else '换班'}：主值班={row.primary_name}，"
             f"备值班={row.secondary_name}，备注={row.change_note}"
+            f"，值班经理={row.manager_name}"
         ),
     )
     return _serialize_oncall(row)
@@ -1327,3 +1331,231 @@ def delete_wiki(
     db.commit()
     _audit(db, user, request, "DELETE_OBS_WIKI", title, "删除知识文档")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Unified legacy/obs views and explicit projection sync
+# ---------------------------------------------------------------------------
+
+
+@router.get("/unified/alert-rules")
+def unified_alert_rules_view(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    from backend.obs_collab.unified import list_unified_alert_rules
+
+    items = list_unified_alert_rules(db)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/unified/incidents")
+def unified_incidents_view(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    from backend.obs_collab.unified import list_unified_incidents
+
+    items = list_unified_incidents(db)
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/unified/sync/alert-rules")
+def sync_unified_alert_rules(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    from backend.obs_collab.unified import sync_obs_rule_to_legacy
+
+    rows = db.query(ObsAlertRule).order_by(ObsAlertRule.id.asc()).all()
+    for row in rows:
+        sync_obs_rule_to_legacy(db, row)
+    _audit(db, user, request, "SYNC_OBS_ALERT_RULES", "legacy-alert-rules", f"同步 {len(rows)} 条 Obs 告警规则")
+    return {"synced": len(rows)}
+
+
+@router.post("/unified/sync/incidents")
+def sync_unified_incidents(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    from backend.models.bank_platform import AlertCollaboration
+    from backend.obs_collab.unified import sync_alert_collaboration_to_incident
+
+    rows = db.query(AlertCollaboration).order_by(AlertCollaboration.id.asc()).all()
+    for row in rows:
+        sync_alert_collaboration_to_incident(db, row)
+    _audit(db, user, request, "SYNC_COLLAB_INCIDENTS", "obs-incidents", f"同步 {len(rows)} 条告警协同单到故障视图")
+    return {"synced": len(rows)}
+
+
+# ---------------------------------------------------------------------------
+# Timeout-driven alert escalation policies
+# ---------------------------------------------------------------------------
+
+
+class EscalationPolicyCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=160)
+    severity: str = Field("critical", max_length=24)
+    ack_timeout_seconds: int = Field(300, ge=1, le=86400)
+    notify_secondary: bool = True
+    notify_manager: bool = True
+    secondary_target: str = Field("", max_length=64)
+    manager_target: str = Field("", max_length=64)
+    enabled: bool = True
+
+
+class EscalationPolicyUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=2, max_length=160)
+    severity: Optional[str] = Field(None, max_length=24)
+    ack_timeout_seconds: Optional[int] = Field(None, ge=1, le=86400)
+    notify_secondary: Optional[bool] = None
+    notify_manager: Optional[bool] = None
+    secondary_target: Optional[str] = Field(None, max_length=64)
+    manager_target: Optional[str] = Field(None, max_length=64)
+    enabled: Optional[bool] = None
+
+
+def _normalize_escalation_severity(raw: str) -> str:
+    return {"p1": "critical", "p2": "warning", "p3": "info", "p4": "info"}.get(
+        (raw or "").strip().lower(), (raw or "").strip().lower()
+    )
+
+
+@router.get("/escalation-policies")
+def list_escalation_policies(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    from backend.models.obs_collab import ObsAlertEscalationPolicy
+    from backend.obs_collab.escalation import serialize_policy
+
+    rows = db.query(ObsAlertEscalationPolicy).order_by(ObsAlertEscalationPolicy.id.asc()).all()
+    return {"items": [serialize_policy(row) for row in rows]}
+
+
+@router.post("/escalation-policies", status_code=status.HTTP_201_CREATED)
+def create_escalation_policy(
+    payload: EscalationPolicyCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    from backend.models.obs_collab import ObsAlertEscalationPolicy
+    from backend.obs_collab.escalation import serialize_policy
+
+    name = payload.name.strip()
+    if db.query(ObsAlertEscalationPolicy).filter(ObsAlertEscalationPolicy.name == name).first():
+        raise HTTPException(status_code=409, detail="同名告警升级策略已存在")
+    severity = _normalize_escalation_severity(payload.severity)
+    if severity not in {"critical", "warning", "info"}:
+        raise HTTPException(status_code=400, detail="severity 只能是 critical / warning / info（或 P1/P2/P3）")
+    row = ObsAlertEscalationPolicy(
+        name=name,
+        severity=severity,
+        ack_timeout_seconds=payload.ack_timeout_seconds,
+        notify_secondary=payload.notify_secondary,
+        notify_manager=payload.notify_manager,
+        secondary_target=payload.secondary_target.strip(),
+        manager_target=payload.manager_target.strip(),
+        enabled=payload.enabled,
+        created_by=user.username,
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_ESCALATION_POLICY",
+        row.name,
+        (
+            f"severity={row.severity}, timeout={row.ack_timeout_seconds}s, "
+            f"secondary={row.notify_secondary}, manager={row.notify_manager}"
+        ),
+    )
+    return {"item": serialize_policy(row)}
+
+
+@router.put("/escalation-policies/{policy_id}")
+def update_escalation_policy(
+    policy_id: int,
+    payload: EscalationPolicyUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    from backend.models.obs_collab import ObsAlertEscalationPolicy
+    from backend.obs_collab.escalation import serialize_policy
+
+    row = db.get(ObsAlertEscalationPolicy, policy_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="告警升级策略不存在")
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        name = data["name"].strip()
+        duplicate = (
+            db.query(ObsAlertEscalationPolicy)
+            .filter(ObsAlertEscalationPolicy.name == name, ObsAlertEscalationPolicy.id != policy_id)
+            .first()
+        )
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="同名告警升级策略已存在")
+        row.name = name
+    if "severity" in data and data["severity"] is not None:
+        severity = _normalize_escalation_severity(data["severity"])
+        if severity not in {"critical", "warning", "info"}:
+            raise HTTPException(status_code=400, detail="severity 只能是 critical / warning / info（或 P1/P2/P3）")
+        row.severity = severity
+    for key in ("ack_timeout_seconds", "notify_secondary", "notify_manager", "enabled"):
+        if key in data and data[key] is not None:
+            setattr(row, key, data[key])
+    for key in ("secondary_target", "manager_target"):
+        if key in data and data[key] is not None:
+            setattr(row, key, data[key].strip())
+    row.updated_at = utc_now()
+    db.commit()
+    db.refresh(row)
+    _audit(db, user, request, "UPDATE_ESCALATION_POLICY", row.name, f"更新告警升级策略字段: {', '.join(sorted(data))}")
+    return {"item": serialize_policy(row)}
+
+
+@router.delete("/escalation-policies/{policy_id}")
+def delete_escalation_policy(
+    policy_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    from backend.models.obs_collab import ObsAlertEscalationPolicy
+
+    row = db.get(ObsAlertEscalationPolicy, policy_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="告警升级策略不存在")
+    name = row.name
+    db.delete(row)
+    db.commit()
+    _audit(db, user, request, "DELETE_ESCALATION_POLICY", name, "删除告警升级策略")
+    return {"deleted": True}
+
+
+@router.get("/escalations")
+def list_escalation_events(
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    from backend.models.obs_collab import ObsAlertEscalationEvent
+    from backend.obs_collab.escalation import serialize_escalation_event
+
+    rows = db.query(ObsAlertEscalationEvent).order_by(ObsAlertEscalationEvent.id.desc()).limit(limit).all()
+    return {"items": [serialize_escalation_event(row) for row in rows], "total": len(rows)}
+
+
+@router.post("/escalations/evaluate")
+def trigger_alert_escalation(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    from backend.obs_collab.escalation import evaluate_alert_escalations
+
+    result = evaluate_alert_escalations(db=db)
+    _audit(db, user, request, "EVALUATE_ALERT_ESCALATIONS", "all", f"超时升级评估新建通知 {result['new']} 条")
+    return result

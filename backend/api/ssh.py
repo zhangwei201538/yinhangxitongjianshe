@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 
 from fastapi import APIRouter, WebSocket
@@ -6,8 +7,14 @@ from fastapi import APIRouter, WebSocket
 from backend.core.database import SessionLocal
 from backend.core.config import settings
 from backend.core.security import consume_ws_ticket, role_at_least
+from backend.infra_ops.bastion_guard import (
+    TerminalInputGuard,
+    record_blocked_terminal_command,
+)
 from backend.models.models import ServerAsset
 from backend.services.audit_service import record_audit
+from backend.services.dual_control import DualControlError, verify_dual_control
+from backend.services.session_recording import AsciicastRecorder
 from backend.services.ssh_service import (
     handle_local_pty_session,
     handle_paramiko_ssh_session,
@@ -15,9 +22,118 @@ from backend.services.ssh_service import (
 )
 from backend.services.ws_registry import registry
 from backend.services.ws_session import SessionGuard, register_ws_connection, watch_session
+from backend.services.ws_protocol import parse_client_frame
 
 router = APIRouter(tags=["Web SSH 交互终端"])
 logger = logging.getLogger("uvicorn.error")
+
+
+class _GuardedTerminalWebSocket:
+    """WebSocket proxy that filters high-risk terminal input before any shell sees it."""
+
+    def __init__(
+        self,
+        websocket: WebSocket,
+        *,
+        username: str,
+        hostname: str,
+        session_id: str,
+        client_ip: str,
+        recorder: AsciicastRecorder | None = None,
+        confirm_allowed: bool = False,
+    ) -> None:
+        self._websocket = websocket
+        self._username = username
+        self._hostname = hostname
+        self._session_id = session_id
+        self._client_ip = client_ip
+        self._guard = TerminalInputGuard(confirm_allowed=confirm_allowed)
+        self._recorder = recorder
+
+    def __getattr__(self, name):
+        return getattr(self._websocket, name)
+
+    async def send_text(self, data: str):
+        if self._recorder is not None:
+            self._recorder.record_output(data)
+        return await self._websocket.send_text(data)
+
+    async def receive_text(self):
+        raw = await self._websocket.receive_text()
+        kind, msg = parse_client_frame(raw)
+        if kind != "input":
+            return raw
+        data = msg.get("data", "")
+        filtered, hits = self._guard.filter(data)
+        if self._recorder is not None:
+            # Record the post-guard stream: a blocked command's original Enter never executes.
+            self._recorder.record_input(filtered)
+        if not hits:
+            return raw if filtered == data else filtered
+        for hit in hits:
+            try:
+                await asyncio.to_thread(
+                    record_blocked_terminal_command,
+                    username=self._username,
+                    hostname=self._hostname,
+                    session_id=self._session_id,
+                    hit=hit,
+                    client_ip=self._client_ip,
+                )
+            except Exception:
+                logger.error(
+                    "SSH_COMMAND_BLOCKED 审计写入失败 session_id=%s rule=%s",
+                    self._session_id,
+                    hit.rule_id,
+                    exc_info=True,
+                )
+        rules = ", ".join(hit.rule_id for hit in hits)
+        await self._websocket.send_text(
+            f"\r\n\x1b[1;31m[SECURITY] 高危命令已被堡垒机规则拦截 ({rules})；输入原文不写入审计。\x1b[0m\r\n"
+        )
+        if raw.lstrip().startswith("{") and raw.rstrip().endswith("}"):
+            return json.dumps({"type": "input", "data": filtered}, ensure_ascii=False)
+        return filtered
+
+
+def _verify_ssh_dual_control(
+    token: str | None, username: str, hostname: str, client_ip: str
+) -> tuple[bool, dict]:
+    """Run optional SSH confirm-command dual control off the event loop and audit the result."""
+    db = SessionLocal()
+    try:
+        try:
+            decision = verify_dual_control(
+                token,
+                username=username,
+                operation="ssh.command.confirm",
+                target=hostname,
+            )
+        except DualControlError as exc:
+            record_audit(
+                db,
+                username=username,
+                module="SSH",
+                action="SSH_DUAL_CONTROL_DENIED",
+                target=hostname,
+                detail=f"{exc.code}: {exc}",
+                client_ip=client_ip,
+                status="failed",
+            )
+            return False, {"code": exc.code, "message": str(exc)}
+        if not decision.get("skipped", True):
+            record_audit(
+                db,
+                username=username,
+                module="SSH",
+                action="SSH_DUAL_CONTROL_VERIFIED",
+                target=hostname,
+                detail=f"高风险确认命令已通过双人复核 ticket={decision.get('ticket_id', '')}",
+                client_ip=client_ip,
+            )
+        return True, decision
+    finally:
+        db.close()
 
 
 def _authorize_terminal(ticket: str | None, asset_id: int, client_ip: str):
@@ -152,21 +268,49 @@ async def websocket_ssh_terminal(websocket: WebSocket, asset_id: int):
         return
     assert identity is not None and asset is not None
     username = identity.username
+    confirm_allowed, _dual_decision = await asyncio.to_thread(
+        _verify_ssh_dual_control,
+        websocket.query_params.get("dual_control_token"),
+        username,
+        asset.hostname,
+        client_ip,
+    )
+    if not confirm_allowed:
+        await websocket.accept()
+        await websocket.close(code=4403, reason="dual control verification required or invalid")
+        return
 
     await websocket.accept()
     connection = register_ws_connection(websocket, identity, required_role="operator", asset=asset)
     guard = SessionGuard(connection)
     watcher = asyncio.create_task(watch_session(connection, guard))
+    recorder = AsciicastRecorder(
+        session_id=identity.sid,
+        username=username,
+        asset_id=asset.id,
+        asset_name=asset.hostname,
+        client_ip=client_ip,
+    )
+    terminal_ws = _GuardedTerminalWebSocket(
+        websocket,
+        username=username,
+        hostname=asset.hostname,
+        session_id=identity.sid,
+        client_ip=client_ip,
+        recorder=recorder,
+        confirm_allowed=confirm_allowed,
+    )
 
     try:
         if asset.auth_type == "local":
-            await handle_local_pty_session(websocket, asset, username, client_ip, guard)
+            await handle_local_pty_session(terminal_ws, asset, username, client_ip, guard)
         elif asset.auth_type in ("password", "key"):
-            await handle_paramiko_ssh_session(websocket, asset, username, client_ip, guard)
+            await handle_paramiko_ssh_session(terminal_ws, asset, username, client_ip, guard)
         else:
-            await handle_simulated_ssh_session(websocket, asset, username, client_ip, guard)
+            await handle_simulated_ssh_session(terminal_ws, asset, username, client_ip, guard)
     finally:
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions=True)
         registry.unregister(connection)
+        recorder.close()
         await asyncio.to_thread(_record_terminal_close, connection, asset, username, client_ip)

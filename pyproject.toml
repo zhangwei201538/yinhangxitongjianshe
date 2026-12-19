@@ -120,7 +120,14 @@ python_version = "3.11"
 # surface ``Column[str]``/``Column[datetime]`` false positives; they join this list once
 # the models migrate to ``Mapped[...]``. ``mypy backend`` is therefore not yet green and
 # must not be advertised as such.
-files = ["backend/core/config.py"]
+files = [
+  "backend/core/config.py",
+  "backend/core/correlation.py",
+  "backend/core/leases.py",
+  "backend/core/resilience.py",
+  "backend/core/readonly_router.py",
+  "backend/qa_gate/parsers.py",
+]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true

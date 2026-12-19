@@ -1,10 +1,17 @@
 import uuid
 from datetime import datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from backend.core.crypto import PREFIX, decrypt_text, encrypt_legacy_credentials, encrypt_text
+from backend.core.crypto import (
+    PREFIX,
+    CredentialDecryptionError,
+    decrypt_text,
+    encrypt_legacy_credentials,
+    encrypt_text,
+)
 from backend.core.database import SessionLocal
 from backend.main import app
 from backend.models.models import AlertEvent, AlertRule, AuditLog, MetricSnapshot, ServerAsset
@@ -24,7 +31,8 @@ def test_crypto_roundtrip_and_legacy_plaintext():
     assert decrypt_text(ct) == "s3cret"
     assert encrypt_text(ct) == ct  # idempotent
     assert decrypt_text("plain-legacy") == "plain-legacy"
-    assert decrypt_text(PREFIX + "not-a-valid-token") == ""
+    with pytest.raises(CredentialDecryptionError):
+        decrypt_text(PREFIX + "not-a-valid-token")
 
 
 def test_asset_credentials_encrypted_at_rest_and_legacy_migrated():

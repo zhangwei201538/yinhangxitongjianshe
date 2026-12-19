@@ -7,18 +7,24 @@ import {
   ChevronDown,
   ClipboardList,
   Globe,
+  Grid,
+  Inbox,
   KeyRound,
   Lock,
   LogOut,
   Menu,
   Moon,
+  Search,
   Sun,
   X,
 } from '@lucide/vue'
 import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
+import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
+import MyInboxDrawer from '@/components/MyInboxDrawer.vue'
 import PermissionRequestModal from '@/components/PermissionRequestModal.vue'
 import AppPicker from '@/components/shared/AppPicker.vue'
 import EnvSwitch from '@/components/shared/EnvSwitch.vue'
+import { buildSubsystemUrlWithContext, getSubsystemList } from '@/config/subsystems'
 import { useCapabilities } from '@/composables/useCapabilities'
 import { usePolling } from '@/composables/usePolling'
 import { GOVERNANCE_NAV, INFRA_SUBTABS, TOP_DOMAINS, type TopDomainItem } from '@/navigation'
@@ -38,11 +44,26 @@ useCapabilities()
 
 const mobileRailOpen = ref(false)
 const notificationDrawerOpen = ref(false)
+const inboxOpen = ref(false)
+const inboxUnread = ref(0)
+const paletteOpen = ref(false)
+const switcherOpen = ref(false)
+const switcherRef = ref<HTMLElement | null>(null)
 const avatarMenuOpen = ref(false)
 const changePwOpen = ref(false)
 const permModalOpen = ref(false)
 const permModalTab = ref<'apply' | 'mine'>('apply')
 const avatarMenuRef = ref<HTMLElement | null>(null)
+
+const subsystems = computed(() =>
+  getSubsystemList().map((item) => ({
+    ...item,
+    contextUrl: buildSubsystemUrlWithContext(item.key, {
+      app: appContext.selectedApp?.code,
+      env: appContext.selectedEnv,
+    }),
+  })),
+)
 
 const canSeeGovernance = computed(() =>
   GOVERNANCE_NAV.minRole ? auth.can(GOVERNANCE_NAV.minRole) : auth.isAdmin || auth.isOperator,
@@ -138,10 +159,12 @@ function handlePasswordSaved(): void {
 }
 
 function handleDocumentClick(event: MouseEvent): void {
-  if (!avatarMenuOpen.value) return
   const target = event.target as Node | null
-  if (avatarMenuRef.value && target && !avatarMenuRef.value.contains(target)) {
+  if (avatarMenuOpen.value && avatarMenuRef.value && target && !avatarMenuRef.value.contains(target)) {
     avatarMenuOpen.value = false
+  }
+  if (switcherOpen.value && switcherRef.value && target && !switcherRef.value.contains(target)) {
+    switcherOpen.value = false
   }
 }
 
@@ -154,6 +177,7 @@ usePolling(() => {
 }, 15000)
 
 onMounted(() => {
+  appContext.restoreContextFromQuery(route.query as Record<string, unknown> | undefined)
   void appContext.refreshApps()
   document.addEventListener('click', handleDocumentClick)
 })
@@ -237,6 +261,65 @@ watch(
 
       <!-- Top Right Controls -->
       <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="global-search-btn"
+          class="inline-flex h-8 items-center gap-1 rounded-control border border-line bg-surface-raised px-2 text-xs text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-strong"
+          aria-label="打开全局搜索 Ctrl+K"
+          @click="paletteOpen = true"
+        >
+          <Search class="h-3.5 w-3.5" />
+          <span class="hidden xl:inline">搜索</span>
+          <kbd class="hidden rounded border border-line px-1 text-[10px] xl:inline">Ctrl+K</kbd>
+        </button>
+
+        <button
+          type="button"
+          data-testid="my-inbox-btn"
+          class="inline-flex h-8 items-center gap-1 rounded-control border border-line bg-surface-raised px-2 text-xs text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-strong"
+          aria-label="打开统一待办中心"
+          @click="inboxOpen = true"
+        >
+          <Inbox class="h-3.5 w-3.5" />
+          <span class="hidden lg:inline">待办</span>
+          <span
+            v-if="inboxUnread > 0"
+            data-testid="my-inbox-badge"
+            class="tabular-mono inline-flex min-w-[18px] items-center justify-center rounded-full bg-status-danger px-1 text-[10px] font-semibold text-white"
+          >
+            {{ inboxUnread > 99 ? '99+' : inboxUnread }}
+          </span>
+        </button>
+
+        <div ref="switcherRef" class="relative hidden sm:block">
+          <button
+            type="button"
+            data-testid="subsystem-switcher-btn"
+            class="inline-flex h-8 items-center gap-1 rounded-control border border-line bg-surface-raised px-2 text-xs text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-strong"
+            :aria-expanded="switcherOpen"
+            @click.stop="switcherOpen = !switcherOpen"
+          >
+            <Grid class="h-3.5 w-3.5" />
+            <span class="hidden lg:inline">子系统</span>
+          </button>
+          <div
+            v-if="switcherOpen"
+            data-testid="subsystem-switcher-menu"
+            class="absolute right-0 mt-1.5 w-64 rounded-overlay border border-line bg-surface p-1.5 shadow-overlay"
+          >
+            <a
+              v-for="sub in subsystems"
+              :key="sub.key"
+              :href="sub.contextUrl"
+              class="flex items-center justify-between rounded-control px-2.5 py-2 text-xs text-ink hover:bg-surface-hover"
+              @click="switcherOpen = false"
+            >
+              <span class="truncate font-medium">{{ sub.name }}</span>
+              <span class="tabular-mono text-[10px] text-ink-subtle">{{ sub.code }}</span>
+            </a>
+          </div>
+        </div>
+
         <!-- Governance Entry (Admin / Approver) -->
         <RouterLink
           v-if="canSeeGovernance"
@@ -533,5 +616,7 @@ watch(
       @submitted="appContext.refreshApps()"
     />
     <ChangePasswordModal v-if="changePwOpen" @close="changePwOpen = false" @saved="handlePasswordSaved" />
+    <MyInboxDrawer :open="inboxOpen" @close="inboxOpen = false" @unread-change="(c) => (inboxUnread = c)" />
+    <GlobalCommandPalette v-model:open="paletteOpen" />
   </div>
 </template>

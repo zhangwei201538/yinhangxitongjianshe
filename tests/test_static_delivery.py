@@ -122,3 +122,33 @@ def test_small_responses_missing_assets_and_excluded_prefixes(app_name: str, app
         for excluded in ("/api/v1/does-not-exist", "/ws/does-not-exist", "/oauth/does-not-exist"):
             resp = client.get(excluded)
             assert resp.status_code == 404
+
+
+def test_missing_build_page_returns_503():
+    from backend.core.spa_static import _missing_build_page
+
+    resp = _missing_build_page("aam")
+    assert resp.status_code == 503
+    assert "aam" in resp.body.decode("utf-8")
+
+
+def test_readiness_check_failure_returns_json_503(monkeypatch):
+    import backend.core.database as database_mod
+
+    class _BrokenSession:
+        def execute(self, _sql):
+            raise RuntimeError("db down")
+
+        def close(self):
+            pass
+
+    with TestClient(aam_app) as client:
+        # Patch after lifespan completes so startup uses the real session factory.
+        monkeypatch.setattr(database_mod, "SessionLocal", lambda: _BrokenSession())
+        resp = client.get("/health/ready")
+    assert resp.status_code == 503
+    payload = resp.json()
+    assert payload["status"] == "not_ready"
+    assert payload["database"] == "unavailable"
+    assert payload["components"]["database"]["status"] == "unavailable"
+    assert "error" not in payload

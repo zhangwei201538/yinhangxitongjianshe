@@ -65,6 +65,7 @@ def render_compose_dict(compose_doc: dict, domain: str) -> dict:
         service["ports"] = [f"127.0.0.1:{LOOPBACK_PORTS[key]}:8000"]
         env["OPS_ENV"] = "production"
         env["OPS_SEED_DEMO"] = "false"
+        env["OPS_AAM_ISSUER"] = origins["aam"]
         env["OPS_CORS_ORIGINS"] = origin_list
         env["OPS_FORWARDED_ALLOW_IPS"] = FWD
         env["OPS_FRONTEND_DIST"] = (

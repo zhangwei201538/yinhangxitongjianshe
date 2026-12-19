@@ -296,6 +296,13 @@ def test_browser_aam_login_unconfigured_returns_html_503_and_api_client_keeps_js
         assert "<form" not in browser.text
         assert not browser.text.lstrip().startswith("{")
         assert 'href="/"' in browser.text
+        # Under `style-src 'self'` (OPS_CSP_STRICT_STYLE) the browser refuses an inline
+        # <style>, so the page must link a same-origin stylesheet that the app serves.
+        assert "<style" not in browser.text and " style=" not in browser.text
+        assert 'rel="stylesheet" href="/api/v1/auth/aam/unconfigured.css"' in browser.text
+        css = client.get("/api/v1/auth/aam/unconfigured.css")
+        assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+        assert ".card" in css.text
         api = client.get("/api/v1/auth/aam/login", headers={"Accept": "application/json"})
         assert api.status_code == 404
         assert api.json()["detail"] == "AAM 登录未启用"

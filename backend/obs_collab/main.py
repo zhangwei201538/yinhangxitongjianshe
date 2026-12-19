@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI
-from sqlalchemy import text
-from sqlalchemy.orm import Session
+from fastapi import FastAPI
 
 from backend.api import (
     alerts,
@@ -24,26 +24,58 @@ from backend.api import (
     wiki,
 )
 from backend.core.config import settings
-from backend.core.database import SessionLocal, get_db, init_db
+from backend.core.correlation import install_correlation_middleware
+from backend.core.crypto import encrypt_legacy_credentials
+from backend.core.database import SessionLocal, init_db
+from backend.core.spa_static import readiness_response
+from backend.core.state_store import state_backend_is_shared
 from backend.models.models import User
 from backend.obs_collab.router import router as obs_router
 from backend.obs_collab.seed import seed_obs_demo
+from backend.services.log_service import log_relay_loop
 from backend.services.seed_service import seed_initial_data
-from backend.services.subsystem_hosting import api_docs_kwargs, install_subsystem_frontend, install_subsystem_http
+from backend.services.subsystem_hosting import (
+    api_docs_kwargs,
+    install_subsystem_frontend,
+    install_subsystem_http,
+    install_subsystem_metrics,
+)
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    fatal_security_error = settings.fatal_security_error()
+    if fatal_security_error:
+        raise RuntimeError(fatal_security_error)
     init_db()
+    for w in settings.insecure_defaults():
+        logger.warning("[SECURITY] %s", w)
     db = SessionLocal()
+    relay_task: Optional[asyncio.Task] = None
+    _app.state.log_relay_task = None
     try:
+        encrypt_legacy_credentials(db)
         if db.query(User).count() == 0:
             seed_initial_data(db)
         if settings.SEED_DEMO:
             seed_obs_demo(db)
     finally:
         db.close()
-    yield
+    if state_backend_is_shared():
+        relay_task = asyncio.create_task(log_relay_loop())
+        _app.state.log_relay_task = relay_task
+        logger.info("[STATE] 共享 Redis 已启用：实时日志中继已启动")
+    try:
+        yield
+    finally:
+        if relay_task is not None:
+            relay_task.cancel()
+            try:
+                await relay_task
+            except asyncio.CancelledError:
+                pass
 
 
 def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
@@ -59,6 +91,8 @@ def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
         **api_docs_kwargs(),
     )
     install_subsystem_http(instance)
+    install_subsystem_metrics(instance)
+    install_correlation_middleware(instance)
     instance.include_router(auth.router, prefix=settings.API_PREFIX)
     instance.include_router(obs_router, prefix=settings.API_PREFIX)
     # 旧总览 / 监控协同 / 业务 Wiki / 告警与可观测页面所需路由（含 logs WebSocket）。
@@ -82,9 +116,8 @@ def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
         return {"status": "healthy", "service": "bank-observability-collab", "version": settings.APP_VERSION}
 
     @instance.get("/health/ready", tags=["系统状态"])
-    def readiness(db: Session = Depends(get_db)):
-        db.execute(text("SELECT 1"))
-        return {"status": "ready", "service": "bank-observability-collab", "database": "ok"}
+    def readiness():
+        return readiness_response("bank-observability-collab")
 
     install_subsystem_frontend(instance, "obs", frontend_dist)
     return instance

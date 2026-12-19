@@ -39,26 +39,35 @@ def test_aam_audit_chain_verify_and_tamper_detection():
         assert ok_api.status_code == 200
         assert ok_api.json() == {"ok": True, "checked": 3, "first_break_id": None}
 
-        # Tamper row 2 detail
-        db = SessionLocal()
+        # Tamper row 2 detail and always restore a clean table so later tests
+        # in the shared session DB do not inherit a broken audit chain.
         try:
-            row2 = db.query(AamAuditLog).filter(AamAuditLog.id == row2_id).first()
-            assert row2 is not None
-            row2.detail = "tampered"
-            db.commit()
-            broken = verify_aam_audit_chain(db)
-            assert broken == {"ok": False, "checked": 2, "first_break_id": row2_id}
+            db = SessionLocal()
+            try:
+                row2 = db.query(AamAuditLog).filter(AamAuditLog.id == row2_id).first()
+                assert row2 is not None
+                row2.detail = "tampered"
+                db.commit()
+                broken = verify_aam_audit_chain(db)
+                assert broken == {"ok": False, "checked": 2, "first_break_id": row2_id}
+            finally:
+                db.close()
+
+            bad_api = client.get("/api/v1/aam/audit/verify", headers=headers)
+            assert bad_api.status_code == 200
+            assert bad_api.json() == {"ok": False, "checked": 2, "first_break_id": row2_id}
+
+            proc = subprocess.run(
+                [sys.executable, "-m", "backend.scripts.verify_aam_audit_chain"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 1
         finally:
-            db.close()
-
-        bad_api = client.get("/api/v1/aam/audit/verify", headers=headers)
-        assert bad_api.status_code == 200
-        assert bad_api.json() == {"ok": False, "checked": 2, "first_break_id": row2_id}
-
-        proc = subprocess.run(
-            [sys.executable, "-m", "backend.scripts.verify_aam_audit_chain"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 1
+            db = SessionLocal()
+            try:
+                db.query(AamAuditLog).delete()
+                db.commit()
+            finally:
+                db.close()

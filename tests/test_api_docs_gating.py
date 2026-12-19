@@ -20,8 +20,23 @@ MODULES = [
 
 @pytest.mark.parametrize("mod", MODULES)
 def test_api_docs_disabled_in_production(mod, monkeypatch):
+    from backend.core.database import SessionLocal
+    from backend.models.models import User
+
+    db = SessionLocal()
+    try:
+        admin = db.query(User).filter(User.username == "admin").first()
+        orig_hash = admin.password_hash if admin is not None else None
+    finally:
+        db.close()
+
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(settings, "DOCS_ENABLED", True)
+    monkeypatch.setattr(settings, "SECRET_KEY", "S" * 48)
+    monkeypatch.setattr(settings, "DATA_KEY", "D" * 48)
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Str0ng!Prod#Pass2026")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://ops.example.com"])
+    monkeypatch.setattr(settings, "AAM_REQUIRED", False)
     reloaded = importlib.reload(mod)
     try:
         with TestClient(reloaded.app) as client:
@@ -31,6 +46,15 @@ def test_api_docs_disabled_in_production(mod, monkeypatch):
             assert client.get("/health").status_code == 200
             assert client.get("/health/ready").status_code == 200
     finally:
+        if orig_hash is not None:
+            db = SessionLocal()
+            try:
+                admin = db.query(User).filter(User.username == "admin").first()
+                if admin is not None:
+                    admin.password_hash = orig_hash
+                    db.commit()
+            finally:
+                db.close()
         monkeypatch.setattr(settings, "ENVIRONMENT", "development")
         importlib.reload(mod)
 

@@ -5,6 +5,10 @@ import BankSubsystemShell, { type BankSidebarItem, type BankTabItem } from '@/co
 
 const AuditView = defineAsyncComponent(() => import('@/views/AuditView.vue'))
 const ReleaseSettingsView = defineAsyncComponent(() => import('@/views/ReleaseSettingsView.vue'))
+const ChangeRequestPanel = defineAsyncComponent(() => import('@/components/itsm/ChangeRequestPanel.vue'))
+const MajorIncidentCard = defineAsyncComponent(() => import('@/components/itsm/MajorIncidentCard.vue'))
+const QualityGatePanel = defineAsyncComponent(() => import('@/components/qa/QualityGatePanel.vue'))
+const ReleaseJourneyTimeline = defineAsyncComponent(() => import('@/components/metrics/ReleaseJourneyTimeline.vue'))
 import {
   freezeReleaseBundle,
   listPipelineRuns,
@@ -21,7 +25,18 @@ import { useAppContextStore } from '@/stores/appContext'
 import { useUiStore } from '@/stores/ui'
 import { fmtTime } from '@/utils/time'
 
-type AuditTab = 'overview' | 'tickets' | 'diff' | 'sod' | 'bundles' | 'knowledge' | 'audit-logs' | 'settings'
+type AuditTab =
+  | 'overview'
+  | 'tickets'
+  | 'itsm'
+  | 'qa-gate'
+  | 'journey'
+  | 'diff'
+  | 'sod'
+  | 'bundles'
+  | 'knowledge'
+  | 'audit-logs'
+  | 'settings'
 
 interface AuditLogEntry {
   id: number
@@ -62,6 +77,9 @@ function resolveInitialTab(): AuditTab {
   if (
     q === 'overview' ||
     q === 'tickets' ||
+    q === 'itsm' ||
+    q === 'qa-gate' ||
+    q === 'journey' ||
     q === 'diff' ||
     q === 'sod' ||
     q === 'bundles' ||
@@ -99,6 +117,9 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'diff', label: 'AI 变量比对' },
   { id: 'sod', label: '三权分立审批' },
   { id: 'bundles', label: '冻结发布包', badge: bundles.value.length },
+  { id: 'itsm', label: 'ITSM 变更与故障' },
+  { id: 'qa-gate', label: 'QA 准入门禁' },
+  { id: 'journey', label: '发布全景' },
   { id: 'knowledge', label: '规范知识库与审计' },
   { id: 'audit-logs', label: '全局审计日志' },
   { id: 'settings', label: '发布审核设置' },
@@ -231,7 +252,7 @@ watch(
     @select-sidebar="handleSelectSidebar"
   >
     <!-- 1. 治理总览 -->
-    <section v-if="activeTab === 'overview'" class="bank-section">
+    <section v-if="activeTab === 'overview'" class="bank-section" aria-label="发布审核总览">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">REL-AUDIT-03 · 受控域治理台</p>
@@ -285,7 +306,7 @@ watch(
     </section>
 
     <!-- 2. 投产变更单 -->
-    <section v-else-if="activeTab === 'tickets'" class="bank-section">
+    <section v-else-if="activeTab === 'tickets'" class="bank-section" aria-label="投产变更工单列表">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">变更窗口与流转台账</p>
@@ -293,7 +314,7 @@ watch(
         </div>
       </div>
       <div class="bank-panel">
-        <table class="bank-table">
+        <table class="bank-table" aria-label="发布审核数据表">
           <thead>
             <tr>
               <th>单号</th>
@@ -323,7 +344,7 @@ watch(
     </section>
 
     <!-- 3. AI 变量比对 -->
-    <section v-else-if="activeTab === 'diff'" class="bank-section">
+    <section v-else-if="activeTab === 'diff'" class="bank-section" aria-label="配置差异核验">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">变更文档 vs 平台三维变量库</p>
@@ -376,19 +397,26 @@ watch(
     </section>
 
     <!-- 4. 三权分立审批 -->
-    <section v-else-if="activeTab === 'sod'" class="bank-section">
+    <section v-else-if="activeTab === 'sod'" class="bank-section" aria-label="SoD 三权分立审批门禁">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">开发提交 ≠ 质量签核 ≠ 运维放行</p>
           <h1>SoD 三权分立审批门禁</h1>
         </div>
       </div>
+      <div class="bank-panel bank-alert-banner is-compact" role="note" data-testid="sod-four-eyes-banner">
+        <strong>自提自批禁止（SoD 四眼原则）</strong>
+        <p class="bank-muted bank-alert-desc">
+          同一用户（含全局管理员）不得兼任同一发布单的开发提交、质量签核与运维放行；违规审批将由后端强制返回 403
+          并写入审计链。
+        </p>
+      </div>
       <div class="bank-panel">
-        <label class="bank-field" style="max-width: 480px; margin-bottom: 12px">
+        <label class="bank-field bank-max-w-480 bank-mb-12">
           <span>审批意见</span>
           <input v-model="sodComment" />
         </label>
-        <table class="bank-table">
+        <table class="bank-table" aria-label="发布审核数据表">
           <thead>
             <tr>
               <th>变更单</th>
@@ -417,7 +445,7 @@ watch(
     </section>
 
     <!-- 5. 冻结发布包 -->
-    <section v-else-if="activeTab === 'bundles'" class="bank-section">
+    <section v-else-if="activeTab === 'bundles'" class="bank-section" aria-label="冻结发布包清单">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">不可变发布基线与 SHA256 校验</p>
@@ -426,7 +454,7 @@ watch(
         <button type="button" class="bank-btn bank-btn-primary" @click="handleFreezeBundle">冻结当前版本</button>
       </div>
       <div class="bank-panel">
-        <table class="bank-table">
+        <table class="bank-table" aria-label="发布审核数据表">
           <thead>
             <tr>
               <th>Bundle ID</th>
@@ -452,7 +480,7 @@ watch(
     </section>
 
     <!-- 6. 规范知识库与审计 -->
-    <section v-else-if="activeTab === 'knowledge'" class="bank-section">
+    <section v-else-if="activeTab === 'knowledge'" class="bank-section" aria-label="发布审核知识库">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">越权/SoD 拦截强制留痕</p>
@@ -460,7 +488,7 @@ watch(
         </div>
       </div>
       <div class="bank-panel">
-        <table class="bank-table">
+        <table class="bank-table" aria-label="发布审核数据表">
           <thead>
             <tr>
               <th>时间</th>
@@ -492,6 +520,22 @@ watch(
     <!-- 8. 发布审核设置 -->
     <section v-else-if="activeTab === 'settings'" class="bank-section">
       <ReleaseSettingsView />
+    </section>
+
+    <!-- 9. ITSM 变更与重大故障 -->
+    <section v-else-if="activeTab === 'itsm'" class="bank-section" aria-label="ITSM 变更与重大故障">
+      <ChangeRequestPanel />
+      <MajorIncidentCard />
+    </section>
+
+    <!-- 10. QA 准入门禁 -->
+    <section v-else-if="activeTab === 'qa-gate'" class="bank-section" aria-label="QA 质量门禁与 UAT 签字">
+      <QualityGatePanel :app-code="activeApp?.code" />
+    </section>
+
+    <!-- 11. 版本端到端发布全景 -->
+    <section v-else-if="activeTab === 'journey'" class="bank-section" aria-label="版本发布全景时间线">
+      <ReleaseJourneyTimeline :app-code="activeApp?.code" />
     </section>
   </BankSubsystemShell>
 </template>

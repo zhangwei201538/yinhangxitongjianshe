@@ -1,6 +1,7 @@
 """Standalone FastAPI entrypoint for Release Audit & Compliance Center (bank-release-audit)."""
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -8,19 +9,29 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.api import apps, audit, auth, permissions, pipelines, registries, release_audit, system, users, variables
 from backend.core.config import settings
+from backend.core.correlation import install_correlation_middleware
+from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
+from backend.core.readonly_router import readonly_router
 from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
-from backend.models.models import User
 from backend.services.seed_service import seed_initial_data
+from backend.services.subsystem_hosting import install_subsystem_metrics
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    fatal_security_error = settings.fatal_security_error()
+    if fatal_security_error:
+        raise RuntimeError(fatal_security_error)
     init_db()
+    for w in settings.insecure_defaults():
+        logger.warning("[SECURITY] %s", w)
     db = SessionLocal()
     try:
-        if db.query(User).count() == 0:
-            seed_initial_data(db)
+        seed_initial_data(db)
+        encrypt_legacy_credentials(db)
     finally:
         db.close()
     yield
@@ -41,6 +52,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+install_correlation_middleware(app)
 
 for router in (
     auth.router,
@@ -51,10 +63,13 @@ for router in (
     variables.router,
     audit.router,
     registries.router,
-    users.router,
     system.router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
+
+# The AAM portal is the sole authority for user mutations. Release-audit only
+# receives GET mappings needed to resolve reviewer names/identities.
+app.include_router(readonly_router(users.router), prefix=settings.API_PREFIX)
 
 
 @app.get("/health")
@@ -62,4 +77,6 @@ def health():
     return {"status": "ok", "service": "bank-release-audit", "version": settings.APP_VERSION}
 
 
+# Prometheus scrape target (deploy/prometheus.yml): same token-gated endpoint as infra/obs.
+install_subsystem_metrics(app)
 install_frontend_hosting(app, "release-audit", service_name="bank-release-audit")

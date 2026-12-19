@@ -58,10 +58,13 @@ def test_session_policies_and_rbac_honesty():
         )
         assert r_cli.status_code == 201
 
-        # RBAC honesty
+        # RBAC matrix honesty: the reference matrix is not a runtime gate, and the SoD
+        # engine is only reachable through its check endpoint (no automatic interception).
         rbac = client.get("/api/v1/aam/rbac", headers=admin_h)
         assert rbac.status_code == 200
         assert rbac.json()["enforced"] is False
+        assert rbac.json()["sod_check_available"] is True
+        assert "尚无运行时拦截点" in rbac.json()["enforcement_note"]
 
         # Policy rejects unsupported mfa_methods (usb_key)
         bad_pol = client.put(
@@ -94,7 +97,7 @@ def test_session_policies_and_rbac_honesty():
             },
         )
         assert ok_pol.status_code == 200
-        assert ok_pol.json()["password_rotation_enforced"] is False
+        assert ok_pol.json()["password_rotation_enforced"] is True
 
         # Issue 3 OIDC sessions -> oldest superseded
         tokens: list[str] = []

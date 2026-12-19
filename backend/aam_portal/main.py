@@ -1,6 +1,7 @@
 """Standalone FastAPI entrypoint for AAM Unified Identity & Authentication Center (bank-aam-portal)."""
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -13,20 +14,33 @@ from backend.aam_portal.service import seed_aam_defaults
 from backend.api import apps, permissions, system, users
 from backend.api import auth as auth_api
 from backend.core.config import settings
+from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, get_db, init_db
 from backend.core.spa_static import api_docs_kwargs, install_frontend_hosting
 from backend.models.models import User
 from backend.schemas.schemas import LoginRequest, TokenResponse
 from backend.services.seed_service import seed_initial_data
+from backend.services.subsystem_hosting import install_subsystem_metrics
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    fatal_security_error = settings.fatal_security_error()
+    if fatal_security_error:
+        raise RuntimeError(fatal_security_error)
     init_db()
+    for w in settings.insecure_defaults():
+        logger.warning("[SECURITY] %s", w)
+    if settings.is_production() and not settings.AAM_ISSUER:
+        logger.warning(
+            "[SECURITY] 生产模式未配置 OPS_AAM_ISSUER，OIDC Discovery 将回退至请求 Host，存在 Host 头投毒风险"
+        )
     db = SessionLocal()
     try:
-        if db.query(User).count() == 0:
-            seed_initial_data(db)
+        seed_initial_data(db)
+        encrypt_legacy_credentials(db)
         seed_aam_defaults(db)
     finally:
         db.close()
@@ -78,4 +92,6 @@ def health():
     return {"status": "ok", "service": "bank-aam-portal", "version": settings.APP_VERSION}
 
 
+# AAM is a Prometheus scrape target (deploy/prometheus.yml): same token-gated endpoint as infra/obs.
+install_subsystem_metrics(app)
 install_frontend_hosting(app, "aam", service_name="bank-aam-portal")

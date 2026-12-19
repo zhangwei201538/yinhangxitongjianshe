@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronDown, ExternalLink, Grid, LogOut, ShieldCheck } from '@lucide/vue'
-import { getSubsystemList, getSubsystemUrl, resolveSubsystemKey, type SubsystemKey } from '@/config/subsystems'
+import { ChevronDown, ExternalLink, Grid, Inbox, LogOut, Search, ShieldCheck } from '@lucide/vue'
+import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
+import MyInboxDrawer from '@/components/MyInboxDrawer.vue'
+import {
+  buildSubsystemUrlWithContext,
+  getSubsystemList,
+  getSubsystemUrl,
+  resolveSubsystemKey,
+  type SubsystemKey,
+} from '@/config/subsystems'
+import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 
 export interface BankTabItem {
@@ -39,20 +48,35 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const auth = useAuthStore()
+const appContext = useAppContextStore()
 const userMenuOpen = ref(false)
 const switcherOpen = ref(false)
+const inboxOpen = ref(false)
+const inboxUnread = ref(0)
+const paletteOpen = ref(false)
 const switcherWrap = ref<HTMLElement | null>(null)
 const userWrap = ref<HTMLElement | null>(null)
 
 const activeSubsystem = computed(() => resolveSubsystemKey(props.systemCode, props.currentSubsystem))
-const subsystems = computed(() => getSubsystemList())
+const subsystems = computed(() =>
+  getSubsystemList().map((item) => ({
+    ...item,
+    contextUrl: buildSubsystemUrlWithContext(item.key, {
+      app: appContext.selectedApp?.code,
+      env: appContext.selectedEnv,
+    }),
+  })),
+)
 
 function onDocumentClick(event: MouseEvent) {
   const target = event.target as Node
   if (switcherWrap.value && !switcherWrap.value.contains(target)) switcherOpen.value = false
   if (userWrap.value && !userWrap.value.contains(target)) userMenuOpen.value = false
 }
-onMounted(() => document.addEventListener('click', onDocumentClick))
+onMounted(() => {
+  appContext.restoreContextFromQuery(router?.currentRoute?.value?.query as Record<string, unknown> | undefined)
+  document.addEventListener('click', onDocumentClick)
+})
 onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
 const displayName = computed(() => auth.user?.full_name || auth.user?.username || '行员')
@@ -117,6 +141,32 @@ function goAamSsoLogin() {
       </nav>
 
       <div class="bank-top-actions">
+        <button
+          type="button"
+          class="bank-switcher-btn"
+          aria-label="打开全局搜索 Ctrl+K"
+          data-testid="global-search-btn"
+          @click="paletteOpen = true"
+        >
+          <Search :size="14" />
+          <span class="bank-btn-label-desktop">搜索</span>
+          <kbd class="bank-kbd-hint">Ctrl+K</kbd>
+        </button>
+
+        <button
+          type="button"
+          class="bank-switcher-btn"
+          aria-label="打开统一待办中心"
+          data-testid="my-inbox-btn"
+          @click="inboxOpen = true"
+        >
+          <Inbox :size="14" />
+          <span class="bank-btn-label-desktop">待办</span>
+          <span v-if="inboxUnread > 0" class="bank-tab-badge is-alert" data-testid="my-inbox-badge">{{
+            inboxUnread > 99 ? '99+' : inboxUnread
+          }}</span>
+        </button>
+
         <div ref="switcherWrap" class="bank-switcher-wrap">
           <button
             type="button"
@@ -133,7 +183,7 @@ function goAamSsoLogin() {
             <a
               v-for="sub in subsystems"
               :key="sub.key"
-              :href="sub.url"
+              :href="sub.contextUrl"
               class="bank-switcher-link"
               :class="{ 'is-current': activeSubsystem === sub.key }"
               :aria-current="activeSubsystem === sub.key ? 'true' : undefined"
@@ -229,6 +279,9 @@ function goAamSsoLogin() {
     <main class="bank-workspace">
       <slot />
     </main>
+
+    <MyInboxDrawer :open="inboxOpen" @close="inboxOpen = false" @unread-change="(c) => (inboxUnread = c)" />
+    <GlobalCommandPalette v-model:open="paletteOpen" />
   </div>
 </template>
 
@@ -361,8 +414,18 @@ function goAamSsoLogin() {
 .bank-top-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: none;
+  flex-wrap: wrap;
+}
+
+.bank-kbd-hint {
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid #9ca3af;
+  border-radius: 3px;
+  background: #f3f4f6;
+  color: #374151;
 }
 
 .bank-switcher-wrap {
@@ -699,6 +762,14 @@ function goAamSsoLogin() {
   .bank-workspace {
     padding: 14px 12px;
     overflow-x: hidden;
+  }
+  .bank-top-actions {
+    max-width: 100%;
+    gap: 6px;
+  }
+  .bank-aam-pill,
+  .bank-kbd-hint {
+    display: none;
   }
 }
 </style>

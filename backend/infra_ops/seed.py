@@ -511,7 +511,7 @@ def seed_infra_demo(db: Session) -> None:
                 port=22,
                 ssh_user="dba" if "db-" in hostname else "ops",
                 conn_timeout=15 if "db-" in hostname else 10,
-                tofu_policy="auto"
+                tofu_policy="reject"
                 if hostname == "app-gw-02"
                 else ("reject" if hostname == "cache-redis-01" else "record"),
                 idc=idc,

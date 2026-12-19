@@ -126,3 +126,59 @@ export function navigateToSubsystem(
 ): void {
   window.location.assign(getSubsystemUrl(key, pathWithQuery, env))
 }
+
+const SAFE_APP_CODE_RE = /^[A-Za-z0-9_.-]{1,64}$/
+const SAFE_ENV_VALUES = new Set(['dev', 'preprod', 'prod'])
+const RESTORABLE_ENV_VALUES = new Set(['all', 'dev', 'preprod', 'prod'])
+
+export interface SubsystemNavigationContext {
+  app?: string | null
+  env?: string | null
+  path?: string
+}
+
+export function sanitizeContextAppCode(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return SAFE_APP_CODE_RE.test(trimmed) ? trimmed : undefined
+}
+
+export function sanitizeContextEnv(raw: unknown): 'dev' | 'preprod' | 'prod' | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim().toLowerCase()
+  return SAFE_ENV_VALUES.has(trimmed) ? (trimmed as 'dev' | 'preprod' | 'prod') : undefined
+}
+
+export function buildSubsystemUrlWithContext(
+  key: SubsystemKey,
+  context: SubsystemNavigationContext = {},
+  envMap: SubsystemEnvMap = import.meta.env as unknown as SubsystemEnvMap,
+): string {
+  const base = getSubsystemUrl(key, '', envMap)
+  const rawPath = (context.path || '').trim()
+  // Only allow safe relative paths (prevent open redirects).
+  const safePath = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : ''
+  const [pathname, existingQuery] = safePath.split('?', 2)
+  const params = new URLSearchParams(existingQuery || '')
+  const appCode = sanitizeContextAppCode(context.app)
+  const envScope = sanitizeContextEnv(context.env)
+  if (appCode && !params.has('app')) params.set('app', appCode)
+  if (envScope && !params.has('env')) params.set('env', envScope)
+  const qs = params.toString()
+  const pathPart = pathname || ''
+  if (!pathPart && !qs) return base
+  return `${base}${pathPart}${qs ? `?${qs}` : ''}`
+}
+
+export function parseContextFromQuery(query: Record<string, unknown> | undefined | null): {
+  appCode?: string
+  env?: 'all' | 'dev' | 'preprod' | 'prod'
+} {
+  if (!query) return {}
+  const rawApp = Array.isArray(query.app) ? query.app[0] : query.app
+  const rawEnv = Array.isArray(query.env) ? query.env[0] : query.env
+  const appCode = sanitizeContextAppCode(rawApp)
+  const envStr = typeof rawEnv === 'string' ? rawEnv.trim().toLowerCase() : ''
+  const env = RESTORABLE_ENV_VALUES.has(envStr) ? (envStr as 'all' | 'dev' | 'preprod' | 'prod') : undefined
+  return { appCode, env }
+}

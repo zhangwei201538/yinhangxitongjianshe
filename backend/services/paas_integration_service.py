@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.core.correlation import correlation_headers
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import Application, PaasIntegration
 
@@ -109,7 +110,7 @@ def _request_json(
     """执行受控 HTTP 请求，统一封装网络/状态码异常。"""
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.request(method, url, headers=headers, params=params, json=json_body)
+            resp = client.request(method, url, headers=correlation_headers(headers), params=params, json=json_body)
         if resp.status_code >= 400:
             return {
                 "ok": False,

@@ -3,8 +3,10 @@
 All endpoints use the unified AETHER-OPS login, JWT and RBAC stack.
 Viewers read, operators write, and destructive/settings operations require admin.
 """
+
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -15,6 +17,7 @@ from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator
 from backend.models.models import User
+from backend.qa_gate.gate import QualityGateBlockedError
 from backend.release_audit.auditor import ReleaseAuditAgent
 from backend.release_audit.db import (
     ASSET_CATEGORIES,
@@ -24,8 +27,17 @@ from backend.release_audit.db import (
 )
 from backend.release_audit.delivery import (
     ApprovalRequiredError,
+    ApprovalSodError,
     DeliveryNotFoundError,
     ReleaseDeliveryService,
+)
+from backend.release_audit.freeze import (
+    ChangeFreezeError,
+    create_freeze_window,
+    disable_freeze_window,
+    find_active_freeze_window,
+    freeze_window_to_dict,
+    list_freeze_windows,
 )
 from backend.release_audit.rag import HybridRAGEngine
 from backend.services.audit_service import record_audit
@@ -115,6 +127,14 @@ class ApprovalReviewIn(BaseModel):
     comment: str = Field("", max_length=2000)
 
 
+class FreezeWindowIn(BaseModel):
+    name: str = Field(..., max_length=160)
+    reason: str = Field("", max_length=2000)
+    application: Optional[str] = Field(None, max_length=128)
+    starts_at: datetime
+    ends_at: datetime
+
+
 class BatchDeployIn(BaseModel):
     application: str = Field(..., max_length=128)
     release_date: str = Field(..., max_length=10)
@@ -143,6 +163,7 @@ def _audit(
     action: str,
     target: str,
     detail: str,
+    status: str = "success",
 ) -> None:
     record_audit(
         db,
@@ -152,7 +173,7 @@ def _audit(
         target=target[:256],
         detail=detail[:2000],
         client_ip=_client_ip(request),
-        status="success",
+        status=status,
     )
 
 
@@ -181,11 +202,7 @@ def list_release_assets(
             release_date = validate_release_date(release_date)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {
-        "items": _db().list_assets(
-            category=category, service_name=service_name, release_date=release_date
-        )
-    }
+    return {"items": _db().list_assets(category=category, service_name=service_name, release_date=release_date)}
 
 
 @router.post("/assets")
@@ -432,8 +449,12 @@ def create_standard_pipeline(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit(
-        db, request, user, "RELEASE_STANDARD_PIPELINE_CREATE",
-        item["name"], f"新增标准流水线，类型={item['pipeline_type']}",
+        db,
+        request,
+        user,
+        "RELEASE_STANDARD_PIPELINE_CREATE",
+        item["name"],
+        f"新增标准流水线，类型={item['pipeline_type']}",
     )
     return {"item": item}
 
@@ -455,12 +476,30 @@ def deploy_standard_pipeline(
         )
     except DeliveryNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ChangeFreezeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ApprovalRequiredError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except QualityGateBlockedError as exc:
+        _audit(
+            db,
+            request,
+            user,
+            "RELEASE_QA_GATE_BLOCKED",
+            f"{req.application}/{req.release_date}/{pipeline_id}",
+            str(exc)[:2000],
+            status="failed",
+        )
+        raise HTTPException(
+            status_code=409, detail={"code": "QA_GATE_BLOCKED", "message": str(exc), "result": exc.result}
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit(
-        db, request, user, "RELEASE_PIPELINE_DEPLOY",
+        db,
+        request,
+        user,
+        "RELEASE_PIPELINE_DEPLOY",
         f"{run['application']}/{run['release_date']}/{run['pipeline_name']}",
         f"手动触发标准流水线部署 #{run['id']}，类型={run['pipeline_type']}",
     )
@@ -491,11 +530,7 @@ def list_release_approvals(
     _: User = Depends(get_current_user),
 ):
     try:
-        return {
-            "items": _delivery().list_approvals(
-                application=application, release_date=release_date, status=status
-            )
-        }
+        return {"items": _delivery().list_approvals(application=application, release_date=release_date, status=status)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -517,7 +552,10 @@ def create_release_approval(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit(
-        db, request, user, "RELEASE_APPROVAL_SUBMIT",
+        db,
+        request,
+        user,
+        "RELEASE_APPROVAL_SUBMIT",
         f"{item['application']}/{item['release_date']}#{item['id']}",
         f"提交投产文档审批：{item['title']}",
     )
@@ -539,14 +577,102 @@ def review_release_approval(
             comment=req.comment,
             reviewer=user.username,
         )
+    except ApprovalSodError as exc:
+        _audit(
+            db,
+            request,
+            user,
+            "RELEASE_APPROVAL_SOD_DENIED",
+            f"approval#{approval_id}",
+            f"拒绝自提自批：{exc}",
+            status="failure",
+        )
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if item is None:
         raise HTTPException(status_code=404, detail="投产文档审批不存在")
     _audit(
-        db, request, user, "RELEASE_APPROVAL_REVIEW",
+        db,
+        request,
+        user,
+        "RELEASE_APPROVAL_REVIEW",
         f"{item['application']}/{item['release_date']}#{item['id']}",
         f"审批投产文档：{item['status']}，意见={item['review_comment']}",
+    )
+    return {"item": item}
+
+
+@router.get("/freeze-windows")
+def list_release_freeze_windows(
+    application: Optional[str] = Query(None, max_length=128),
+    active_only: bool = Query(False),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    rows = list_freeze_windows(db, application=application, active_only=active_only)
+    return {"items": [freeze_window_to_dict(row) for row in rows]}
+
+
+@router.get("/freeze-windows/current")
+def current_release_freeze_window(
+    application: Optional[str] = Query(None, max_length=128),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    row = find_active_freeze_window(db, application=application)
+    return {"frozen": row is not None, "window": freeze_window_to_dict(row) if row is not None else None}
+
+
+@router.post("/freeze-windows", status_code=201)
+def create_release_freeze_window(
+    req: FreezeWindowIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    try:
+        row = create_freeze_window(
+            db,
+            name=req.name,
+            reason=req.reason,
+            application=req.application,
+            starts_at=req.starts_at,
+            ends_at=req.ends_at,
+            created_by=user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    item = freeze_window_to_dict(row)
+    _audit(
+        db,
+        request,
+        user,
+        "RELEASE_FREEZE_WINDOW_CREATE",
+        f"{item['name']}#{item['id']}",
+        f"创建变更封板窗口：{item['starts_at']} → {item['ends_at']}，应用={item['application'] or '全局'}",
+    )
+    return {"item": item}
+
+
+@router.post("/freeze-windows/{window_id}/disable")
+def disable_release_freeze_window(
+    window_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    row = disable_freeze_window(db, window_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="变更封板窗口不存在")
+    item = freeze_window_to_dict(row)
+    _audit(
+        db,
+        request,
+        user,
+        "RELEASE_FREEZE_WINDOW_DISABLE",
+        f"{item['name']}#{item['id']}",
+        "提前解除变更封板窗口",
     )
     return {"item": item}
 
@@ -585,10 +711,28 @@ def create_batch_deployment(
         )
     except ApprovalRequiredError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ChangeFreezeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except QualityGateBlockedError as exc:
+        _audit(
+            db,
+            request,
+            user,
+            "RELEASE_QA_GATE_BLOCKED",
+            f"{req.application}/{req.release_date}/batch",
+            str(exc)[:2000],
+            status="failed",
+        )
+        raise HTTPException(
+            status_code=409, detail={"code": "QA_GATE_BLOCKED", "message": str(exc), "result": exc.result}
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit(
-        db, request, user, "RELEASE_BATCH_DEPLOY",
+        db,
+        request,
+        user,
+        "RELEASE_BATCH_DEPLOY",
         f"{run['application']}/{run['release_date']}/{run['environment']}#{run['id']}",
         f"批量机部署：{run['total_hosts']} 台主机",
     )

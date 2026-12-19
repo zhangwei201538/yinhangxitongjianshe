@@ -1,6 +1,6 @@
 import json
 import re
-from typing import List, Optional
+from typing import List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -12,9 +12,12 @@ from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, wants_paging
 from backend.core.security import get_current_user, require_admin, require_operator
 from backend.core.time_utils import utc_now
+from backend.infra_ops.ledger_sync import sync_infra_host_fingerprint
+from backend.models.infra_ops import CmdbDependency
 from backend.models.models import ServerAsset, User
 from backend.schemas.schemas import ServerAssetCreate, ServerAssetOut, ServerAssetUpdate
 from backend.services.audit_service import record_audit
+from backend.services.cmdb_topology import normalize_node_type, query_impact, resolve_node, serialize_dependency
 from backend.services.monitor_service import probe_assets_concurrently, probe_single_asset
 
 router = APIRouter(prefix="/cmdb", tags=["资产与大规模集群管理 (CMDB)"])
@@ -179,8 +182,10 @@ def _confirm_asset_host_key(
     if old_fp != new_fp:
         asset.ssh_host_key_fingerprint = new_fp
         asset.updated_at = utc_now()
-        db.commit()
-        db.refresh(asset)
+    sync_infra_host_fingerprint(db, hostname=asset.hostname, fingerprint=new_fp)
+    db.commit()
+    db.refresh(asset)
+    if old_fp != new_fp:
         record_audit(
             db,
             username=admin.username,
@@ -297,6 +302,9 @@ def create_asset(
         last_heartbeat=utc_now(),
         **initial_usage,
     )
+    # Sync first: querying InfraHost would otherwise autoflush a pending duplicate asset
+    # before the IntegrityError handler below. Both writes share the same transaction.
+    sync_infra_host_fingerprint(db, hostname=asset.hostname, fingerprint=confirmed_fp)
     db.add(asset)
     try:
         db.commit()
@@ -331,6 +339,7 @@ def update_asset(
     asset = db.query(ServerAsset).filter(ServerAsset.id == asset_id).first()
     if not asset:
         raise HTTPException(status_code=404, detail="服务器资产不存在")
+    old_hostname = asset.hostname
 
     data = req.model_dump(exclude_unset=True)
     if "auth_type" in data and data["auth_type"] not in VALID_AUTH_TYPES:
@@ -367,6 +376,10 @@ def update_asset(
     for k, v in data.items():
         setattr(asset, k, v)
     asset.updated_at = utc_now()
+    confirmed_fingerprint = (asset.ssh_host_key_fingerprint or "").strip()
+    if asset.hostname != old_hostname:
+        sync_infra_host_fingerprint(db, hostname=old_hostname, fingerprint="", deleted=True)
+    sync_infra_host_fingerprint(db, hostname=asset.hostname, fingerprint=confirmed_fingerprint)
     try:
         db.commit()
     except IntegrityError:
@@ -426,7 +439,9 @@ def delete_asset(
         raise HTTPException(status_code=404, detail="服务器资产不存在")
 
     target = f"{asset.hostname} ({asset.ip})"
+    hostname = asset.hostname
     db.delete(asset)
+    sync_infra_host_fingerprint(db, hostname=hostname, fingerprint="", deleted=True)
     db.commit()
 
     record_audit(
@@ -484,3 +499,155 @@ def probe_all_assets(
         client_ip=request.client.host if request.client else "127.0.0.1",
     )
     return {"probed": len(results), "results": results}
+
+
+class CmdbDependencyIn(BaseModel):
+    source_type: str = Field(..., max_length=24)
+    source_id: Union[int, str] = Field(...)
+    source_name: str = Field("", max_length=160)
+    target_type: str = Field(..., max_length=24)
+    target_id: Union[int, str] = Field(...)
+    target_name: str = Field("", max_length=160)
+    relation_type: str = Field("depends_on", max_length=32)
+    criticality: str = Field("medium", max_length=16)
+    description: str = Field("", max_length=2000)
+
+
+@router.get("/dependencies")
+def list_cmdb_dependencies(
+    source_type: Optional[str] = Query(None, max_length=24),
+    source_id: Optional[str] = Query(None, max_length=160),
+    target_type: Optional[str] = Query(None, max_length=24),
+    target_id: Optional[str] = Query(None, max_length=160),
+    limit: int = Query(300, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    query = db.query(CmdbDependency)
+    if source_type:
+        query = query.filter(CmdbDependency.source_type == normalize_node_type(source_type))
+    if source_id:
+        query = query.filter(CmdbDependency.source_id == source_id.strip())
+    if target_type:
+        query = query.filter(CmdbDependency.target_type == normalize_node_type(target_type))
+    if target_id:
+        query = query.filter(CmdbDependency.target_id == target_id.strip())
+    rows = query.order_by(CmdbDependency.id.asc()).limit(limit).all()
+    return {"items": [serialize_dependency(row) for row in rows], "total": len(rows)}
+
+
+@router.post("/dependencies", status_code=201)
+def create_cmdb_dependency(
+    payload: CmdbDependencyIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    try:
+        source_type = normalize_node_type(payload.source_type)
+        target_type = normalize_node_type(payload.target_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _, _, source_app = resolve_node(db, source_type, payload.source_id)
+    _, _, target_app = resolve_node(db, target_type, payload.target_id)
+    source_id = str(source_app.id) if source_app is not None else str(payload.source_id).strip()
+    target_id = str(target_app.id) if target_app is not None else str(payload.target_id).strip()
+    if not source_id or not target_id:
+        raise HTTPException(status_code=400, detail="依赖边的 source_id / target_id 不能为空")
+    if source_type == target_type and source_id == target_id:
+        raise HTTPException(status_code=400, detail="节点不能依赖自身")
+    source_name = payload.source_name.strip() or (source_app.code if source_app is not None else source_id)
+    target_name = payload.target_name.strip() or (target_app.code if target_app is not None else target_id)
+    if payload.criticality not in {"low", "medium", "high", "critical"}:
+        raise HTTPException(status_code=400, detail="criticality 只能是 low / medium / high / critical")
+    row = CmdbDependency(
+        source_type=source_type,
+        source_id=source_id,
+        source_name=source_name[:160],
+        target_type=target_type,
+        target_id=target_id,
+        target_name=target_name[:160],
+        relation_type=payload.relation_type.strip() or "depends_on",
+        criticality=payload.criticality,
+        description=payload.description.strip(),
+        created_by=user.username,
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    )
+    db.add(row)
+    db.flush()
+    record_audit(
+        db,
+        username=user.username,
+        module="CMDB",
+        action="CMDB_DEPENDENCY_CREATE",
+        target=f"{source_type}:{source_name}->{target_type}:{target_name}",
+        detail=f"登记 CMDB 有向依赖 relation={row.relation_type}, criticality={row.criticality}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+        commit=False,
+    )
+    db.commit()
+    db.refresh(row)
+    return {"item": serialize_dependency(row)}
+
+
+@router.delete("/dependencies/{dependency_id}")
+def delete_cmdb_dependency(
+    dependency_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    row = db.get(CmdbDependency, dependency_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="CMDB 依赖边不存在")
+    target = (
+        f"{row.source_type}:{row.source_name or row.source_id}->"
+        f"{row.target_type}:{row.target_name or row.target_id}"
+    )
+    db.delete(row)
+    db.flush()
+    record_audit(
+        db,
+        username=user.username,
+        module="CMDB",
+        action="CMDB_DEPENDENCY_DELETE",
+        target=target,
+        detail=f"删除 CMDB 依赖边 #{dependency_id}",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+        commit=False,
+    )
+    db.commit()
+    return {"deleted": True, "id": dependency_id}
+
+
+@router.get("/impact")
+def get_cmdb_impact(
+    node_type: Optional[str] = Query(None, max_length=24),
+    node_id: Optional[str] = Query(None, max_length=160),
+    target_type: Optional[str] = Query(None, max_length=24),
+    target_id: Optional[str] = Query(None, max_length=160),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    effective_type = node_type or target_type
+    effective_id = node_id or target_id
+    if not effective_type or not effective_id:
+        raise HTTPException(status_code=400, detail="需要提供 node_type 与 node_id（或 target_type/target_id）")
+    try:
+        return query_impact(db, node_type=effective_type, node_id=effective_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/impact/{node_type}/{node_id}")
+def get_cmdb_impact_path(
+    node_type: str,
+    node_id: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    try:
+        return query_impact(db, node_type=node_type, node_id=node_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -17,14 +17,15 @@
     "format": "prettier --write src tests",
     "format:check": "prettier --check src tests",
     "test": "vitest run --config vitest.config.ts",
-    "test:coverage": "vitest run --config vitest.config.ts --coverage"
+    "test:coverage": "vitest run --config vitest.config.ts --coverage",
+    "test:e2e": "playwright test --config e2e/playwright.config.ts"
   },
   "dependencies": {
     "@lucide/vue": "1.87.0",
     "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0",
     "echarts": "5.6.0",
-    "mermaid": "^12.4.1",
+    "mermaid": "12.4.1",
     "pinia": "3.0.4",
     "vue": "3.5.47",
     "vue-router": "4.6.5"

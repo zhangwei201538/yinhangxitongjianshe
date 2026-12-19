@@ -94,3 +94,16 @@ def test_render_prod_adds_jwks_loopback_ports_secret_placeholders_and_caddy(tmp_
     for old in ("dev-hub-secret-2026", "release-audit-secret-2026", "infra-ops-secret-2026", "obs-collab-secret-2026"):
         assert old not in result["compose_text"]
     assert services["aam-portal"]["environment"]["OPS_AAM_DEV_AUTO_APPROVE"] == "${OPS_AAM_DEV_AUTO_APPROVE:-false}"
+
+
+def test_render_prod_injects_shared_redis_and_https_issuer_for_all_subsystems(tmp_path):
+    mod = _load_script("deploy/prod/render_standalone_prod.py")
+    result = mod.render(ROOT / "docker-compose.yml", tmp_path, "bank.example.invalid", "ISSUER", write=False)
+    services = result["services"]
+    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        env = services[name]["environment"]
+        assert env["OPS_REDIS_URL"] == (
+            "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/2"
+        )
+        assert env["OPS_AAM_ISSUER"] == "https://aam.bank.example.invalid"
+        assert services[name]["depends_on"]["redis"]["condition"] == "service_healthy"

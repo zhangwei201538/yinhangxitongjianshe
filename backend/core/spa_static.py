@@ -16,6 +16,8 @@ the SPA catch-all route must be the last route.
 """
 from __future__ import annotations
 
+import logging
+import math
 import os
 import posixpath
 import re
@@ -24,11 +26,15 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend.core.config import settings
+
+logger = logging.getLogger("uvicorn.error")
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -38,6 +44,7 @@ GZIP_COMPRESSLEVEL = 6
 IMMUTABLE_ASSET_CACHE = "public, max-age=31536000, immutable"
 REVALIDATE_CACHE = "no-cache"
 STATIC_ASSETS_PREFIX = "/static/assets/"
+READINESS_REDIS_TIMEOUT_SECONDS = 0.5
 
 EXCLUDED_SPA_PREFIXES = (
     "api/",
@@ -113,7 +120,7 @@ def content_security_policy(request: Request) -> str:
         "object-src 'none'",
         "frame-ancestors 'none'",
         "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
+        "style-src 'self'" if settings.CSP_STRICT_STYLE else "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data:",
         "font-src 'self' data:",
     ]
@@ -163,15 +170,110 @@ def install_security_and_gzip(app: FastAPI) -> None:
         return response
 
 
+def _json_safe(value):
+    """Make validation-error payloads serializable when inputs are NaN/Infinity."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+def install_validation_error_handler(app: FastAPI) -> None:
+    """Register a RequestValidationError handler safe against NaN/Infinity inputs."""
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(_request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=422,
+            content={"detail": _json_safe(jsonable_encoder(exc.errors()))},
+        )
+
+
 def _missing_build_page(app_name: str) -> HTMLResponse:
     return HTMLResponse(
-        "<html><body style='background:#120708;color:#f1e6e6;font-family:sans-serif;padding:40px'>"
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+        f"<title>前端尚未构建 ({app_name})</title></head><body>"
         f"<h1>\u524d\u7aef\u5c1a\u672a\u6784\u5efa ({app_name})</h1>"
         "<p>\u8bf7\u5148\u6267\u884c <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> "
         f"\u751f\u6210 <code>frontend/dist/{app_name}</code> \u540e\u91cd\u542f\u670d\u52a1\u3002</p>"
         "</body></html>",
-        status_code=200,
+        status_code=503,
     )
+
+
+def _redis_ping(url: Optional[str] = None, *, timeout: float = READINESS_REDIS_TIMEOUT_SECONDS) -> bool:
+    """Lightweight Redis readiness PING with a short deadline; never expose the URL."""
+    target = settings.REDIS_URL if url is None else url
+    if not target:
+        return True
+    client = None
+    try:
+        import redis
+
+        client = redis.Redis.from_url(
+            target,
+            socket_connect_timeout=timeout,
+            socket_timeout=timeout,
+            decode_responses=True,
+        )
+        return bool(client.ping())
+    except Exception as exc:  # noqa: BLE001 - readiness reports component state, not exceptions
+        logger.warning("[READY] Redis PING failed: %s", type(exc).__name__)
+        return False
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - best-effort client cleanup
+                pass
+
+
+def readiness_response(service_name: str) -> JSONResponse:
+    """Return component readiness (database + optional Redis) without secrets/stacks."""
+    from sqlalchemy import text
+
+    from backend.core import database as _db_mod
+
+    db_status = "unavailable"
+    db = None
+    try:
+        db = _db_mod.SessionLocal()
+        db.execute(text("SELECT 1"))
+        db_status = "ok"
+    except Exception as exc:  # noqa: BLE001 - readiness must report, not raise
+        logger.warning("[READY] database check failed service=%s error=%s", service_name, type(exc).__name__)
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:  # noqa: BLE001 - never turn a closed session into an exception leak
+                pass
+
+    if not (settings.REDIS_URL or "").strip():
+        redis_status = "not_configured"
+    else:
+        redis_status = (
+            "ok"
+            if _redis_ping(settings.REDIS_URL, timeout=READINESS_REDIS_TIMEOUT_SECONDS)
+            else "unavailable"
+        )
+
+    ready = db_status == "ok" and redis_status in {"ok", "not_configured"}
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "service": service_name,
+        "database": db_status,
+        "redis": redis_status,
+        "components": {
+            "database": {"status": db_status},
+            "redis": {"status": redis_status},
+        },
+    }
+    return JSONResponse(payload, status_code=200 if ready else 503)
 
 
 def install_frontend_hosting(app: FastAPI, app_name: str, *, service_name: str) -> Path:
@@ -179,28 +281,14 @@ def install_frontend_hosting(app: FastAPI, app_name: str, *, service_name: str) 
 
     Returns the resolved dist directory (also stored on ``app.state.frontend_dist``).
     """
-    from sqlalchemy import text
-
-    from backend.core.database import SessionLocal
-
     dist = resolve_frontend_dist(app_name)
     app.state.frontend_dist = dist
+    install_validation_error_handler(app)
     install_security_and_gzip(app)
 
     @app.get("/health/ready", include_in_schema=False)
     def readiness_check():
-        db = SessionLocal()
-        try:
-            db.execute(text("SELECT 1"))
-            return {"status": "ready", "database": "ok", "service": service_name}
-        except Exception as exc:  # noqa: BLE001 - readiness must report, not raise
-            return Response(
-                content=f'{{"status":"not_ready","error":"{type(exc).__name__}"}}',
-                status_code=503,
-                media_type="application/json",
-            )
-        finally:
-            db.close()
+        return readiness_response(service_name)
 
     # `check_dir=False`: a missing build gives 404s / the build hint page, not a crash.
     app.mount("/static", StaticFiles(directory=str(dist), check_dir=False), name="static")

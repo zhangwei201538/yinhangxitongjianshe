@@ -32,7 +32,9 @@ class InfraHost(Base):
     port = Column(Integer, default=22)
     ssh_user = Column(String(64), default="ops")
     conn_timeout = Column(Integer, default=10)
-    tofu_policy = Column(String(32), default="record")  # record / auto / reject
+    # First-seen host keys are never auto-trusted. ``auto`` is retired; existing
+    # rows are migrated to ``reject`` + ``key_state='pending'`` by migration 25.
+    tofu_policy = Column(String(32), default="reject")  # reject / record
     idc = Column(String(64), default="张江")
     env = Column(String(32), default="生产")  # 生产 / 预发 / 灾备
     spec = Column(String(64), default="")
@@ -136,5 +138,63 @@ class NetworkPolicy(Base):
     enabled = Column(Boolean, default=True, index=True)
     description = Column(String(512), default="")
     updated_by = Column(String(64), default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ChangeWindow(Base):
+    """Change freeze window (封网/冻结窗口) enforced for high-impact operations."""
+
+    __tablename__ = "change_windows"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(160), nullable=False)
+    reason = Column(Text, default="")
+    scope = Column(String(32), default="all", index=True)  # all / batch / infra
+    starts_at = Column(DateTime, nullable=False, index=True)
+    ends_at = Column(DateTime, nullable=False, index=True)
+    enabled = Column(Boolean, default=True, index=True)
+    created_by = Column(String(64), default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+
+class ChangeTicket(Base):
+    """Pre-approved CR change ticket that can exempt an operation from freeze/CR gates."""
+
+    __tablename__ = "change_tickets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ticket_no = Column(String(64), unique=True, nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    scope = Column(String(32), default="all", index=True)  # all / batch / infra
+    status = Column(String(24), default="approved", index=True)  # approved / revoked / closed
+    valid_from = Column(DateTime, nullable=False, index=True)
+    valid_until = Column(DateTime, nullable=False, index=True)
+    note = Column(String(1000), default="")
+    created_by = Column(String(64), default="")
+    revoked_by = Column(String(64), default="")
+    revoked_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+
+class CmdbDependency(Base):
+    """Directed dependency edge: ``source`` depends on ``target``.
+
+    Upstream impact therefore traverses edges in reverse (target -> callers/consumers).
+    """
+
+    __tablename__ = "cmdb_dependencies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    source_type = Column(String(24), nullable=False, index=True)  # application / middleware / host / cluster
+    source_id = Column(String(160), nullable=False, index=True)
+    source_name = Column(String(160), nullable=False, default="")
+    target_type = Column(String(24), nullable=False, index=True)
+    target_id = Column(String(160), nullable=False, index=True)
+    target_name = Column(String(160), nullable=False, default="")
+    relation_type = Column(String(32), nullable=False, default="depends_on")
+    criticality = Column(String(16), nullable=False, default="medium")
+    description = Column(Text, default="")
+    created_by = Column(String(64), default="")
     created_at = Column(DateTime, default=utc_now, index=True)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)

@@ -40,7 +40,9 @@
 - `/` 及非 API 路径 → `index.html` SPA 回退，`Cache-Control: no-cache`；深链刷新可用。
 - 绝不吞掉 `/api`、`/ws`、`/health`、`/health/ready`、`/docs`、`/openapi.json`、`/metrics`、`/oauth`、`/.well-known`、`/static`；未匹配的排除前缀返回 404。
 - 启用 gzip（阈值 1000 字节、level 6），位于安全响应头中间件内侧；安全头含 `nosniff`、`X-Frame-Options: DENY`、严格 CSP、HTTPS 时 HSTS。
+- 业务页面 CSP 的 `style-src` 由 `OPS_CSP_STRICT_STYLE` 控制，**默认 `false`**（`style-src 'self' 'unsafe-inline'`）：Mermaid 架构图（研发交付「应用中心」、Wiki 图）在渲染时注入内联 `<style>`/`style=`，严格策略下浏览器会拒绝、图形不可读，故 `style-src 'self'` 仅作为改造完成后的显式开启项；`/docs`、`/redoc` 的 Swagger/ReDoc 保持单独策略。缺失构建页与服务端渲染的登录/改密页不再包含内联样式。
 - `frontend/dist/<app>/index.html` 缺失时，`/` 与 `/static/*` 返回明确的 **HTTP 503 构建提示**（“前端尚未构建：请先执行 `cd frontend && npm ci && npm run build`…”），API 路由保持可用。
+- `/health/ready` 返回 `database`、`redis` 及 `components` 状态：始终 `SELECT 1`；配置 `OPS_REDIS_URL` 时追加短超时 `PING`，任一必需组件不可用返回 503，响应不包含连接串、凭据或堆栈。
 - 共享实现：`backend/services/subsystem_hosting.py`；基础设施入口 `backend/infra_ops/main.py`，可观测入口 `backend/obs_collab/main.py`。
 
 ### 基础设施与运维中心（infra-ops）
@@ -129,3 +131,9 @@ pytest tests/test_subsystem_aam_sso.py tests/test_infra_ops.py tests/test_obs_co
 - `tests/test_subsystem_aam_sso.py`：未配置 AAM 时浏览器 HTML 503 / API JSON 404、默认 `next=/`、state Cookie 属性、PKCE S256 校验、刷新 Cookie `HttpOnly; SameSite=Lax; Path=/`、登出清 Cookie 并吊销会话、`.localhost` 端点校验、角色映射与 RBAC。
 - `tests/test_infra_ops.py` / `tests/test_obs_collab.py`：旧路由暴露（401 而非 404/SPA）、WebSocket 路由挂载、SPA 静态托管不变量（gzip、immutable、no-cache、排除前缀 404）、缺失 dist 的 503 明确构建提示。
 - `tests/test_gateway_config.py`：Compose 5 服务 env/构建参数/前端 dist 路径、Traefik 5 host 独立路由且无共享 frontend、Dockerfile 五应用构建与复制、`.env.example`、OIDC 客户端同步、本地运行器进程计划与本地回调、冒烟脚本拓扑/ Cookie 辅助函数。
+
+## 七、D-20..D-26 网关与路由补充
+
+- `bank-dev-release-hub` 不再注册 `wiki`/`collaborations`/`release-audit` 写方法，仅克隆 GET 只读查询（`backend/core/readonly_router.py`）；`bank-release-audit` 的 `users` 同样只读，写操作在 AAM。
+- 主网关和 infra 独立入口挂载 `/api/v1/itsm/*`、`/api/v1/pam/*`、`/api/v1/qa/*`、`/api/v1/directory/*`、`/api/v1/compliance/*`；obs 入口挂载告警升级与 `/api/v1/obs/unified/*` 视图。所有入口接入纯 ASGI 关联 ID 中间件并返回 `X-Correlation-ID`，不改变既有 GZip/静态交付语义。
+- CI 新增 Bandit SAST、覆盖 expanded mypy 纯模块清单、前端覆盖率与 Playwright E2E 冒烟；契约测试读取 `docs/handoff/api-contract.md`（只读，不在本轮改写他方契约）。

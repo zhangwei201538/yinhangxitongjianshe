@@ -2,11 +2,14 @@
 import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import BankOpsShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankOpsShell.vue'
-import SafeMarkdownView from '@/components/SafeMarkdownView.vue'
+import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
+import ObsWikiTab from '@/components/observability/ObsWikiTab.vue'
 
 const DashboardView = defineAsyncComponent(() => import('@/views/DashboardView.vue'))
 const MonitorCollabView = defineAsyncComponent(() => import('@/views/MonitorCollabView.vue'))
 const WikiView = defineAsyncComponent(() => import('@/views/WikiView.vue'))
+const ExecutiveMetricsPanel = defineAsyncComponent(() => import('@/components/metrics/ExecutiveMetricsPanel.vue'))
+const ReleaseJourneyTimeline = defineAsyncComponent(() => import('@/components/metrics/ReleaseJourneyTimeline.vue'))
 import { useAuthStore } from '@/stores/auth'
 import {
   ackObsIncidentResponder,
@@ -47,7 +50,16 @@ import {
   type ObsWikiDoc,
 } from '@/api/obsCollab'
 
-type TabId = 'dashboard' | 'logs' | 'alerts' | 'incident' | 'wiki' | 'ops-overview' | 'monitor-collab' | 'legacy-wiki'
+type TabId =
+  | 'dashboard'
+  | 'executive'
+  | 'logs'
+  | 'alerts'
+  | 'incident'
+  | 'wiki'
+  | 'ops-overview'
+  | 'monitor-collab'
+  | 'legacy-wiki'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -64,6 +76,48 @@ function resolveInitialTab(): TabId {
 }
 
 const activeTab = ref<TabId>(resolveInitialTab())
+const mobileOncallActions = computed<MobileActionItem[]>(() => {
+  if (!canWrite.value) return []
+  if (activeTab.value === 'alerts' && firingRules.value.length > 0) {
+    return [{ id: 'create-inc', label: '发起应急协同', tone: 'danger' }]
+  }
+  if (activeTab.value === 'incident' && selectedIncident.value) {
+    return [
+      {
+        id: 'ack-investigating',
+        label: '认领/处置中',
+        tone: 'primary',
+        disabled: selectedIncident.value.status === 'investigating' || selectedIncident.value.status === 'resolved',
+      },
+      {
+        id: 'resolve-inc',
+        label: '标记已恢复',
+        disabled: selectedIncident.value.status === 'resolved',
+      },
+      { id: 'focus-timeline', label: '追加时间线' },
+    ]
+  }
+  return []
+})
+function handleMobileOncallAction(actionId: string) {
+  if (actionId === 'create-inc' && firingRules.value[0]) {
+    openIncidentModal(firingRules.value[0])
+    return
+  }
+  if (actionId === 'ack-investigating') {
+    void changeIncidentStatus('investigating')
+    return
+  }
+  if (actionId === 'resolve-inc') {
+    void changeIncidentStatus('resolved')
+    return
+  }
+  if (actionId === 'focus-timeline') {
+    const el = document.querySelector<HTMLInputElement | HTMLTextAreaElement>('.bank-incident-timeline-input')
+    el?.focus()
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+}
 watch(
   () => router?.currentRoute?.value?.fullPath,
   () => {
@@ -99,6 +153,7 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'alerts', label: '告警规则与路由', badge: overview.value?.rules_firing || undefined },
   { id: 'incident', label: '应急协同与排班' },
   { id: 'wiki', label: '复盘知识库' },
+  { id: 'executive', label: '管理层度量与合规' },
   { id: 'ops-overview', label: '运营总览' },
   { id: 'monitor-collab', label: '监控协同' },
   { id: 'legacy-wiki', label: '业务 Wiki' },
@@ -124,6 +179,10 @@ const sideFootLines = computed(() => [
 const pageMeta = computed(() => {
   const map: Record<TabId, { title: string; desc: string }> = {
     dashboard: { title: '指标监控大盘', desc: '全行核心系统运行态势 · 告警规则健康度 · 生效路由与当日值班' },
+    executive: {
+      title: '管理层度量与合规大盘',
+      desc: 'DORA 效能趋势、A/B/C 系统分级 SLA 错误预算消耗、银行合规健康基线与发布全景',
+    },
     logs: { title: '实时日志与链路追踪', desc: '按服务、级别与关键字检索日志 · 通过 Trace 串联分布式调用链与耗时瀑布' },
     alerts: { title: '告警阈值与路由规则', desc: '阈值比较条件、持续窗口、告警分级、通知渠道与去重路由集中配置' },
     incident: {
@@ -190,12 +249,6 @@ const LEVEL_TONE: Record<string, string> = {
   WARN: 'warn',
   INFO: 'info',
   DEBUG: 'neutral',
-}
-const WIKI_CATEGORY: Record<string, string> = {
-  sop: '应急手册',
-  runbook: '处置预案',
-  postmortem: '故障复盘',
-  faq: '常见问题',
 }
 const TIMELINE_KIND: Record<string, string> = { system: '系统', notify: '通知', human: '人工', comms: '协同' }
 const CHANNEL_OPTIONS = ['钉钉', '企微', '短信', '邮件', 'Webhook']
@@ -969,9 +1022,8 @@ onMounted(() => {
     </div>
     <div
       v-if="flash"
-      :class="flash.tone === 'ok' ? 'bank-info-box' : 'bank-error-box'"
+      :class="[flash.tone === 'ok' ? 'bank-info-box' : 'bank-error-box', 'bank-toolbar-spread']"
       role="status"
-      style="margin-bottom: 12px; display: flex; justify-content: space-between; gap: 12px"
     >
       <span>{{ flash.text }}</span>
       <button type="button" class="bank-link-btn" @click="flash = null">关闭</button>
@@ -979,39 +1031,29 @@ onMounted(() => {
 
     <!-- ============ Dashboard ============ -->
     <template v-if="activeTab === 'dashboard'">
-      <section class="bank-card" style="border-top: 3px solid var(--b-red)">
-        <div
-          class="bank-card-body"
-          style="display: flex; gap: 24px; align-items: center; flex-wrap: wrap; justify-content: space-between"
-        >
+      <section class="bank-card bank-card-accent-top">
+        <div class="bank-card-body bank-card-row is-loose">
           <div>
             <p class="bank-ov-k">告警规则健康率 · 生产环境</p>
-            <div class="bank-ov-v" style="font-size: 38px">{{ overview?.rule_health_rate ?? 100 }}<em>%</em></div>
+            <div class="bank-ov-v bank-ov-v-lg">{{ overview?.rule_health_rate ?? 100 }}<em>%</em></div>
             <p class="bank-desc">
               启用规则 {{ overview?.rules_enabled ?? 0 }} / 共 {{ overview?.rules_total ?? 0 }} 条 · 触发中
               {{ overview?.rules_firing ?? 0 }} 条 · 目标健康率 ≥ 95%
             </p>
           </div>
-          <div style="display: flex; gap: 22px; flex-wrap: wrap">
+          <div class="bank-kv-row-wrap">
             <div class="bank-kv">
-              <span>生效路由规则</span
-              ><b style="font-family: var(--b-serif); font-size: 22px">{{ overview?.routing_rules_enabled ?? 0 }} 条</b>
+              <span>生效路由规则</span><b class="bank-kv-val-serif">{{ overview?.routing_rules_enabled ?? 0 }} 条</b>
             </div>
             <div class="bank-kv">
-              <span>进行中应急事件</span
-              ><b style="font-family: var(--b-serif); font-size: 22px; color: var(--b-bad)"
-                >{{ overview?.open_incidents ?? 0 }} 起</b
-              >
+              <span>进行中应急事件</span><b class="bank-kv-val-serif is-bad">{{ overview?.open_incidents ?? 0 }} 起</b>
             </div>
             <div class="bank-kv">
               <span>日志 / 链路</span
-              ><b style="font-family: var(--b-serif); font-size: 22px"
-                >{{ overview?.logs_total ?? 0 }} / {{ overview?.traces_total ?? 0 }}</b
-              >
+              ><b class="bank-kv-val-serif">{{ overview?.logs_total ?? 0 }} / {{ overview?.traces_total ?? 0 }}</b>
             </div>
             <div class="bank-kv">
-              <span>复盘知识文档</span
-              ><b style="font-family: var(--b-serif); font-size: 22px">{{ overview?.wiki_docs ?? 0 }} 篇</b>
+              <span>复盘知识文档</span><b class="bank-kv-val-serif">{{ overview?.wiki_docs ?? 0 }} 篇</b>
             </div>
           </div>
         </div>
@@ -1041,7 +1083,7 @@ onMounted(() => {
         </div>
         <div class="bank-ov-cell">
           <dt class="bank-ov-k">今日值班主岗</dt>
-          <dd class="bank-ov-v" style="font-size: 21px">{{ overview?.today_oncall?.primary_name || '未排班' }}</dd>
+          <dd class="bank-ov-v bank-ov-v-md">{{ overview?.today_oncall?.primary_name || '未排班' }}</dd>
           <span class="bank-ov-sub">{{
             overview?.today_oncall
               ? `备岗 ${overview.today_oncall.secondary_name} · ${overview.today_oncall.shift_range}`
@@ -1081,7 +1123,7 @@ onMounted(() => {
                 <tr
                   v-for="rule in firingRules"
                   :key="rule.id"
-                  style="cursor: pointer"
+                  class="bank-cursor-pointer"
                   @click="
                     () => {
                       activeTab = 'alerts'
@@ -1121,8 +1163,8 @@ onMounted(() => {
             <span class="bank-card-meta">触发中规则按级别统计</span>
           </div>
           <div class="bank-card-body">
-            <div v-for="[label, count] in firingBreakdown" :key="label" style="margin-bottom: 12px">
-              <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px">
+            <div v-for="[label, count] in firingBreakdown" :key="label" class="bank-mb-12">
+              <div class="bank-breakdown-head">
                 <span>{{ label }}</span><b>{{ count }}</b>
               </div>
               <div class="bank-progress"><span :style="{ width: `${(Number(count) / maxFiring) * 100}%` }"></span></div>
@@ -1132,15 +1174,7 @@ onMounted(() => {
             <div
               v-for="inc in recentIncidents"
               :key="inc.id"
-              style="
-                padding: 7px 0;
-                border-bottom: 1px solid var(--b-line-soft);
-                display: flex;
-                gap: 8px;
-                justify-content: space-between;
-                align-items: center;
-                cursor: pointer;
-              "
+              class="bank-incident-row"
               @click="
                 () => {
                   activeTab = 'incident'
@@ -1148,7 +1182,7 @@ onMounted(() => {
                 }
               "
             >
-              <span style="min-width: 0"
+              <span class="bank-min-w-0"
                 ><span class="bank-list-title">{{ inc.title }}</span
                 ><span class="bank-list-sub">{{ inc.code }} · {{ inc.systems.join(' / ') || '—' }}</span></span
               >
@@ -1156,7 +1190,7 @@ onMounted(() => {
                 INCIDENT_STATUS[inc.status]?.label || inc.status
               }}</span>
             </div>
-            <p v-if="!recentIncidents.length" class="bank-muted" style="font-size: 12px">暂无应急事件。</p>
+            <p v-if="!recentIncidents.length" class="bank-muted bank-text-xs">暂无应急事件。</p>
           </div>
         </section>
       </div>
@@ -1203,7 +1237,7 @@ onMounted(() => {
                 type="search"
                 placeholder="例如：timeout / 连接池 / Connection"
             /></label>
-            <div class="bank-field" style="justify-content: flex-end">
+            <div class="bank-field bank-justify-end">
               <span>&nbsp;</span>
               <div class="bank-actions">
                 <button type="submit" class="bank-btn is-primary" :disabled="busy === 'logs'">
@@ -1273,8 +1307,7 @@ onMounted(() => {
           <div class="bank-actions">
             <select
               v-model="traceFilters.service"
-              class="bank-select"
-              style="width: auto; min-height: 28px"
+              class="bank-select bank-w-auto-sm"
               aria-label="链路服务筛选"
               @change="applyTraceFilters"
             >
@@ -1283,8 +1316,7 @@ onMounted(() => {
             </select>
             <select
               v-model="traceFilters.status"
-              class="bank-select"
-              style="width: auto; min-height: 28px"
+              class="bank-select bank-w-auto-sm"
               aria-label="链路状态筛选"
               @change="applyTraceFilters"
             >
@@ -1549,8 +1581,8 @@ onMounted(() => {
               </div>
             </div>
             <div class="bank-card-body">
-              <p style="font-size: 13px; line-height: 1.7">{{ selectedIncident.summary || '暂无事件摘要。' }}</p>
-              <div class="bank-kv-grid" style="margin-top: 12px">
+              <p class="bank-text-lead">{{ selectedIncident.summary || '暂无事件摘要。' }}</p>
+              <div class="bank-kv-grid bank-mt-12">
                 <div class="bank-kv">
                   <span>处置指挥</span><b>{{ selectedIncident.commander || '—' }}</b>
                 </div>
@@ -1564,7 +1596,7 @@ onMounted(() => {
                   <span>影响业务</span><b>{{ selectedIncident.impact.join(' / ') || '—' }}</b>
                 </div>
               </div>
-              <div class="bank-form-actions" style="margin-top: 12px">
+              <div class="bank-form-actions bank-mt-12">
                 <template v-if="canWrite">
                   <button
                     v-if="selectedIncident.status === 'open'"
@@ -1631,20 +1663,15 @@ onMounted(() => {
               <div class="bank-timeline">
                 <div v-for="item in selectedIncident.timeline || []" :key="item.id" class="bank-timeline-item">
                   <div class="bank-timeline-meta">
-                    <span class="bank-badge is-neutral" style="margin-right: 5px">{{
+                    <span class="bank-badge is-neutral bank-mr-5">{{
                       TIMELINE_KIND[item.kind] || item.kind
                     }}</span><b>{{ item.actor || '系统' }}</b> · {{ fmtTime(item.created_at, true) }}
                   </div>
                   <div>{{ item.text }}</div>
                 </div>
               </div>
-              <form v-if="canWrite" class="bank-inline-edit" style="margin-top: 14px" @submit.prevent="submitTimeline">
-                <select
-                  v-model="timelineKind"
-                  class="bank-select"
-                  style="width: 110px; min-height: 32px"
-                  aria-label="进展类型"
-                >
+              <form v-if="canWrite" class="bank-inline-edit bank-mt-14" @submit.prevent="submitTimeline">
+                <select v-model="timelineKind" class="bank-select bank-w-110-sm" aria-label="进展类型">
                   <option value="human">人工</option>
                   <option value="comms">协同</option>
                   <option value="system">系统</option>
@@ -1652,8 +1679,7 @@ onMounted(() => {
                 </select>
                 <input
                   v-model="timelineText"
-                  class="bank-input"
-                  style="flex: 1; min-width: 180px; width: auto"
+                  class="bank-input bank-flex-grow-input bank-incident-timeline-input"
                   type="text"
                   placeholder="记录处置进展、回滚结果或 @协作人"
                 />
@@ -1718,31 +1744,24 @@ onMounted(() => {
                 </tbody>
               </table>
             </div>
-            <div
-              v-if="canWrite"
-              class="bank-toolbar"
-              style="border-bottom: 0; border-top: 1px solid var(--b-line-soft)"
-            >
+            <div v-if="canWrite" class="bank-toolbar bank-bar-top-sep">
               <input
                 v-model="responderForm.name"
-                class="bank-input"
-                style="width: 140px"
+                class="bank-input bank-w-140"
                 type="text"
                 placeholder="姓名"
                 aria-label="响应人姓名"
               />
               <input
                 v-model="responderForm.role"
-                class="bank-input"
-                style="width: 130px"
+                class="bank-input bank-w-130"
                 type="text"
                 placeholder="角色"
                 aria-label="响应人角色"
               />
               <input
                 v-model="responderForm.team"
-                class="bank-input"
-                style="width: 150px"
+                class="bank-input bank-w-150"
                 type="text"
                 placeholder="所属团队"
                 aria-label="响应人团队"
@@ -1753,7 +1772,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <section class="bank-card" style="margin-top: 14px">
+      <section class="bank-card bank-mt-14">
         <div class="bank-card-head">
           <h2>值班排班表</h2>
           <span class="bank-card-meta">7 天轮值 · 换班登记将同步更新今日值班与操作审计</span>
@@ -1807,102 +1826,21 @@ onMounted(() => {
     </template>
 
     <!-- ============ Wiki ============ -->
-    <template v-else-if="activeTab === 'wiki'">
-      <div class="bank-split is-narrow-left">
-        <section class="bank-card">
-          <div class="bank-card-head">
-            <h2>知识文档</h2>
-            <span class="bank-card-meta">{{ wikiCountLabel }}</span>
-          </div>
-          <div class="bank-card-body" style="padding-bottom: 10px">
-            <div class="bank-inline-edit">
-              <input
-                v-model="wikiQuery.query"
-                class="bank-input"
-                style="flex: 1; min-width: 120px; width: auto"
-                type="search"
-                placeholder="搜索标题 / 摘要 / 正文"
-                aria-label="搜索知识文档"
-                @keyup.enter="applyWikiFilters"
-              />
-              <select
-                v-model="wikiQuery.category"
-                class="bank-select"
-                style="width: 118px"
-                aria-label="知识文档分类"
-                @change="applyWikiFilters"
-              >
-                <option value="">全部分类</option>
-                <option value="sop">应急手册</option>
-                <option value="runbook">处置预案</option>
-                <option value="postmortem">故障复盘</option>
-                <option value="faq">常见问题</option>
-              </select>
-              <button type="button" class="bank-btn is-sm" @click="applyWikiFilters">检索</button>
-            </div>
-          </div>
-          <div class="bank-list">
-            <button
-              v-for="doc in filteredWiki"
-              :key="doc.id"
-              type="button"
-              class="bank-list-item"
-              :class="{ 'is-active': selectedWikiId === doc.id }"
-              @click="selectWiki(doc)"
-            >
-              <span class="bank-list-title">{{ doc.title }}</span>
-              <span class="bank-list-sub"
-                ><span
-                  class="bank-badge"
-                  :class="doc.category === 'postmortem' ? 'is-warn' : 'is-info'"
-                  style="margin-right: 5px"
-                  >{{ WIKI_CATEGORY[doc.category] || doc.category }}</span
-                >{{ doc.tags.join(' · ') || '无标签' }}</span
-              >
-              <span class="bank-list-sub">{{ doc.summary }}</span>
-            </button>
-            <div v-if="!filteredWiki.length" class="bank-empty">没有匹配的知识文档。</div>
-          </div>
-        </section>
-        <section class="bank-card">
-          <template v-if="selectedWiki">
-            <div class="bank-card-head">
-              <div>
-                <h2>{{ selectedWiki.title }}</h2>
-                <span class="bank-card-meta"
-                  >{{ WIKI_CATEGORY[selectedWiki.category] || selectedWiki.category }} · 更新于
-                  {{ fmtTime(selectedWiki.updated_at) }} · {{ selectedWiki.created_by || 'system'
-                  }}<template v-if="selectedWiki.source_incident_id">
-                    · 来源事件 #{{ selectedWiki.source_incident_id }}</template
-                  ></span
-                >
-              </div>
-              <div v-if="canWrite" class="bank-actions">
-                <button type="button" class="bank-btn is-sm" @click="openWikiModal(selectedWiki)">编辑</button>
-                <button v-if="isAdmin" type="button" class="bank-btn is-sm is-danger" @click="removeWiki(selectedWiki)">
-                  删除
-                </button>
-              </div>
-            </div>
-            <div class="bank-card-body">
-              <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px">
-                <span v-for="tag in selectedWiki.tags" :key="tag" class="bank-badge is-neutral">{{ tag }}</span>
-              </div>
-              <p v-if="selectedWiki.summary" class="bank-desc" style="margin-bottom: 12px">
-                {{ selectedWiki.summary }}
-              </p>
-              <SafeMarkdownView
-                v-if="selectedWiki.content_md"
-                :content="selectedWiki.content_md"
-                class="bank-wiki-content"
-              />
-              <p v-else class="bank-empty">（文档正文为空）</p>
-            </div>
-          </template>
-          <div v-else class="bank-empty">请选择左侧知识文档查看内容。</div>
-        </section>
-      </div>
-    </template>
+    <ObsWikiTab
+      v-else-if="activeTab === 'wiki'"
+      v-model:query="wikiQuery.query"
+      v-model:category="wikiQuery.category"
+      :filtered-wiki="filteredWiki"
+      :selected-wiki="selectedWiki"
+      :selected-wiki-id="selectedWikiId"
+      :wiki-count-label="wikiCountLabel"
+      :can-write="canWrite"
+      :is-admin="isAdmin"
+      @apply-filters="applyWikiFilters"
+      @select="selectWiki"
+      @edit="openWikiModal"
+      @remove="removeWiki"
+    />
 
     <!-- ============ Trace detail modal ============ -->
     <div
@@ -1921,7 +1859,7 @@ onMounted(() => {
           </button>
         </div>
         <div class="bank-modal-body">
-          <div class="bank-kv-grid" style="margin-bottom: 14px">
+          <div class="bank-kv-grid bank-mb-14">
             <div class="bank-kv">
               <span>入口服务</span><b>{{ traceDetail.root_service }}</b>
             </div>
@@ -1963,9 +1901,9 @@ onMounted(() => {
                 :style="barStyle(span)"
               ></span>
             </div>
-            <div class="bank-mono" style="text-align: right">{{ fmtMs(span.duration_ms) }}</div>
+            <div class="bank-mono bank-text-right">{{ fmtMs(span.duration_ms) }}</div>
           </div>
-          <div style="margin-top: 14px">
+          <div class="bank-mt-14">
             <h3 class="bank-section-heading">Span 明细与属性</h3>
             <div class="bank-table-wrap">
               <table class="bank-table">
@@ -2182,22 +2120,22 @@ onMounted(() => {
           <button type="button" class="bank-modal-close" aria-label="关闭" @click="evalModal = false">×</button>
         </div>
         <div class="bank-modal-body">
-          <p class="bank-desc" style="margin-bottom: 12px">
+          <p class="bank-desc bank-mb-12">
             规则条件：<span class="bank-mono"
               >{{ evalRule.metric }} {{ evalRule.operator }} {{ evalRule.threshold }}{{ evalRule.unit }}</span
             >（目标 {{ evalRule.target }}，级别
             {{ evalRule.severity }}）。输入一个指标采样值以评估是否触发并匹配路由规则。
           </p>
-          <div class="bank-form-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+          <div class="bank-form-grid bank-grid-2">
             <label class="bank-field"
               ><span>指标当前值（{{ evalRule.unit || '数值' }}）</span
               ><input v-model.number="evalForm.value" class="bank-input" type="number" step="any"
             /></label>
-            <label class="bank-check" style="align-self: end; padding-bottom: 8px"
+            <label class="bank-check bank-check-end"
               ><input v-model="evalForm.create_incident" type="checkbox" /> 触发时自动创建应急事件</label
             >
           </div>
-          <div v-if="evalResult" class="bank-info-box" style="margin-top: 12px" role="status">{{ evalResult }}</div>
+          <div v-if="evalResult" class="bank-info-box bank-mt-12" role="status">{{ evalResult }}</div>
           <p v-if="evalError" class="bank-error-box" role="alert">{{ evalError }}</p>
         </div>
         <div class="bank-modal-foot">
@@ -2288,7 +2226,7 @@ onMounted(() => {
           <button type="button" class="bank-modal-close" aria-label="关闭" @click="shiftModal = false">×</button>
         </div>
         <div class="bank-modal-body">
-          <div class="bank-form-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+          <div class="bank-form-grid bank-grid-2">
             <label class="bank-field"
               ><span>值班日期 *</span><input v-model="shiftForm.shift_date" class="bank-input" type="date"
             /></label>
@@ -2365,20 +2303,18 @@ onMounted(() => {
               ><span>摘要</span
               ><textarea
                 v-model="wikiForm.summary"
-                class="bank-textarea"
+                class="bank-textarea bank-font-sans"
                 rows="2"
                 maxlength="512"
-                style="font-family: var(--b-sans)"
               ></textarea>
             </label>
             <label class="bank-field span-3"
               ><span>正文（Markdown 文本）</span
               ><textarea
                 v-model="wikiForm.content_md"
-                class="bank-textarea"
+                class="bank-textarea bank-font-mono"
                 rows="14"
                 maxlength="100000"
-                style="font-family: var(--b-mono)"
               ></textarea>
             </label>
           </div>
@@ -2400,5 +2336,24 @@ onMounted(() => {
     <template v-else-if="activeTab === 'legacy-wiki'">
       <WikiView />
     </template>
+    <template v-else-if="activeTab === 'executive'">
+      <ExecutiveMetricsPanel />
+      <div class="bank-mt-14">
+        <ReleaseJourneyTimeline :app-code="activeApp !== 'all' ? activeApp : undefined" />
+      </div>
+    </template>
+
+    <MobileActionBar
+      aria-label="移动端值班快捷操作栏"
+      :summary="
+        activeTab === 'incident' && selectedIncident
+          ? `${selectedIncident.code} · ${INCIDENT_STATUS[selectedIncident.status]?.label || selectedIncident.status}`
+          : firingRules.length > 0
+            ? `触发中告警 ${firingRules.length} 条`
+            : ''
+      "
+      :actions="mobileOncallActions"
+      @action="handleMobileOncallAction"
+    />
   </BankOpsShell>
 </template>

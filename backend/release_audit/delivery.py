@@ -1,10 +1,12 @@
 """Standardized delivery pipelines, production approvals and batch rollouts."""
+
 from __future__ import annotations
 
 import json
 from datetime import timedelta
 from typing import Any, Optional
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from backend.core.database import SessionLocal
@@ -16,7 +18,9 @@ from backend.models.release_audit import (
     ReleaseProductionApproval,
     ReleaseStandardPipeline,
 )
+from backend.qa_gate.gate import enforce_release_quality_gate
 from backend.release_audit.db import validate_release_date
+from backend.release_audit.freeze import ensure_release_window_open
 
 PIPELINE_TYPES = {"mock_test", "production"}
 APPROVAL_STATUSES = {"pending", "approved", "rejected"}
@@ -28,6 +32,10 @@ class DeliveryNotFoundError(ValueError):
 
 class ApprovalRequiredError(ValueError):
     """Production deployment is blocked until a production document is approved."""
+
+
+class ApprovalSodError(ValueError):
+    """The maker of a production approval may not act as its checker."""
 
 
 def _clean(value: Any, field: str, max_length: int) -> str:
@@ -259,9 +267,7 @@ class ReleaseDeliveryService:
                 if pipeline_type not in PIPELINE_TYPES:
                     raise ValueError("pipeline_type 只能是 mock_test 或 production")
                 query = query.filter(ReleaseStandardPipeline.pipeline_type == pipeline_type)
-            rows = query.order_by(
-                ReleaseStandardPipeline.pipeline_type.desc(), ReleaseStandardPipeline.id.asc()
-            ).all()
+            rows = query.order_by(ReleaseStandardPipeline.pipeline_type.desc(), ReleaseStandardPipeline.id.asc()).all()
             return [_pipeline_dict(row) for row in rows]
 
     def create_pipeline(
@@ -299,7 +305,9 @@ class ReleaseDeliveryService:
                 pipeline_type=pipeline_type,
                 description=str(description or "").strip()[:1000],
                 stages_json=json.dumps(normalized, ensure_ascii=False),
-                requires_approval=(pipeline_type == "production") if requires_approval is None else bool(requires_approval),
+                requires_approval=(pipeline_type == "production")
+                if requires_approval is None
+                else bool(requires_approval),
                 enabled=True,
                 created_by=self.actor,
             )
@@ -357,18 +365,43 @@ class ReleaseDeliveryService:
         if decision not in {"approved", "rejected"}:
             raise ValueError("decision 只能是 approved 或 rejected")
         with self._session() as db:
-            row = db.get(ReleaseProductionApproval, approval_id)
+            bind = db.get_bind()
+            is_postgresql = bind is not None and bind.dialect.name == "postgresql"
+            query = db.query(ReleaseProductionApproval).filter(ReleaseProductionApproval.id == approval_id)
+            if is_postgresql:
+                query = query.with_for_update()
+            row = query.one_or_none()
             if row is None:
                 return None
+            reviewer_value = str(reviewer or "")[:64]
+            if row.submitted_by == reviewer_value:
+                raise ApprovalSodError("审批人必须与提交人不同，禁止自提自批投产文档")
             if row.status != "pending":
                 raise ValueError("该投产文档审批已处理，不能重复审批")
-            row.status = decision
-            row.reviewed_by = reviewer
-            row.review_comment = str(comment or "").strip()[:2000]
-            row.reviewed_at = utc_now()
+            if not is_postgresql:
+                # Release the read snapshot before the conditional UPDATE. On SQLite two
+                # concurrent readers upgrading to writers would otherwise hit BUSY_SNAPSHOT.
+                db.rollback()
+            result = db.execute(
+                update(ReleaseProductionApproval)
+                .where(
+                    ReleaseProductionApproval.id == approval_id,
+                    ReleaseProductionApproval.status == "pending",
+                )
+                .values(
+                    status=decision,
+                    reviewed_by=reviewer_value,
+                    review_comment=str(comment or "").strip()[:2000],
+                    reviewed_at=utc_now(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                db.rollback()
+                raise ValueError("该投产文档审批已处理，不能重复审批")
             db.commit()
-            db.refresh(row)
-            return _approval_dict(row)
+            updated = db.get(ReleaseProductionApproval, approval_id)
+            return _approval_dict(updated)
 
     @staticmethod
     def _latest_approved(db: Session, application: str, release_date: str) -> Optional[ReleaseProductionApproval]:
@@ -398,6 +431,8 @@ class ReleaseDeliveryService:
                 raise DeliveryNotFoundError("标准流水线不存在")
             if not pipeline.enabled:
                 raise ValueError("标准流水线已停用")
+            if pipeline.pipeline_type == "production":
+                ensure_release_window_open(db, app)
             approval = None
             if pipeline.pipeline_type == "production" or pipeline.requires_approval:
                 approval = self._latest_approved(db, app, date_value)
@@ -405,6 +440,7 @@ class ReleaseDeliveryService:
                     raise ApprovalRequiredError(
                         "生产标准化流水线需要先完成投产文档审批；请在「投产文档审批」标签中提交并由管理员审批通过"
                     )
+                enforce_release_quality_gate(db, application=app)
             stages = _loads(pipeline.stages_json, [])
             normalized = [
                 {
@@ -498,19 +534,15 @@ class ReleaseDeliveryService:
         if environment not in PIPELINE_TYPES:
             raise ValueError("environment 只能是 mock_test 或 production")
         clean_ids = sorted({int(x) for x in (asset_ids or []) if int(x) > 0})
-        manual_hosts = [
-            str(host).strip()[:128]
-            for host in (hostnames or [])
-            if isinstance(host, str) and host.strip()
-        ]
+        manual_hosts = [str(host).strip()[:128] for host in (hostnames or []) if isinstance(host, str) and host.strip()]
         with self._session() as db:
             approval = None
             if environment == "production":
+                ensure_release_window_open(db, app)
                 approval = self._latest_approved(db, app, date_value)
                 if approval is None:
-                    raise ApprovalRequiredError(
-                        "生产批量机部署需要先完成投产文档审批；请先提交并审批通过投产文档"
-                    )
+                    raise ApprovalRequiredError("生产批量机部署需要先完成投产文档审批；请先提交并审批通过投产文档")
+                enforce_release_quality_gate(db, application=app)
             hosts: list[dict[str, Any]] = []
             seen: set[str] = set()
             if clean_ids:

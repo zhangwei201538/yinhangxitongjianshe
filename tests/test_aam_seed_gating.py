@@ -42,13 +42,38 @@ def _reset_aam_tables() -> None:
 
 
 def test_production_mode_never_seeds_demo_clients_sessions_or_audits(monkeypatch):
+    from backend.models.models import User
+
     _reset_aam_tables()
+    db = SessionLocal()
+    try:
+        admin = db.query(User).filter(User.username == "admin").first()
+        orig_hash = admin.password_hash if admin is not None else None
+    finally:
+        db.close()
+
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(settings, "SEED_DEMO", False)
+    monkeypatch.setattr(settings, "SECRET_KEY", "S" * 48)
+    monkeypatch.setattr(settings, "DATA_KEY", "D" * 48)
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "Str0ng!Prod#Pass2026")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://aam.example.com"])
+    monkeypatch.setattr(settings, "AAM_REQUIRED", False)
 
-    with TestClient(aam_app) as client:
-        disc = client.get("/.well-known/openid-configuration")
-        assert disc.status_code == 200
+    try:
+        with TestClient(aam_app) as client:
+            disc = client.get("/.well-known/openid-configuration")
+            assert disc.status_code == 200
+    finally:
+        if orig_hash is not None:
+            db = SessionLocal()
+            try:
+                admin = db.query(User).filter(User.username == "admin").first()
+                if admin is not None:
+                    admin.password_hash = orig_hash
+                    db.commit()
+            finally:
+                db.close()
 
     db = SessionLocal()
     try:

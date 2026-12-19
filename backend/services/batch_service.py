@@ -183,7 +183,8 @@ def _execute_local(command: str, timeout: int = 20) -> Tuple[int, str, str]:
     try:
         proc = subprocess.Popen(
             command,
-            shell=True,
+            # shell=True is intentional here: command is guard-assessed and restricted to approved executors.
+            shell=True,  # nosec B602
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

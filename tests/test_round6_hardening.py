@@ -282,13 +282,16 @@ def test_channel_test_api_returns_sanitized_detail(monkeypatch):
             db.close()
 
 
-def test_decrypt_invalid_token_logs_warning(caplog):
+def test_decrypt_invalid_token_raises_and_logs_error(caplog):
     import logging
 
-    from backend.core.crypto import decrypt_text
+    import pytest
 
-    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
-        assert decrypt_text("enc:v1:not-a-valid-fernet-token") == ""
+    from backend.core.crypto import CredentialDecryptionError, decrypt_text
+
+    with caplog.at_level(logging.ERROR, logger="uvicorn.error"):
+        with pytest.raises(CredentialDecryptionError):
+            decrypt_text("enc:v1:not-a-valid-fernet-token")
     assert any("凭据解密失败" in record.getMessage() for record in caplog.records)
 
 

@@ -148,3 +148,18 @@ def test_env_example_has_no_real_secrets():
         assert marker not in text
     for required in ("OPS_SECRET_KEY=", "OPS_DATA_KEY=", "POSTGRES_PASSWORD=", "REDIS_PASSWORD=", "OPS_METRICS_TOKEN="):
         assert required in text
+
+
+def test_all_five_subsystems_share_redis_and_default_aam_issuer():
+    compose = _compose()
+    services = compose["services"]
+    redis_url = "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/2"
+    issuer = "${OPS_AAM_ISSUER:-http://aam.localhost}"
+    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        env = services[name]["environment"]
+        assert env["OPS_REDIS_URL"] == redis_url, name
+        assert env["OPS_AAM_ISSUER"] == issuer, name
+        assert services[name]["depends_on"]["redis"]["condition"] == "service_healthy", name
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "all five standalone subsystems" in env_example
+    assert "http://aam.localhost" in env_example

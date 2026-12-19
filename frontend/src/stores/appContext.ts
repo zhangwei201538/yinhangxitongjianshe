@@ -9,6 +9,7 @@ import {
   type BankEnv,
   type NotificationItem,
 } from '@/api/bankPlatform'
+import { parseContextFromQuery } from '@/config/subsystems'
 
 export type BankTheme = 'light' | 'dark'
 export type BankEnvScope = 'all' | BankEnv
@@ -68,6 +69,7 @@ export const useAppContextStore = defineStore('appContext', () => {
   const theme = ref<BankTheme>(readStoredTheme())
   const loadingApps = ref(false)
   const loadingNotifications = ref(false)
+  const pendingAppCode = ref<string | null>(null)
 
   applyThemeToDocument(theme.value)
 
@@ -108,11 +110,39 @@ export const useAppContextStore = defineStore('appContext', () => {
     setTheme(theme.value === 'light' ? 'dark' : 'light')
   }
 
+  function applyPendingAppCode(): void {
+    if (!pendingAppCode.value) return
+    const needle = pendingAppCode.value.toLowerCase()
+    const match = authorizedApps.value.find(
+      (app) => app.code.toLowerCase() === needle || String(app.id) === pendingAppCode.value,
+    )
+    if (match) {
+      selectApp(match.id)
+      pendingAppCode.value = null
+    }
+  }
+
+  function restoreContextFromQuery(query: Record<string, unknown> | undefined | null): void {
+    const parsed = parseContextFromQuery(query)
+    if (parsed.env) {
+      setEnv(parsed.env)
+    }
+    if (parsed.appCode) {
+      pendingAppCode.value = parsed.appCode
+      if (authorizedApps.value.length > 0) {
+        applyPendingAppCode()
+      }
+    }
+  }
+
   async function refreshApps(): Promise<void> {
     loadingApps.value = true
     try {
       const list = await listMyApps()
       authorizedApps.value = Array.isArray(list) ? list : []
+      if (pendingAppCode.value) {
+        applyPendingAppCode()
+      }
       if (selectedAppId.value !== null && !authorizedApps.value.some((app) => app.id === selectedAppId.value)) {
         selectApp(null)
       }
@@ -181,6 +211,7 @@ export const useAppContextStore = defineStore('appContext', () => {
     setEnv,
     setTheme,
     toggleTheme,
+    restoreContextFromQuery,
     refreshApps,
     refreshNotifications,
     markRead,

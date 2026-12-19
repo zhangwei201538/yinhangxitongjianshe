@@ -158,6 +158,7 @@ def test_mock_test_pipeline_manual_deploy_and_production_requires_approval():
     release_date = "2031-04-20"
     with TestClient(app) as client:
         admin = _login(client)
+        reviewer_username, reviewer = _make_user(client, admin, "admin")
         items = client.get("/api/v1/release-audit/standard-pipelines", headers=admin).json()["items"]
         mock_pipeline = next(item for item in items if item["pipeline_type"] == "mock_test")
         prod_pipeline = next(item for item in items if item["pipeline_type"] == "production")
@@ -198,7 +199,7 @@ def test_mock_test_pipeline_manual_deploy_and_production_requires_approval():
         approval_id = approval.json()["item"]["id"]
         reviewed = client.post(
             f"/api/v1/release-audit/approvals/{approval_id}/review",
-            headers=admin,
+            headers=reviewer,
             json={"decision": "approved", "comment": "同意投产"},
         )
         assert reviewed.status_code == 200, reviewed.text
@@ -222,7 +223,7 @@ def test_mock_test_pipeline_manual_deploy_and_production_requires_approval():
             headers=admin,
             params={"application": application, "release_date": release_date, "status": "approved"},
         ).json()["items"]
-        assert pending and pending[0]["reviewed_by"] == "admin"
+        assert pending and pending[0]["reviewed_by"] == reviewer_username
 
 
 def test_production_approval_rejection_and_rbac():

@@ -159,3 +159,42 @@ class AamMfaCredential(Base):
     confirmed_at = Column(DateTime, nullable=True)
     last_used_step = Column(Integer, nullable=False, default=-1)
     created_at = Column(DateTime, nullable=False, default=utc_now)
+
+
+class AamPasswordPolicyState(Base):
+    """AAM-side extension storing password age, force-change flag, and hashed history."""
+
+    __tablename__ = "aam_password_policy_states"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), unique=True, nullable=False, index=True)
+    password_changed_at = Column(DateTime, nullable=False, default=utc_now)
+    must_change_password = Column(Boolean, nullable=False, default=False)
+    history_hashes = Column(JSON, nullable=False, default=list)
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class AamDualControlChallenge(Base):
+    """Single-use dual-control (four-eyes) review challenge and hashed approval token."""
+
+    __tablename__ = "aam_dual_control_challenges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    challenge_id = Column(String(64), unique=True, nullable=False, index=True)
+    action = Column(String(96), nullable=False, index=True)
+    resource_id = Column(String(192), nullable=False, index=True)
+    requester = Column(String(64), nullable=False, index=True)
+    change_request_id = Column(String(64), nullable=False, default="")
+    reason = Column(Text, nullable=False, default="")
+    # Status lifecycle: pending | approved | consumed | expired | rejected
+    status = Column(String(24), nullable=False, default="pending", index=True)
+    approver = Column(String(64), nullable=True)
+    comment = Column(Text, nullable=False, default="")
+    mfa_verified = Column(Boolean, nullable=False, default=False)
+    approval_token_hash = Column(String(64), unique=True, nullable=True, index=True)
+    approved_at = Column(DateTime, nullable=True)
+    token_expires_at = Column(DateTime, nullable=True)
+    consumed_at = Column(DateTime, nullable=True)
+    consumed_by = Column(String(64), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now)

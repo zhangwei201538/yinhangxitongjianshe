@@ -16,6 +16,8 @@ import httpx
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.core.correlation import correlation_headers
+from backend.core.resilience import get_circuit_breaker
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.models import AlertEvent, AlertRule, NotificationChannel, ServerAsset
 from backend.schemas.schemas import ALERT_METRICS, ALERT_OPERATORS
@@ -354,7 +356,7 @@ def _post_json_pinned(
                         "POST",
                         pinned,
                         json=payload,
-                        headers={"Host": host_header},
+                        headers=correlation_headers({"Host": host_header}),
                         extensions=extensions,
                     ) as response:
                         chunks = bytearray()
@@ -368,7 +370,7 @@ def _post_json_pinned(
                 response = client.post(
                     pinned,
                     json=payload,
-                    headers={"Host": host_header},
+                    headers=correlation_headers({"Host": host_header}),
                     extensions=extensions,
                 )
                 content = getattr(response, "content", None)
@@ -459,13 +461,28 @@ def _enabled_rule_channels(db: Session, rule: AlertRule) -> List[NotificationCha
     )
 
 
-def _notify_with_retry(fn, *, max_attempts: int = 2, retry_delay: float = 0.1) -> Tuple[bool, str]:
+def _notify_with_retry(
+    fn, *, max_attempts: int = 2, retry_delay: float = 0.1, breaker_name: Optional[str] = None
+) -> Tuple[bool, str]:
     """Run a channel send with bounded retry for transient connect/5xx failures."""
+    breaker = (
+        get_circuit_breaker(
+            breaker_name,
+            failure_threshold=settings.WEBHOOK_CIRCUIT_FAILURE_THRESHOLD,
+            recovery_timeout=float(settings.WEBHOOK_CIRCUIT_RECOVERY_SECONDS),
+        )
+        if breaker_name
+        else None
+    )
     last_info = ""
     for attempt in range(max_attempts):
+        if breaker is not None and not breaker.allow_request():
+            return False, "下游 Webhook 熔断中，已跳过本次发送"
         try:
             ok, info = fn()
         except (httpx.ConnectError, httpx.ConnectTimeout, OSError, smtplib.SMTPException) as exc:
+            if breaker is not None:
+                breaker.record_failure()
             last_info = _safe_dispatch_error(exc)
             if attempt + 1 < max_attempts:
                 time.sleep(retry_delay)
@@ -473,14 +490,22 @@ def _notify_with_retry(fn, *, max_attempts: int = 2, retry_delay: float = 0.1) -
             return False, last_info
         except Exception as exc:
             # Never retry ReadTimeout (peer may already have processed POST) or unexpected bugs.
+            if breaker is not None:
+                breaker.record_failure()
             return False, _safe_dispatch_error(exc)
         if ok:
+            if breaker is not None:
+                breaker.record_success()
             return True, info
         last_info = info
         # Retry only on transient 5xx responses, not 4xx / API errcode / config / SSRF errors.
         if info.startswith("HTTP 5") and attempt + 1 < max_attempts:
+            if breaker is not None:
+                breaker.record_failure()
             time.sleep(retry_delay)
             continue
+        if breaker is not None and not info.startswith("HTTP 5"):
+            breaker.record_success()
         return False, info
     return False, last_info
 
@@ -660,18 +685,21 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
         # Redirects are never followed automatically: a 3xx counts as failure,
         # so a public URL cannot bounce the request to an internal target.
         return _notify_with_retry(
-            lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs))
+            lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs)),
+            breaker_name=f"webhook:{hostname}",
         )
 
     if ctype == "wecom":
         payload = {"msgtype": "markdown", "markdown": {"content": f"**{title}**\n{message}"}}
         return _notify_with_retry(
-            lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs))
+            lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs)),
+            breaker_name=f"webhook:{hostname}",
         )
 
     payload = {"title": title, "message": message, "timestamp": utc_iso_z(utc_now())}
     return _notify_with_retry(
-        lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs))
+        lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs)),
+        breaker_name=f"webhook:{hostname}",
     )
 
 

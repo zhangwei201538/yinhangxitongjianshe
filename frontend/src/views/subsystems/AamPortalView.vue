@@ -2,6 +2,10 @@
 import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import BankSubsystemShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankSubsystemShell.vue'
+import AamAccessTab from '@/components/aam/AamAccessTab.vue'
+import AamAuditTab from '@/components/aam/AamAuditTab.vue'
+import AamKeysTab from '@/components/aam/AamKeysTab.vue'
+import AamOverviewTab from '@/components/aam/AamOverviewTab.vue'
 import { getSubsystemUrlByClientId } from '@/config/subsystems'
 import {
   createAamClient,
@@ -39,7 +43,6 @@ const GovernanceView = defineAsyncComponent(() => import('@/views/GovernanceView
 const UsersView = defineAsyncComponent(() => import('@/views/UsersView.vue'))
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
-import { fmtTime } from '@/utils/time'
 
 type AamTab = 'overview' | 'apps' | 'access' | 'sso' | 'keys' | 'audit' | 'permissions' | 'users'
 
@@ -414,109 +417,32 @@ onMounted(() => {
     @update:active-tab="(id) => (activeTab = id as AamTab)"
     @select-sidebar="handleSelectSidebar"
   >
+    <div
+      v-if="isAdmin && mfaStatus !== null && !mfaStatus.confirmed && activeTab !== 'sso'"
+      class="bank-panel bank-alert-banner is-flex"
+      role="alert"
+      data-testid="aam-admin-mfa-banner"
+    >
+      <div>
+        <strong>安全提示：高权管理员账号尚未绑定 TOTP MFA</strong>
+        <p class="bank-muted bank-alert-desc">
+          当前账号（{{
+            auth.user?.username || 'admin'
+          }}）具有管理员权限，建议立即完成双因素认证绑定，以满足银行级高权操作合规要求。
+        </p>
+      </div>
+      <button type="button" class="bank-btn bank-btn-primary" @click="activeTab = 'sso'">立即绑定 MFA</button>
+    </div>
+
     <!-- 1. 安全总览 -->
-    <section v-if="activeTab === 'overview'" class="bank-section">
-      <div class="bank-page-head">
-        <div>
-          <p class="bank-kicker">AAM-CORE-01 · 生产身份治理台</p>
-          <h1>安全总览与 OIDC 协议端点</h1>
-        </div>
-        <div class="bank-form-actions">
-          <span class="bank-badge" :class="overview?.data_source === 'live' ? 'is-ok' : 'is-red'">
-            {{
-              overview?.data_source === 'seeded_demo'
-                ? '演示数据'
-                : overview?.data_source === 'mixed'
-                  ? '演示+真实混合'
-                  : '真实数据'
-            }}
-          </span>
-          <span class="bank-badge">
-            MFA 覆盖：{{ overview?.mfa_enrolled_users ?? 0 }} 已绑定 / {{ overview?.mfa_unenrolled_users ?? 0 }} 未绑定
-          </span>
-          <button
-            v-if="isAdmin && overview?.demo_seeded"
-            type="button"
-            class="bank-btn bank-btn-danger"
-            @click="handlePurgeDemo"
-          >
-            清理演示数据
-          </button>
-          <button type="button" class="bank-btn" :disabled="loading" @click="loadAll">刷新状态</button>
-        </div>
-      </div>
-
-      <div class="bank-kpi-grid">
-        <div class="bank-kpi-card">
-          <span class="bank-kpi-label">已接入 OIDC 客户端</span>
-          <strong class="bank-kpi-value">{{ overview?.kpis.active_clients ?? 0 }}</strong>
-        </div>
-        <div class="bank-kpi-card">
-          <span class="bank-kpi-label">活跃 SSO 会话</span>
-          <strong class="bank-kpi-value">{{ overview?.kpis.active_sessions ?? 0 }}</strong>
-        </div>
-        <div class="bank-kpi-card">
-          <span class="bank-kpi-label">拦截/异常认证事件</span>
-          <strong class="bank-kpi-value is-red">{{ overview?.kpis.blocked_events ?? 0 }}</strong>
-        </div>
-        <div class="bank-kpi-card">
-          <span class="bank-kpi-label">当前签名密钥 KID</span>
-          <strong class="bank-kpi-mono">{{ overview?.kpis.active_kid || '—' }}</strong>
-        </div>
-      </div>
-
-      <div class="bank-panel">
-        <h2>标准 OIDC Discovery 与协议端点</h2>
-        <dl class="bank-param-grid">
-          <div>
-            <dt>Discovery 地址</dt>
-            <dd class="mono">/.well-known/openid-configuration</dd>
-          </div>
-          <div>
-            <dt>JWKS 公钥集</dt>
-            <dd class="mono">/.well-known/jwks.json</dd>
-          </div>
-          <div>
-            <dt>Authorize 端点 (PKCE S256)</dt>
-            <dd class="mono">/oauth/authorize</dd>
-          </div>
-          <div>
-            <dt>Token / UserInfo 端点</dt>
-            <dd class="mono">/oauth/token · /oauth/userinfo</dd>
-          </div>
-        </dl>
-      </div>
-
-      <div class="bank-panel">
-        <h2>近期认证与治理审计</h2>
-        <table class="bank-table">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>事件类型</th>
-              <th>操作人</th>
-              <th>客户端</th>
-              <th>状态</th>
-              <th>详情</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in overview?.recent_audits || []" :key="item.id">
-              <td class="mono">{{ fmtTime(item.created_at) }}</td>
-              <td class="mono">{{ item.event_type }}</td>
-              <td>{{ item.actor }}</td>
-              <td class="mono">{{ item.client_id || '—' }}</td>
-              <td>
-                <span class="bank-badge" :class="item.status === 'success' ? 'is-ok' : 'is-red'">
-                  {{ item.status }}
-                </span>
-              </td>
-              <td>{{ item.detail }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <AamOverviewTab
+      v-if="activeTab === 'overview'"
+      :overview="overview"
+      :is-admin="isAdmin"
+      :loading="loading"
+      @refresh="loadAll"
+      @purge-demo="handlePurgeDemo"
+    />
 
     <!-- 2. OIDC 应用接入 -->
     <section v-else-if="activeTab === 'apps'" class="bank-section">
@@ -618,72 +544,13 @@ onMounted(() => {
     </section>
 
     <!-- 3. RBAC 权限矩阵 -->
-    <section v-else-if="activeTab === 'access'" class="bank-section">
-      <div class="bank-page-head">
-        <div>
-          <p class="bank-kicker">四角色职责分离（SoD）</p>
-          <h1>RBAC 权限矩阵配置</h1>
-        </div>
-        <button v-if="isAdmin" type="button" class="bank-btn bank-btn-primary" @click="handleSaveRbac">
-          保存权限矩阵
-        </button>
-      </div>
-
-      <div class="bank-alert-box" data-testid="aam-rbac-reference-banner">
-        {{ rbacEnforcementNote }}
-      </div>
-
-      <div v-if="!isAdmin" class="bank-alert-box" data-testid="aam-readonly-banner">
-        当前账号为只读权限，仅管理员可修改 RBAC 权限矩阵。
-      </div>
-
-      <div class="bank-panel">
-        <table class="bank-table">
-          <thead>
-            <tr>
-              <th>角色编码</th>
-              <th>角色名称</th>
-              <th>权限集（逗号分隔）</th>
-              <th>SoD 互斥角色</th>
-              <th>职责说明</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in rbacItems" :key="item.role_code">
-              <td class="mono">{{ item.role_code }}</td>
-              <td><input v-model="item.role_name" :disabled="!isAdmin" class="bank-inline-input" /></td>
-              <td>
-                <input
-                  :value="item.permissions.join(', ')"
-                  :disabled="!isAdmin"
-                  class="bank-inline-input mono"
-                  @change="
-                    item.permissions = ($event.target as HTMLInputElement).value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                  "
-                />
-              </td>
-              <td>
-                <input
-                  :value="item.sod_conflicts.join(', ')"
-                  :disabled="!isAdmin"
-                  class="bank-inline-input mono"
-                  @change="
-                    item.sod_conflicts = ($event.target as HTMLInputElement).value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                  "
-                />
-              </td>
-              <td><input v-model="item.description" :disabled="!isAdmin" class="bank-inline-input" /></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <AamAccessTab
+      v-else-if="activeTab === 'access'"
+      :rbac-items="rbacItems"
+      :rbac-enforcement-note="rbacEnforcementNote"
+      :is-admin="isAdmin"
+      @save="handleSaveRbac"
+    />
 
     <!-- 4. MFA 与会话策略 + 测试令牌签发/吊销 -->
     <section v-else-if="activeTab === 'sso'" class="bank-section">
@@ -755,6 +622,12 @@ onMounted(() => {
             已绑定 MFA：{{ overview?.mfa_enrolled_users ?? 0 }} 人 · 未绑定：{{ overview?.mfa_unenrolled_users ?? 0 }}
             人（仅支持 TOTP）
           </p>
+          <p class="bank-muted" data-testid="aam-password-policy-status">
+            口令合规执行状态：
+            <strong>{{ policy.password_rotation_enforced ? '已强制执行' : '仅配置阈值（尚未强制执行）' }}</strong>
+            — 后续需在共享用户模型新增 <code>password_changed_at</code> 与口令历史哈希表（与 dsh
+            协调迁移编号后启用历史口令禁复用与到期强制修改）。
+          </p>
           <div v-if="isAdmin" class="bank-form-actions">
             <button type="submit" class="bank-btn bank-btn-primary">保存安全策略</button>
           </div>
@@ -782,7 +655,7 @@ onMounted(() => {
                 <span>6 位动态口令</span>
                 <input v-model="mfaCodeInput" maxlength="6" placeholder="输入 6 位数字" />
               </label>
-              <div class="bank-form-actions" style="align-self: end">
+              <div class="bank-form-actions bank-align-end">
                 <button type="button" class="bank-btn bank-btn-primary" @click="handleVerifyMfa">验证并激活</button>
               </div>
             </div>
@@ -792,7 +665,7 @@ onMounted(() => {
               <span>当前登录密码（解除绑定需校验）</span>
               <input v-model="mfaResetPassword" type="password" placeholder="输入当前密码" />
             </label>
-            <div class="bank-form-actions" style="align-self: end">
+            <div class="bank-form-actions bank-align-end">
               <button type="button" class="bank-btn bank-btn-danger" @click="handleResetMfa">重置 MFA</button>
             </div>
           </div>
@@ -885,124 +758,27 @@ onMounted(() => {
     </section>
 
     <!-- 5. 密钥与证书 -->
-    <section v-else-if="activeTab === 'keys'" class="bank-section">
-      <div class="bank-page-head">
-        <div>
-          <p class="bank-kicker">RS256 签名密钥生命周期</p>
-          <h1>密钥与证书管理</h1>
-        </div>
-        <button v-if="isAdmin" type="button" class="bank-btn bank-btn-danger" @click="rotateConfirmOpen = true">
-          轮换 RS256 签名密钥
-        </button>
-      </div>
-
-      <div class="bank-alert-box" data-testid="aam-rbac-reference-banner">
-        {{ rbacEnforcementNote }}
-      </div>
-
-      <div v-if="!isAdmin" class="bank-alert-box" data-testid="aam-readonly-banner">
-        当前账号为只读权限，仅管理员可执行 RS256 签名密钥轮换。
-      </div>
-
-      <div v-if="rotateConfirmOpen" class="bank-alert-box">
-        <div>
-          <strong>二次确认：</strong>轮换密钥将立即签发新的 2048-bit RSA 密钥对并将旧密钥标记为 retired（仍保留在 JWKS
-          中用于平滑验签）。确认执行？
-        </div>
-        <div class="bank-form-actions">
-          <button type="button" class="bank-btn bank-btn-danger" @click="handleRotateSigningKey">确认轮换</button>
-          <button type="button" class="bank-btn" @click="rotateConfirmOpen = false">取消</button>
-        </div>
-      </div>
-
-      <div class="bank-panel">
-        <table class="bank-table">
-          <thead>
-            <tr>
-              <th>Key ID (kid)</th>
-              <th>算法</th>
-              <th>SHA-256 指纹</th>
-              <th>状态</th>
-              <th>创建时间</th>
-              <th>到期时间</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="k in keys" :key="k.kid">
-              <td class="mono">{{ k.kid }}</td>
-              <td class="mono">{{ k.algorithm }}</td>
-              <td class="mono">{{ k.fingerprint_sha256.slice(0, 24) }}…</td>
-              <td>
-                <span class="bank-badge" :class="k.status === 'active' ? 'is-ok' : 'is-muted'">
-                  {{ k.status }}
-                </span>
-              </td>
-              <td class="mono">{{ fmtTime(k.created_at) }}</td>
-              <td class="mono">{{ fmtTime(k.expires_at) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <AamKeysTab
+      v-else-if="activeTab === 'keys'"
+      :keys="keys"
+      :rbac-enforcement-note="rbacEnforcementNote"
+      :is-admin="isAdmin"
+      :rotate-confirm-open="rotateConfirmOpen"
+      @open-rotate-confirm="rotateConfirmOpen = true"
+      @close-rotate-confirm="rotateConfirmOpen = false"
+      @confirm-rotate="handleRotateSigningKey"
+    />
 
     <!-- 6. 登录审计 -->
-    <section v-else-if="activeTab === 'audit'" class="bank-section">
-      <div class="bank-page-head">
-        <div>
-          <p class="bank-kicker">不可篡改哈希链审计日志</p>
-          <h1>登录与身份治理审计</h1>
-        </div>
-        <div class="bank-form-actions">
-          <button v-if="isAdmin" type="button" class="bank-btn" @click="handleVerifyAuditChain">校验审计链</button>
-          <span v-if="auditVerifyResult" class="bank-badge" :class="auditVerifyResult.ok ? 'is-ok' : 'is-red'">
-            {{
-              auditVerifyResult.ok
-                ? `链完整 (${auditVerifyResult.checked} 条)`
-                : `断点 #${auditVerifyResult.first_break_id}`
-            }}
-          </span>
-          <select v-model="auditFilter" class="bank-select" @change="handleAuditFilterChange">
-            <option value="">全部状态</option>
-            <option value="success">成功 (success)</option>
-            <option value="blocked">拦截 (blocked)</option>
-            <option value="failed">失败 (failed)</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="bank-panel">
-        <table class="bank-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>时间</th>
-              <th>事件</th>
-              <th>操作人</th>
-              <th>客户端</th>
-              <th>状态</th>
-              <th>摘要哈希</th>
-              <th>详情</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="a in audits" :key="a.id">
-              <td class="mono">#{{ a.id }}</td>
-              <td class="mono">{{ fmtTime(a.created_at) }}</td>
-              <td class="mono">{{ a.event_type }}</td>
-              <td>{{ a.actor }}</td>
-              <td class="mono">{{ a.client_id || '—' }}</td>
-              <td>
-                <span class="bank-badge" :class="a.status === 'success' ? 'is-ok' : 'is-red'">
-                  {{ a.status }}
-                </span>
-              </td>
-              <td class="mono">{{ (a.entry_hash || '').slice(0, 14) }}…</td>
-              <td>{{ a.detail }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <AamAuditTab
+      v-else-if="activeTab === 'audit'"
+      v-model:audit-filter="auditFilter"
+      :audits="audits"
+      :audit-verify-result="auditVerifyResult"
+      :is-admin="isAdmin"
+      @verify-audit-chain="handleVerifyAuditChain"
+      @filter-change="handleAuditFilterChange"
+    />
     <!-- 7. 权限申请审批与我的授权 -->
     <section v-else-if="activeTab === 'permissions'" class="bank-section">
       <GovernanceView :allowed-tabs="['permissions', 'my-grants']" />

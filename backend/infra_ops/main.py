@@ -2,29 +2,46 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI
-from sqlalchemy import text
-from sqlalchemy.orm import Session
+from fastapi import FastAPI
 
-from backend.api import apps, auth, batch, cmdb, collaborations, release_audit, ssh, system
+from backend.api import apps, auth, batch, cmdb, collaborations, pam, release_audit, ssh, system
 from backend.core.config import settings
-from backend.core.database import SessionLocal, get_db, init_db
+from backend.core.correlation import install_correlation_middleware
+from backend.core.crypto import encrypt_legacy_credentials
+from backend.core.database import SessionLocal, init_db
+from backend.core.spa_static import readiness_response
 from backend.infra_ops.router import router as infra_router
 from backend.infra_ops.seed import seed_infra_demo
+from backend.itsm_hub.router import router as itsm_router
 from backend.models.models import User
+from backend.qa_gate.router import router as qa_gate_router
 from backend.services.seed_service import seed_initial_data
-from backend.services.subsystem_hosting import api_docs_kwargs, install_subsystem_frontend, install_subsystem_http
+from backend.services.subsystem_hosting import (
+    api_docs_kwargs,
+    install_subsystem_frontend,
+    install_subsystem_http,
+    install_subsystem_metrics,
+)
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    fatal_security_error = settings.fatal_security_error()
+    if fatal_security_error:
+        raise RuntimeError(fatal_security_error)
     init_db()
+    for w in settings.insecure_defaults():
+        logger.warning("[SECURITY] %s", w)
     db = SessionLocal()
     try:
+        encrypt_legacy_credentials(db)
         if db.query(User).count() == 0:
             seed_initial_data(db)
         if settings.SEED_DEMO:
@@ -47,8 +64,13 @@ def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
         **api_docs_kwargs(),
     )
     install_subsystem_http(instance)
+    install_subsystem_metrics(instance)
+    install_correlation_middleware(instance)
     instance.include_router(auth.router, prefix=settings.API_PREFIX)
     instance.include_router(infra_router, prefix=settings.API_PREFIX)
+    instance.include_router(itsm_router, prefix=settings.API_PREFIX)
+    instance.include_router(pam.router, prefix=settings.API_PREFIX)
+    instance.include_router(qa_gate_router, prefix=settings.API_PREFIX)
     # 旧基础设施页面（CMDB / 批量运维 / Web SSH / 环境资产纳管）所需路由。
     for router in (
         cmdb.router,
@@ -67,9 +89,8 @@ def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
         return {"status": "healthy", "service": "bank-infra-ops", "version": settings.APP_VERSION}
 
     @instance.get("/health/ready", tags=["系统状态"])
-    def readiness(db: Session = Depends(get_db)):
-        db.execute(text("SELECT 1"))
-        return {"status": "ready", "service": "bank-infra-ops", "database": "ok"}
+    def readiness():
+        return readiness_response("bank-infra-ops")
 
     install_subsystem_frontend(instance, "infra", frontend_dist)
     return instance

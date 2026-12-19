@@ -498,6 +498,58 @@ def _m023_aam_mfa_session_policies_and_demo_marker(conn: Connection) -> None:
         )
 
 
+def _m024_change_freeze_windows(conn: Connection) -> None:
+    """Create the production change-freeze window table without touching existing data."""
+    from backend.release_audit.freeze import ChangeFreezeWindow
+
+    ChangeFreezeWindow.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m025_retire_auto_tofu_policy(conn: Connection) -> None:
+    """Retire ``tofu_policy='auto'`` without silently trusting any existing host key.
+
+    Rows that relied on automatic first-use trust are downgraded to the strict
+    ``reject`` policy and marked ``pending`` so an administrator must explicitly
+    confirm the fingerprint before the host can be trusted again.  The UPDATE is
+    idempotent and uses portable SQL for both SQLite and PostgreSQL.
+    """
+    if not inspect(conn).has_table("infra_hosts"):
+        return
+    conn.execute(
+        text(
+            "UPDATE infra_hosts "
+            "SET tofu_policy = 'reject', key_state = 'pending' "
+            "WHERE tofu_policy = 'auto'"
+        )
+    )
+
+
+def _m026_change_control_tables(conn: Connection) -> None:
+    """Create change-freeze window and CR exemption ticket tables idempotently."""
+    from backend.models.infra_ops import ChangeTicket, ChangeWindow
+
+    ChangeWindow.__table__.create(bind=conn, checkfirst=True)
+    ChangeTicket.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m027_audit_correlation_id(conn: Connection) -> None:
+    """Add request correlation id to tamper-evident audit rows."""
+    if not inspect(conn).has_table("audit_logs"):
+        return
+    add_column_if_missing(conn, "audit_logs", "correlation_id", "VARCHAR(128)")
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_audit_logs_correlation_id ON audit_logs (correlation_id)"))
+
+
+def _m028_oncall_manager_and_escalation(conn: Connection) -> None:
+    """Extend on-call roster with manager contact and create escalation storage."""
+    if inspect(conn).has_table("obs_oncall_shifts"):
+        add_column_if_missing(conn, "obs_oncall_shifts", "manager_name", "VARCHAR(64) NOT NULL DEFAULT ''")
+    from backend.models.obs_collab import ObsAlertEscalationEvent, ObsAlertEscalationPolicy
+
+    ObsAlertEscalationPolicy.__table__.create(bind=conn, checkfirst=True)
+    ObsAlertEscalationEvent.__table__.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -522,6 +574,11 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (21, "audit_chain", _m021_audit_chain),
     (22, "seed_lock", _m022_seed_lock),
     (23, "aam_mfa_session_policies_and_demo_marker", _m023_aam_mfa_session_policies_and_demo_marker),
+    (24, "change_freeze_windows", _m024_change_freeze_windows),
+    (25, "retire_auto_tofu_policy", _m025_retire_auto_tofu_policy),
+    (26, "change_control_tables", _m026_change_control_tables),
+    (27, "audit_correlation_id", _m027_audit_correlation_id),
+    (28, "oncall_manager_and_escalation", _m028_oncall_manager_and_escalation),
 ]
 
 

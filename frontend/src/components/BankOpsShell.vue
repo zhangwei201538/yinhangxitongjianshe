@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { getSubsystemList, getSubsystemUrl, resolveSubsystemKey, type SubsystemKey } from '@/config/subsystems'
+import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
+import MyInboxDrawer from '@/components/MyInboxDrawer.vue'
+import {
+  buildSubsystemUrlWithContext,
+  getSubsystemList,
+  getSubsystemUrl,
+  resolveSubsystemKey,
+  type SubsystemKey,
+} from '@/config/subsystems'
+import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 
 export interface BankTabItem {
@@ -41,13 +50,25 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const auth = useAuthStore()
+const appContext = useAppContextStore()
 const menuOpen = ref(false)
 const switcherOpen = ref(false)
+const inboxOpen = ref(false)
+const inboxUnread = ref(0)
+const paletteOpen = ref(false)
 const accountWrap = ref<HTMLElement | null>(null)
 const switcherWrap = ref<HTMLElement | null>(null)
 
 const activeSubsystem = computed(() => resolveSubsystemKey(props.systemCode, props.currentSubsystem))
-const subsystems = computed(() => getSubsystemList())
+const subsystems = computed(() =>
+  getSubsystemList().map((item) => ({
+    ...item,
+    contextUrl: buildSubsystemUrlWithContext(item.key, {
+      app: appContext.selectedApp?.code,
+      env: appContext.selectedEnv,
+    }),
+  })),
+)
 
 const displayName = computed(() => auth.user?.full_name || auth.user?.username || '行员')
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
@@ -67,7 +88,10 @@ function onDocumentClick(event: MouseEvent) {
   if (accountWrap.value && !accountWrap.value.contains(target)) menuOpen.value = false
   if (switcherWrap.value && !switcherWrap.value.contains(target)) switcherOpen.value = false
 }
-onMounted(() => document.addEventListener('click', onDocumentClick))
+onMounted(() => {
+  appContext.restoreContextFromQuery(router?.currentRoute?.value?.query as Record<string, unknown> | undefined)
+  document.addEventListener('click', onDocumentClick)
+})
 onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
 async function handleLogout() {
@@ -106,6 +130,28 @@ async function handleLogout() {
         </button>
       </nav>
       <div class="bank-top-actions-ops">
+        <button
+          type="button"
+          class="bank-switcher-btn"
+          aria-label="打开全局搜索 Ctrl+K"
+          data-testid="global-search-btn"
+          @click="paletteOpen = true"
+        >
+          <span>搜索</span>
+          <kbd class="bank-kbd-hint-ops">Ctrl+K</kbd>
+        </button>
+        <button
+          type="button"
+          class="bank-switcher-btn"
+          aria-label="打开统一待办中心"
+          data-testid="my-inbox-btn"
+          @click="inboxOpen = true"
+        >
+          <span>待办</span>
+          <span v-if="inboxUnread > 0" class="bank-tab-count" data-testid="my-inbox-badge">{{
+            inboxUnread > 99 ? '99+' : inboxUnread
+          }}</span>
+        </button>
         <div ref="switcherWrap" class="bank-switcher-wrap">
           <button
             type="button"
@@ -121,7 +167,7 @@ async function handleLogout() {
             <a
               v-for="sub in subsystems"
               :key="sub.key"
-              :href="sub.url"
+              :href="sub.contextUrl"
               class="bank-switcher-link"
               :class="{ 'is-current': activeSubsystem === sub.key }"
               :aria-current="activeSubsystem === sub.key ? 'true' : undefined"
@@ -203,6 +249,9 @@ async function handleLogout() {
     <main class="bank-work">
       <slot />
     </main>
+
+    <MyInboxDrawer :open="inboxOpen" @close="inboxOpen = false" @unread-change="(c) => (inboxUnread = c)" />
+    <GlobalCommandPalette v-model:open="paletteOpen" />
   </div>
 </template>
 
@@ -212,6 +261,16 @@ async function handleLogout() {
   align-items: center;
   gap: 8px;
   flex: none;
+  flex-wrap: wrap;
+}
+
+.bank-kbd-hint-ops {
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid #9ca3af;
+  border-radius: 3px;
+  background: #f3f4f6;
+  color: #374151;
 }
 
 .bank-switcher-wrap {
@@ -292,5 +351,15 @@ async function handleLogout() {
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 999px;
+}
+
+@media (max-width: 767px) {
+  .bank-top-actions-ops {
+    max-width: 100%;
+    gap: 4px;
+  }
+  .bank-kbd-hint-ops {
+    display: none;
+  }
 }
 </style>

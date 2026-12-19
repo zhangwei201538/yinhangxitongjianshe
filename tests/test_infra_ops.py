@@ -418,10 +418,14 @@ def test_infra_app_mounts_legacy_routes_and_hosts_own_spa(tmp_path):
         missing = client.get("/static/assets/does-not-exist.js", headers={"Accept-Encoding": "gzip"})
         assert missing.status_code == 404 and "immutable" not in missing.headers.get("cache-control", "")
         # Excluded prefixes are never swallowed by the SPA fallback.
-        for path in ("/api/v1/unknown-endpoint", "/ws/unknown", "/oauth/unknown", "/.well-known/unknown", "/metrics"):
+        for path in ("/api/v1/unknown-endpoint", "/ws/unknown", "/oauth/unknown", "/.well-known/unknown"):
             resp = client.get(path)
             assert resp.status_code == 404, (path, resp.status_code)
             assert "infra" not in resp.text and 'id="app"' not in resp.text
+        # /metrics is a real authenticated endpoint, never swallowed by the SPA fallback.
+        metrics = client.get("/metrics")
+        assert metrics.status_code in {401, 403}
+        assert "infra" not in metrics.text and 'id="app"' not in metrics.text
         # WebSocket SSH route is mounted without /api/v1 prefix.
         ws_paths = set()
         for route in app.routes:

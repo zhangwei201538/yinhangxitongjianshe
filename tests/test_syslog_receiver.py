@@ -499,7 +499,7 @@ def test_env_example_and_architecture_document_syslog_settings():
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in (
         "OPS_SYSLOG_ENABLED=false",
-        "OPS_SYSLOG_BIND=0.0.0.0",
+        "OPS_SYSLOG_BIND=127.0.0.1",
         "OPS_SYSLOG_PORT=5140",
         "OPS_SYSLOG_ALLOWED_CIDRS=",
         "OPS_SYSLOG_RATE_LIMIT_PER_SOURCE=200",

@@ -11,7 +11,7 @@ def test_ci_contract_jobs_steps_and_removed_env_name():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(text)
     jobs = workflow["jobs"]
-    for name in ("backend", "postgresql", "frontend", "redis", "dependency-audit", "smoke"):
+    for name in ("backend", "postgresql", "docker-build", "frontend", "redis", "dependency-audit", "smoke"):
         assert name in jobs, name
     assert "OPS_DEMO_MODE" not in text
     assert 'OPS_SEED_DEMO: "false"' in text
@@ -42,6 +42,10 @@ def test_ci_contract_jobs_steps_and_removed_env_name():
     assert "deploy/local_subsystems.py" in smoke_runs and "deploy/smoke_subsystems.py --local" in smoke_runs
     assert "/etc/hosts" in smoke_runs and "actions/upload-artifact" in text
     assert "continue-on-error" not in text
+    docker_runs = "\n".join(str(step.get("run", "")) for step in jobs["docker-build"]["steps"])
+    assert "docker build --file deploy/Dockerfile" in docker_runs
+    assert "docker image inspect aether-ops:ci" in docker_runs
+    assert "docker push" not in docker_runs and "--push" not in docker_runs
 
 
 def test_compose_loopback_port_and_rotating_logs_for_all_long_running_services():

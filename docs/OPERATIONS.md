@@ -81,8 +81,8 @@ docker compose ps
 | 端点 | 用途 | 失败表现 |
 |---|---|---|
 | `GET /health` | 存活 | 进程无响应 |
-| `GET /health/ready` | 就绪（DB 连通） | HTTP 503 |
-| `GET /metrics` | Prometheus（Bearer / UI access） | 未配置 403；凭据错误 401 |
+| `GET /health/ready` | 就绪（DB 连通；配置 Redis 时追加短超时 PING） | HTTP 503（响应 `components` 仅含状态，不含凭据/堆栈） |
+| `GET /metrics` | Prometheus（Bearer；单体内亦支持 UI access） | 未配置 403；凭据错误 401 |
 
 镜像与 Compose 的进程/容器探针（与当前 `deploy/Dockerfile`、`docker-compose.yml` 一致）：
 
@@ -104,7 +104,7 @@ readinessProbe: { httpGet: { path: /health/ready, port: 8000 } }
 
 ## 4. Prometheus 抓取
 
-`deploy/prometheus.yml` 使用：
+`deploy/prometheus.yml` 抓取单体 `aether-api:8000` 与五个独立子系统。`infra-ops`、`obs-collab` 已通过共享 `install_subsystem_metrics(app)` 暴露只读 `GET /metrics`；`aam-portal`、`dev-release-hub`、`release-audit` 的目标已在配置中预留，待反重力侧在各自 `create_*_app` 中完成同样的一行挂载后即可抓取。五个子系统统一只接受 `Authorization: Bearer <OPS_METRICS_TOKEN>`，空令牌拒绝全部请求；可选 `OPS_METRICS_ALLOWED_IPS` 按直接客户端地址做 CIDR 过滤，不信任转发头。配置使用：
 ```yaml
 authorization:
   type: Bearer
@@ -115,6 +115,27 @@ Compose 的 `prometheus-entrypoint.sh` 从 `OPS_METRICS_TOKEN` 写入该文件�
 - 在受控环境使用 `authorization.credentials`，但不要把真实令牌提交到版本库。
 
 UI 侧（侧栏“指标”或可观测性页按钮）通过带 `Authorization` 的 fetch 在弹窗展示，不再打开新标签。
+
+反重力侧复用接口（无副作用，仅注册路由；每次抓取时经现有指标服务读取数据库）：
+```python
+from backend.services.subsystem_hosting import install_subsystem_metrics
+
+instance = FastAPI(...)
+install_subsystem_http(instance)       # 既有调用
+install_subsystem_metrics(instance)    # 一行挂载只读 GET /metrics
+# ... include routers / install_subsystem_frontend(instance, ...) 保持原顺序
+```
+
+### 4.1 审计链留存与事务边界（DSH-4）
+
+- `purge_old_data()` 默认只清理未纳链（`entry_hash IS NULL`）的过期历史行；`entry_hash IS NOT NULL` 的行即使超期也跳过并输出 `[AUDIT]` 告警。哈希链不能删中段；如需长期归档，导出并保存校验锚点后才能运行独立的归档/裁剪流程，常规保留任务不删除链内行。
+- 新审计写入采用 `v2` 规范 JSON（版本标记、排序键、紧凑分隔符），字段中的 `|` 不再造成歧义；`verify_audit_chain()` 对历史 `v1` 管道格式向后兼容，并按主键游标每批 500 行流式校验（可用 `batch_size` 调整），不会全量加载审计表。
+- `record_audit(..., commit=True)` 默认在同一次提交中落审计行并推进链头；`commit=False` 时写入和链头推进留在调用方事务中并已 flush（返回对象带 id），由调用方统一提交/回滚。进程内并发写入继续使用默认 `commit=True`；`commit=False` 仅用于调用方已串行化的事务（PostgreSQL 的链头行锁会保持到外层提交）。
+
+### 4.2 发布审批 SoD 与封板窗口（DSH-3）
+
+- `POST /api/v1/release-audit/approvals` 提交投产文档；`POST /api/v1/release-audit/approvals/{id}/review` 仅管理员可审，提交人自审返回 `403` 并写失败审计 `RELEASE_APPROVAL_SOD_DENIED`。审批使用 PostgreSQL 行锁与通用条件更新（仅 `status='pending'` 可更新），并发只有一方成功，其余为 `400`。
+- 封板窗口：`GET /api/v1/release-audit/freeze-windows`（可按 `application`、`active_only` 筛选）；`GET /api/v1/release-audit/freeze-windows/current?application=...` 返回 `{frozen, window}`；管理员用 `POST /api/v1/release-audit/freeze-windows` 创建（`name/reason/application/starts_at/ends_at`，时间为 ISO 8601，`application` 空表示全局），用 `POST /api/v1/release-audit/freeze-windows/{id}/disable` 提前解除。生产标准流水线部署与生产批量部署命中生效封板窗口时返回 `409`，mock/test 发布不拦截。迁移版本 `v24` 创建该表。
 
 ## 5. 常见故障排查
 
@@ -337,3 +358,101 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 ## 生产重建
 生产容器拓扑、Caddy HTTPS 入口、备份/回滚与证书续期以 `deploy/prod/README.md` 为准；渲染脚本 `deploy/prod/render_standalone_prod.py` 从仓库 `docker-compose.yml` 生成生产 compose，密钥均保留 `${VAR:?}` 占位，不提交生成文件。
+
+## 13. 字段加密密钥轮换演练（D-15）
+
+字段加密使用 `MultiFernet` 密钥环，密文继续保留版本前缀 `enc:v1:`（外层格式稳定，密钥版本由环内 Fernet 令牌标识）。`OPS_DATA_KEY` 永远是新的主写入密钥；历史密钥按顺序放入 `OPS_DATA_KEY_PREVIOUS` 或逗号分隔的 `OPS_DATA_KEYS`。`decrypt_text()` 在任何已配置密钥都无法验证密文时抛出 `CredentialDecryptionError` 并写 ERROR 日志，绝不把空串当作正常凭据继续使用。
+
+演练步骤（先在临时库/恢复库执行，禁止直接在未备份生产库演练）：
+
+1. 对数据库做一致性备份（见第 15 节），并把 `data/uploads` 与备份成对保存；确认所有 API/Worker/scheduler/五子系统实例使用同一密钥环配置。
+2. 生成新主密钥 `NEW_KEY`。先在所有实例配置 `OPS_DATA_KEY=NEW_KEY` 且将旧密钥放入 `OPS_DATA_KEY_PREVIOUS`（已有多个历史密钥则升级为 `OPS_DATA_KEYS=OLD_KEY1,OLD_KEY2`），滚动重启；此阶段新写入已由新密钥加密，旧密文仍可读。
+3. Dry-run 校验并统计待轮换字段：
+   ```powershell
+   python -m backend.scripts.rotate_data_key --dry-run
+   ```
+   输出只包含计数（`scanned`/`needing_rotation`/`rotated`/`tables`），不输出明文或密钥。若任一密文损坏或缺少历史密钥，脚本以非零退出并整体不写入。
+4. 在维护窗口执行实际轮换（幂等、单事务提交全部字段，失败整批回滚）：
+   ```powershell
+   python -m backend.scripts.rotate_data_key
+   python -m backend.scripts.rotate_data_key --dry-run   # 应显示 needing_rotation=0
+   ```
+5. 轮换覆盖 `server_assets`、`notification_channels`、`paas_integrations`、`app_variables`、`aam_signing_keys`、`aam_mfa_credentials` 的已加密列。确认业务读写、SSH/通知/变量解密正常后，才从 `OPS_DATA_KEY_PREVIOUS`/`OPS_DATA_KEYS` 移除旧密钥；若仍需回滚到旧密文，则保留旧密钥并同时保留新密钥环。
+6. 回滚方案：应用回滚不改变数据库密文；若必须恢复数据库，使用演练前备份并恢复旧密钥环。任何时候都不要删除旧密钥后再尝试读取旧备份。
+
+国密/KMS/Vault 演进接口设计（本轮为接口规划，不伪造实现）：
+
+- **KeyProvider**：`get_primary()` / `get_decryption_ring()` / `rewrap(ciphertext)`；本地 env 密钥、Vault Transit、KMS 或 HSM 都实现同一契约，主密钥材料不下发业务进程（远程 encrypt/decrypt）。
+- **Envelope 格式**：未来引入 `enc:v2:<key_id>:<nonce>:<ciphertext>` 时保持对 `enc:v1:` 只读兼容；`key_id` 用于审计与轮换定位，不存密钥本身。
+- **算法套件**：在 `FieldCipher` 接口后增加 `SM4-GCM`（国密合规场景）与现有 AES-GCM/Fernet 套件标识，分别定义 nonce 长度、AAD（表名/列名/记录 id）和认证标签校验；SM4 可用性取决于离线依赖，不能用自实现密码学替代。
+
+## 14. 变更窗口/CR 校验与堡垒机审计（D-18）
+
+- **冻结窗口**：管理员通过 `POST /api/v1/infra/change-windows` 创建（`name/reason/scope=all|batch|infra/starts_at/ends_at`），`GET /api/v1/infra/change-windows?active_only=true` 查询，`POST /api/v1/infra/change-windows/{id}/disable` 解除。只要存在生效且作用域匹配的窗口，`batch.execute` 与 infra_ops 关键写（主机、中间件参数、网络/网关策略、灾备演练创建/执行/回切）无有效 CR 时返回 `409`，错误码 `CHANGE_FREEZE_ACTIVE`，写 `CHANGE_FREEZE_BLOCKED` 失败审计。
+- **CR 变更单豁免**：管理员经 `POST /api/v1/infra/change-tickets` 登记经审批的 `ticket_no/title/scope/valid_from/valid_until`；`POST /api/v1/infra/change-tickets/{id}/revoke` 撤销。校验状态必须 `approved`、未过期且 scope 匹配。批量请求体传 `change_ticket`；infra_ops 写请求可在 JSON 中传 `change_ticket` 或使用 `X-Change-Ticket` 请求头（删除/执行/回切可用同名查询参数）。每次放行写 `CHANGE_CONTROL_ALLOWED`，无效/未知/撤销/过期写 `CHANGE_TICKET_REJECTED`。
+- **强制开关**：`OPS_REQUIRE_CHANGE_TICKET=true` 时，即使没有封网窗口，批量执行和 infra_ops 关键写也必须提供有效 CR；无 CR 返回 `409` / `CHANGE_TICKET_REQUIRED` 并写 `CHANGE_TICKET_REQUIRED` 审计。默认 `false` 保持兼容，生产建议按变更窗口逐步强制。
+- **堡垒机命令拦截**：Web SSH 交互终端在输入到达本地 PTY/Paramiko/模拟 shell 前，以 `TerminalInputGuard` 还原命令行并匹配高风险规则（`rm -rf`/`mkfs`/`dd` 写块设备/关机重启/防火墙清空/下载即执行等）；命中后把回车替换为 Ctrl-C 使该行不执行，并写 `SSH_COMMAND_BLOCKED` 审计，记录规则编号（如 `SSH-BLOCK-01`）与会话 `session_id`，绝不记录密码、令牌或原始命令文本。RBAC 与会话吊销仍是主控制，正则拦截不是沙箱。
+
+## 15. 备份恢复校验、SIEM 外送与 SBOM 门禁预留（D-19）
+
+- **SQLite 在线备份与校验**（使用在线 `.backup` API，WAL 下也是事务一致快照）：
+  ```powershell
+  python -m backend.scripts.backup_db --output data/backups/ops_$(Get-Date -Format yyyyMMdd_HHmmss).db --verify
+  ```
+  `--verify` 会重新打开备份做 `PRAGMA integrity_check`、逐表比较源库与恢复副本行数、并在恢复副本上校验审计哈希链；任一不一致返回非零。备份同时应成对保存 `data/uploads`。
+- **PostgreSQL pg_dump 封装**：脚本默认使用 `OPS_DATABASE_URL`，`--output` 生成 custom-format dump，`pg_dump` 通过 `PGPASSWORD` 环境变量接收密码（密码不进入 argv）。恢复校验要求显式提供独立临时恢复库 `--verify-url`，脚本拒绝与源库相同的地址；流程为 `pg_restore --clean --if-exists --exit-on-error` 到该临时库，再比对各表行数并验证恢复库审计链。示例：
+  ```powershell
+  python -m backend.scripts.backup_db --output data/backups/aether_ops.dump --verify --verify-url "postgresql+psycopg://user:pass@db:5432/aether_ops_restore_verify"
+  ```
+  验证库必须是空库/一次性库，禁止指向生产库；演练后删除临时库。
+- **SIEM/Webhook 单向外送适配**：`backend/release_audit/siem_export.py` 提供 `WebhookSiemAdapter` 与 `export_pending_audit_events(db, adapter, after_id, limit)`。仅推送带 `prev_hash`/`entry_hash` 的哈希链行，事件字段再次经 `redact_sensitive_text` 脱敏；外送前复用 `_validate_webhook_url` 的 HTTPS/公网地址/显式 allowlist SSRF 防护，固定已验证 IP 且不跟随重定向，只在 2xx 时推进游标。配置 `OPS_SIEM_WEBHOOK_URL`/`OPS_SIEM_WEBHOOK_TOKEN`/`OPS_SIEM_EXPORT_BATCH_SIZE` 后可用 `export_pending_to_configured_siem(db, after_id)`；内部 SIEM 必须加入 `OPS_WEBHOOK_ALLOWED_HOSTS` 显式白名单。该入口为单向推送，不接收外部指令；空 URL 返回“未配置/待接入”，不伪造成功。
+- **SBOM/镜像签名门禁预留**：`backend/release_audit/supply_chain_gate.py` 提供 `evaluate_supply_chain_gate(artifact, digest, sbom=..., verifier=...)` / `enforce_supply_chain_gate(...)`。`OPS_SUPPLY_CHAIN_GATE_ENABLED` 默认 true；未注入真实 `SupplyChainVerifier` 时返回 `status=not_configured`、`passed=false` 与“未配置/待接入”，只有 SBOM 存在且签名验签同时通过才返回 `passed=true`。`OPS_SUPPLY_CHAIN_GATE_REQUIRED=true` 时 `enforce_*` 对未配置/失败结果抛出 `SupplyChainGateError`；后续发布流水线在投产门禁处调用即可，不将预留状态当作通过结论。
+
+## 16. 二轮银行级底座运行手册（D-20..D-26）
+
+### 16.1 ITSM 变更、CAB 与重大故障
+
+- `POST /api/v1/itsm/changes` 创建草稿；`.../{id}/submit` 进入 `pending_cab`，`approve/reject` 会签，`execute → start-pvt → pvt` 闭环，失败可 `rollback`。`major` 或 `A/tier1` 核心系统强制回退方案和两名不同 CAB 会签，申请人不得审批本人单据。
+- 封网检查同时覆盖 infra `change_windows` 与 release-audit `ChangeFreezeWindow`；仅 `emergency` 且填有 `emergency_exemption_no` 的变更可在封网期提交，拒绝/放行均写 ITSM 审计链。
+- `MajorIncidentReport` 记录监管快报、RCA 与整改 Action Item；`POST /api/v1/itsm/incidents/{id}/actions/{index}/close` 闭环行动项，P1 报告有未闭环项、缺 RCA/监管快报时 `close` 返回 409。
+- `GET /api/v1/itsm/inbox` 聚合当前用户 CAB 待签、AAM 权限待审、投产审批、未确认告警与未认领故障，返回 `counts` 与统一 `items`；供 AAM/前端待办面板消费。
+
+### 16.2 PAM 录像、JIT 与双人复核
+
+- Web SSH 会话将输入/输出写为 asciicast v2 文件（`OPS_SSH_RECORDING_DIR`，默认 `data/recordings/ssh`）。密码提示后的输入只落固定掩码，敏感赋值/CLI 凭据经 `redact_sensitive_text` 脱敏，回声行抑制；文件 0600 追加写。
+- 管理员/审计员（viewer 只读）访问 `GET /api/v1/pam/sessions` 检索（会话、用户、资产、起止时间），`.../{sid}/replay` 返回事件回放，`.../{sid}/download` 取原始 `.cast`；operator 查询返回 403。
+- `POST /api/v1/pam/grants` 申请 JIT（强制原因，1..120 分钟，默认 60），管理员审批且审批人≠申请人；`GET /api/v1/pam/grants/check?asset_id=&operation=` 每次校验并自动回收到期项。`scheduler` 每轮也调用 `expire_privilege_grants()`，到期记录 `JIT_GRANT_EXPIRED`。
+- `OPS_DUAL_CONTROL_REQUIRED=false` 时批量危险命令仅在携带 `dual_control_token` 时调用 AAM 契约 `/api/v1/aam/dual-control/verify`；设为 true 后无令牌 409，AAM 不可达/超时熔断 503，均失败关闭。SSH 确认级命令须以 WS 查询参数 `dual_control_token` 验证通过才允许；灾难级规则永不放行。本地单测可 `set_dual_control_verifier()` 注入。
+
+### 16.3 QA 准入、UAT、环境锁
+
+- `/api/v1/qa/gates` 保存版本/镜像 digest、测试通过率、覆盖率、SAST/SCA/镜像扫描摘要、SBOM 与验签状态；`/api/v1/qa/uat-signoffs` 写 SHA-256 自封签字单，`.../{id}/verify` 检测篡改；`/api/v1/qa/environments/reserve` 对 SIT/UAT/准生产基线持锁，冲突版本 409，可释放/到期回收。
+- `GET /api/v1/qa/gates/evaluate?application=&version=&mode=strict|warn`：UAT 无效/缺失、覆盖率<80%、自动化通过率<95%、未豁免/过期豁免的 Critical、High 超过 0、SBOM/签名失败均 `failed`；外部扫描器为 `unconfigured/skipped` 时总体 `unconfigured`，严格模式阻断、warn 模式仅对该状态放行。阈值用 `OPS_QA_*` 调整。
+- 已登记的 `A/B`（含旧 `tier1/tier2`）应用经 `/api/v1/release-audit/standard-pipelines/{id}/deploy` 或 `/batch-deployments` 进入 production 时调用同一评估器；未登记应用保持既有交付兼容。`QualityWaiver` 仅管理员可批，写 `QA_WAIVER_APPROVE` 哈希链审计。
+- `/api/v1/qa/reports/parse/{sarif|cyclonedx|trivy}` 与 `backend.qa_gate.parsers` 提供纯离线解析，无网络依赖。
+
+### 16.4 路由归属、流水线租约与关联 ID
+
+- **路由权威**：`bank-dev-release-hub` 仅以 GET-only 镜像保留 wiki/collaborations/release-audit 查询，写入口分别在 obs/release-audit；`bank-release-audit` 的 `/users` 仅 GET，建号/改密/提权只在 AAM。
+- **流水线租约**：`backend/core/leases.py` 使用 Redis `SET NX PX + Lua` 比较 token/owner 续期与释放；无 Redis/运行期异常降级进程内 RLock 并告警。`PipelineLeaseGuard` 在后台线程按 TTL/3 心跳，失去 fencing token 后下一副作用前停止；`recover_expired_pipeline_runs()` 由 scheduler 每轮扫描，Redis NX 保证仅一个 Worker 接管，已成功步骤不重放。`OPS_PIPELINE_LEASE_TTL_SECONDS` 默认 30。
+- **Correlation ID**：纯 ASGI 中间件读取校验 `X-Correlation-ID`（不合法则生成 32 位 UUID），写入响应头、ContextVar、`aether.correlation` 结构化日志与审计 `audit_logs.correlation_id`；带关联 ID 的审计使用 v3 canonical（包含 correlation_id）入哈希链，历史 v1/v2 继续可验。AAM/Paas/SIEM/LLM/Webhook/双人复核出站客户端带同一头。保持 GZip 小响应不压缩阈值。迁移版本 v27。
+- **双模型**：`GET /api/v1/obs/unified/alert-rules` 与 `/unified/incidents` 统一返回 legacy/obs 规则和协同单/事件；`POST /unified/sync/alert-rules` 以 `[OBS:<code>] name` 幂等投影到 `alert_rules`，`POST /unified/sync/incidents` 以 `COLLAB-<id>` 幂等同步协同单到 `obs_incidents` 并追加时间线。
+
+### 16.5 企业密码、目录、分级与升级
+
+- `backend/core/crypto.py` 的 `CipherBackend` 默认仍为 MultiFernet；`register_cipher_backend()`/`get_cipher_backend()` 支持注入国密实现，内置 `sm3/sm4` 在未注入审阅库前 `available=false` 且调用显式抛 `CryptoBackendUnavailable`。`SecretProvider` 的 env 提供者可用，Vault/KMS 桩未注入真实客户端时只报 `unconfigured`/`SecretProviderUnavailable`。
+- `backend/services/directory_sync.py` 默认 `unconfigured`；配置 `OPS_LDAP_*` 并注入/安装可选 `ldap3` 后可同步。禁用/离职账号自动 `is_active=false`、`token_version+1`、调用会话失效并写 `DIRECTORY_USER_DISABLED`；已停用本地账号不会因目录同步自动复活，异常不吞。接口 `GET /api/v1/directory/status`、`POST /api/v1/directory/sync`（管理员）。scheduler 可按 `OPS_LDAP_SYNC_INTERVAL_SECONDS` 接入。
+- `Application.tier` 接受 `A/B/C`（核心/重要/一般）并兼容 `tier1/tier2/tier3` 别名；ITSM 双签与 QA 准入使用同一分类规则。
+- 告警升级策略 `/api/v1/obs/escalation-policies`、记录 `/api/v1/obs/escalations`、手动评估 `POST /api/v1/obs/escalations/evaluate`；未 ACK 的 legacy `AlertEvent` 或存在 pending responder 的 `ObsIncident` 超过策略超时，按当前值班表 `secondary_name/manager_name`（或策略指定目标）幂等生成 secondary/manager 升级通知，站内账号存在时写 `Notification`，事件追加时间线。scheduler 每轮自动评估。`oncall` 新增 `manager_name`；迁移 v28。
+
+### 16.6 CMDB 拓扑与 WORM
+
+- `POST/GET/DELETE /api/v1/cmdb/dependencies` 管理有向边“source 依赖 target”（应用→应用/中间件/主机/集群），`GET /api/v1/cmdb/impact?node_type=&node_id=` 或 `/impact/{type}/{id}` 逆边 BFS 返回全部受影响上游应用、路径、深度、最高等级，环安全。
+- `python -m backend.scripts.export_compliance_bundle --start ISO --end ISO --output bundle.zip`（或管理员 `POST /api/v1/compliance/bundles`）打包范围内变更单、发布审核/部署、审计日志及整链校验报告、灾备演练 RPO/RTO。`manifest.json` 列每个文件 SHA-256/大小，`manifest.sha256` 是 manifest 的 SHA-256 签名；zip 写后置只读且拒绝覆盖。
+- 校验：`... --verify bundle.zip`、`POST /api/v1/compliance/bundles/{filename}/verify` 或 `POST /api/v1/compliance/bundles/verify`（原始字节）。逐项核对签名、成员清单、路径穿越/重复项、大小与摘要；篡改返回 `ok=false` 与非零 CLI。归档只读性靠文件权限/不覆盖实现，持久 WORM 介质由部署层对象锁/只读卷提供。
+
+### 16.7 D-26 质量门禁与故障演练
+
+- 离线压测：`python -m tests.perf.load_baseline --quick`（完整检查去 `--quick`，`--output` 存 JSON，`--baseline` 对比）；覆盖批量并发 P95/P99、SQLite WAL 日志吞吐、鉴权接口延迟。CLI 使用隔离临时库；模板见 `tests/perf/BASELINE_TEMPLATE.md`。
+- 混沌回归：`tests/chaos/test_resilience.py` 注入 Redis 连接失败与恢复、AAM 双人复核超时/熔断/半开恢复、Webhook 超时熔断。Redis 状态与租约在故障期间本地降级，恢复后回主通道；下游调用失败关闭，不伪造成功。
+- CI：backend 增 `bandit -q -r backend -x backend/aam_portal -ll -iii`，mypy 范围扩至纯核心模块与离线解析器（配置见 `pyproject.toml`，`pam.py` 新模型已迁移 `Mapped`）；frontend 同时跑 `npm test` 与 `npm run test:coverage`；新增 `e2e-smoke` job 启五子系统并跑 `npm run test:e2e`。契约防漂移见 `tests/test_openapi_contract_drift.py`。

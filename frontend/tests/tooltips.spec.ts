@@ -26,9 +26,19 @@ describe('topology tooltip', () => {
     expect(html).not.toContain('<script')
     expect(html).not.toContain('<svg')
     expect(html).not.toContain('<b>pwn</b>')
+    expect(html).not.toContain('style=')
+    expect(html).toContain('class="chart-tip-title is-light"')
+    expect(html).toContain('class="chart-tip-hint is-light"')
     expect(html).toContain('&lt;img')
     expect(html.toLowerCase()).toContain('&lt;script&gt;')
     expect(html.toLowerCase()).not.toContain('<script>')
+  })
+
+  it('uses dark theme CSS class without inline styles', () => {
+    const html = topologyTooltip({ dataType: 'node', data: { name: 'core-01', status: 'online', category: 2 } }, 'dark')
+    expect(html).not.toContain('style=')
+    expect(html).toContain('chart-tip-title is-dark')
+    expect(html).toContain('chart-tip-hint is-dark')
   })
 
   it('returns empty for non-node params', () => {
@@ -45,6 +55,8 @@ describe('heatmap tooltip', () => {
     expect(html).not.toContain('<img')
     expect(html).not.toContain('<svg')
     expect(html).not.toContain('<script')
+    expect(html).not.toContain('style=')
+    expect(html).toContain('class="chart-tip-value is-light"')
     expect(html).toContain('&lt;img')
     expect(html).toContain('&lt;svg')
     expect(html).toContain('0%')

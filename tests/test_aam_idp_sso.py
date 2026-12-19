@@ -76,8 +76,12 @@ def test_browser_authorize_get_without_cookie_renders_html_login_page(client):
     assert 'name="username"' in body and 'name="password"' in body
     assert 'value="bank-dev-release-hub"' in body
     assert "st-sso" in body
-    # self-contained page: no scripts, no external resources
-    assert "<script" not in body and "https://" not in body and "<link" not in body
+    # self-contained page: no scripts and no external origin; the only linked resource is the
+    # same-origin stylesheet (an inline <style> would be refused under `style-src 'self'`).
+    head = body.split("</head>")[0]
+    assert "<script" not in body
+    assert "https://" not in head and "http://" not in head
+    assert body.count("<link") == 1 and 'href="/oauth/login.css"' in body
 
 
 def test_non_html_authorize_get_keeps_json_login_required(client):
@@ -200,3 +204,45 @@ def test_console_login_on_aam_domain_also_sets_sso_cookie(client):
     # admin is now signed in to AAM: any registered client gets a code without a password
     jump = client.get("/oauth/authorize", params=_params("bank-release-audit"), headers=HTML)
     assert jump.status_code == 302 and "code=" in jump.headers["location"]
+
+
+def test_openid_configuration_uses_configured_issuer_over_host_header(monkeypatch, client):
+    monkeypatch.setattr(settings, "AAM_ISSUER", "https://aam.example.com")
+    resp = client.get("/.well-known/openid-configuration", headers={"Host": "evil.example"})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["issuer"] == "https://aam.example.com"
+    for key in (
+        "authorization_endpoint",
+        "token_endpoint",
+        "userinfo_endpoint",
+        "end_session_endpoint",
+        "jwks_uri",
+    ):
+        assert data[key].startswith("https://aam.example.com/"), f"{key}={data[key]}"
+    assert data["end_session_endpoint"] == "https://aam.example.com/oauth/logout"
+    assert "sid" in data["claims_supported"]
+
+
+def test_server_rendered_login_pages_link_external_stylesheet(client):
+    """Under `style-src 'self'` (OPS_CSP_STRICT_STYLE) the browser refuses the inline
+    ``<style>`` of the AAM login / forced-change pages and they render unstyled. The pages
+    link a same-origin stylesheet instead, which the AAM app serves as text/css."""
+    from backend.aam_portal import sso
+
+    page = client.get("/oauth/authorize", params=_params("bank-dev-release-hub"), headers=HTML)
+    assert page.status_code == 200
+    assert "<style" not in page.text and " style=" not in page.text
+    assert 'rel="stylesheet" href="/oauth/login.css"' in page.text
+
+    change = sso.render_password_change_page(
+        {"state": "st-1"}, client_name="研发交付", username="alice", reason="口令已超过 90 天轮换周期"
+    )
+    assert "<style" not in change and " style=" not in change
+    assert 'rel="stylesheet" href="/oauth/login.css"' in change
+
+    css = client.get("/oauth/login.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert ".card" in css.text and "input" in css.text

@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,7 @@ from backend.aam_portal import sso
 from backend.aam_portal.models import (
     AamAuditLog,
     AamAuthCode,
+    AamDualControlChallenge,
     AamMfaCredential,
     AamOidcClient,
     AamPolicyConfig,
@@ -25,17 +26,25 @@ from backend.aam_portal.models import (
     AamSigningKey,
 )
 from backend.aam_portal.service import (
+    change_user_password,
+    check_password_change_required,
+    check_sod_conflicts,
+    create_dual_control_challenge,
     enforce_max_concurrent_sessions,
     ensure_aam_essentials,
     generate_rsa_signing_key,
     generate_totp_secret,
     get_active_signing_key,
     get_default_policy,
+    get_or_create_password_state,
     has_confirmed_totp,
     is_session_idle_expired,
+    issue_dual_control_approval_token,
+    list_sod_rules,
     record_aam_audit,
     sign_rs256_jwt,
     verify_aam_audit_chain,
+    verify_and_consume_dual_control_token,
     verify_client_credentials,
     verify_pkce_s256,
     verify_rs256_jwt,
@@ -60,6 +69,9 @@ aam_api_router = APIRouter(prefix="/api/v1/aam", tags=["AAM Portal Management"])
 
 
 def _issuer_base(request: Request) -> str:
+    configured = (settings.AAM_ISSUER or "").strip().rstrip("/")
+    if configured:
+        return configured
     return str(request.base_url).rstrip("/")
 
 
@@ -82,6 +94,7 @@ def openid_configuration(request: Request, db: Session = Depends(get_db)):
         "authorization_endpoint": f"{base}/oauth/authorize",
         "token_endpoint": f"{base}/oauth/token",
         "userinfo_endpoint": f"{base}/oauth/userinfo",
+        "end_session_endpoint": f"{base}/oauth/logout",
         "jwks_uri": f"{base}/.well-known/jwks.json",
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
@@ -89,7 +102,7 @@ def openid_configuration(request: Request, db: Session = Depends(get_db)):
         "scopes_supported": ["openid", "profile", "email", "roles"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
         "code_challenge_methods_supported": ["S256"],
-        "claims_supported": ["sub", "preferred_username", "name", "email", "groups", "role", "mfa_verified"],
+        "claims_supported": ["sub", "preferred_username", "name", "email", "groups", "role", "mfa_verified", "sid"],
     }
 
 
@@ -217,6 +230,20 @@ def _login_page_fields(**values: Optional[str]) -> Dict[str, Optional[str]]:
     return dict(values)
 
 
+@oidc_router.get(sso.LOGIN_CSS_PATH, include_in_schema=False)
+def login_stylesheet() -> Response:
+    """Same-origin stylesheet for the server-rendered login / forced-change pages.
+
+    ``style-src 'self'`` (OPS_CSP_STRICT_STYLE) refuses an inline ``<style>`` block, so those
+    pages must not embed their CSS.
+    """
+    return Response(
+        sso.LOGIN_CSS,
+        media_type="text/css; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @oidc_router.get("/oauth/authorize")
 def authorize_get(
     request: Request,
@@ -274,6 +301,36 @@ def authorize_get(
                 and not sso_sess.mfa_verified
             )
             if sso_user is not None and sso_user.is_active and not mfa_pending:
+                pwd_required, pwd_reason = check_password_change_required(db, sso_user)
+                if pwd_required:
+                    if sso.wants_html(request):
+                        page = sso.render_password_change_page(
+                            _login_page_fields(
+                                client_id=client.client_id,
+                                redirect_uri=redirect_uri,
+                                response_type=response_type,
+                                scope=scope,
+                                state=state,
+                                nonce=nonce,
+                                code_challenge=code_challenge,
+                                code_challenge_method=code_challenge_method,
+                                prompt=prompt,
+                            ),
+                            client_name=client.client_name,
+                            username=sso_user.username,
+                            reason=pwd_reason or "",
+                            show_otp=bool(sso_policy and sso_policy.mfa_required)
+                            and has_confirmed_totp(db, sso_user.username),
+                        )
+                        return HTMLResponse(page, status_code=403, headers={"Cache-Control": "no-store"})
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "status": "password_change_required",
+                            "reason": pwd_reason,
+                            "username": sso_user.username,
+                        },
+                    )
                 code = _issue_code_for_user(
                     db,
                     client=client,
@@ -383,6 +440,42 @@ def authorize_post(
     policy = get_default_policy(db)
     require_mfa = bool(policy.mfa_required) if policy else False
     user_has_totp = has_confirmed_totp(db, user.username)
+
+    # A forced password change is decided right after the password check, before the OTP:
+    # the change form re-authenticates and carries its own OTP field, so the user pays
+    # one TOTP step for the whole flow instead of two (the second would be a replay).
+    pwd_required, pwd_reason = check_password_change_required(db, user)
+    if pwd_required:
+        record_aam_audit(
+            db,
+            event_type="PASSWORD_CHANGE_REQUIRED",
+            actor=user.username,
+            subject=user.username,
+            client_id=client.client_id,
+            ip_address=ip,
+            status="blocked",
+            detail=pwd_reason or "需要强制修改口令",
+        )
+        db.commit()
+        page = sso.render_password_change_page(
+            _login_page_fields(
+                client_id=client.client_id,
+                redirect_uri=redirect_uri,
+                response_type=response_type,
+                scope=scope,
+                state=state,
+                nonce=nonce,
+                code_challenge=code_challenge,
+                code_challenge_method=code_challenge_method,
+                prompt=prompt,
+            ),
+            client_name=client.client_name,
+            username=user.username,
+            reason=pwd_reason or "",
+            show_otp=require_mfa and user_has_totp,
+        )
+        return HTMLResponse(page, status_code=403, headers={"Cache-Control": "no-store"})
+
     mfa_verified = False
     if require_mfa and user_has_totp:
         if not otp or verify_user_totp(db, user.username, otp) is None:
@@ -431,6 +524,160 @@ def authorize_post(
         status="success",
         detail=f"AAM 统一身份登录成功（role={user.role}, mfa={mfa_verified}）",
     )
+    code = _issue_code_for_user(
+        db,
+        client=client,
+        redirect_uri=redirect_uri,
+        user=user,
+        scope=scope,
+        nonce=nonce,
+        code_challenge=code_challenge,
+        code_challenge_method=code_challenge_method,
+        ip=ip,
+        mfa_verified=mfa_verified,
+    )
+    response = _code_redirect(redirect_uri, code, state)
+    sso.set_sso_cookie(response, request, cookie_value, max_age)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@oidc_router.post("/oauth/change-password")
+def oauth_change_password(
+    request: Request,
+    client_id: str = Form(...),
+    redirect_uri: str = Form(...),
+    username: str = Form(...),
+    current_password: str = Form(...),
+    new_password: str = Form(...),
+    confirm_password: str = Form(...),
+    response_type: str = Form("code"),
+    scope: str = Form("openid profile email"),
+    state: Optional[str] = Form(None),
+    nonce: Optional[str] = Form(None),
+    code_challenge: Optional[str] = Form(None),
+    code_challenge_method: Optional[str] = Form(None),
+    prompt: Optional[str] = Form(None),
+    otp: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    """Complete a *forced* password change and resume the OIDC login.
+
+    This endpoint re-authenticates the account and then signs an SSO session plus an
+    authorization code, so it carries exactly the gates of ``POST /oauth/authorize``:
+    the login rate limit, TOTP when the policy requires MFA and the user enrolled it, and
+    a failure audit. It is not a second (weaker) login door: an account that is not
+    required to change its password is refused here.
+    """
+    _ensure_seeded(db)
+    client, _ = _load_client(
+        db, client_id, redirect_uri, code_challenge=code_challenge, code_challenge_method=code_challenge_method
+    )
+    ip = request.client.host if request.client else "127.0.0.1"
+    actor = username.strip()
+    limiter_key = f"{ip}|aam|{actor}"
+    fields = _login_page_fields(
+        client_id=client.client_id,
+        redirect_uri=redirect_uri,
+        response_type=response_type,
+        scope=scope,
+        state=state,
+        nonce=nonce,
+        code_challenge=code_challenge,
+        code_challenge_method=code_challenge_method,
+        prompt=prompt,
+    )
+
+    def change_page(
+        error: str, *, show_otp: bool = False, reason: str = "", status_code: int = 400
+    ) -> HTMLResponse:
+        page = sso.render_password_change_page(
+            fields,
+            client_name=client.client_name,
+            username=actor,
+            reason=reason,
+            error=error,
+            show_otp=show_otp,
+        )
+        return HTMLResponse(page, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+    blocked = login_limiter.is_blocked(limiter_key) or login_ip_limiter.is_blocked(ip)
+    user = None if blocked else sso.authenticate_local_user(db, actor, current_password)
+    if user is None:
+        if not blocked:
+            login_limiter.record_failure(limiter_key)
+            login_ip_limiter.record_failure(ip)
+        record_aam_audit(
+            db,
+            event_type="SSO_LOGIN_FAILED",
+            actor=actor or "unknown",
+            client_id=client.client_id,
+            ip_address=ip,
+            status="failed",
+            detail="登录被锁定（失败次数过多）" if blocked else "改密前当前口令验证失败",
+        )
+        db.commit()
+        return change_page("登录失败次数过多，请稍后再试" if blocked else "当前口令错误", status_code=401)
+
+    policy = get_default_policy(db)
+    require_mfa = bool(policy.mfa_required) if policy else False
+    show_otp = require_mfa and has_confirmed_totp(db, user.username)
+    mfa_verified = False
+    if show_otp:
+        if not otp or verify_user_totp(db, user.username, otp) is None:
+            login_limiter.record_failure(limiter_key)
+            login_ip_limiter.record_failure(ip)
+            record_aam_audit(
+                db,
+                event_type="SSO_MFA_FAILED",
+                actor=user.username,
+                subject=f"aam-{hashlib.sha256(user.username.encode('utf-8')).hexdigest()[:12]}",
+                client_id=client.client_id,
+                ip_address=ip,
+                status="failed",
+                detail="缺少动态口令" if not otp else "改密前 TOTP 动态口令校验失败或已过期",
+            )
+            db.commit()
+            return change_page(
+                "请输入 6 位动态口令 (TOTP)" if not otp else "动态口令错误或已过期",
+                show_otp=True,
+                status_code=401,
+            )
+        mfa_verified = True
+
+    pwd_required, pwd_reason = check_password_change_required(db, user)
+    if not pwd_required:
+        record_aam_audit(
+            db,
+            event_type="PASSWORD_CHANGE_REJECTED",
+            actor=user.username,
+            subject=user.username,
+            client_id=client.client_id,
+            ip_address=ip,
+            status="blocked",
+            detail="账号无需强制改密，拒绝经改密端点继续登录",
+        )
+        db.commit()
+        return change_page("当前账号无需修改口令，请返回登录页继续", show_otp=show_otp)
+
+    if new_password != confirm_password:
+        return change_page("两次输入的新口令不一致", show_otp=show_otp, reason=pwd_reason or "")
+    ok, err = change_user_password(db, user, new_password, actor=user.username, ip_address=ip)
+    if not ok:
+        return change_page(err or "口令不符合策略要求", show_otp=show_otp, reason=pwd_reason or "")
+
+    login_limiter.reset(limiter_key)
+    record_aam_audit(
+        db,
+        event_type="SSO_LOGIN",
+        actor=user.username,
+        subject=f"aam-{hashlib.sha256(user.username.encode('utf-8')).hexdigest()[:12]}",
+        client_id=client.client_id,
+        ip_address=ip,
+        status="success",
+        detail=f"AAM 统一身份登录成功（role={user.role}, mfa={mfa_verified}, 改密后继续登录）",
+    )
+    cookie_value, max_age = sso.create_sso_session(db, user, request, mfa_verified=mfa_verified)
     code = _issue_code_for_user(
         db,
         client=client,
@@ -688,6 +935,44 @@ class OidcClientUpdate(BaseModel):
     rotate_secret: bool = False
 
 
+class SodCheckIn(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    action_or_role: str = Field(..., min_length=1, max_length=64)
+    target_resource: Optional[str] = Field(None, max_length=128)
+    held_roles: Optional[List[str]] = None
+    applicant: Optional[str] = Field(None, max_length=64)
+    approver: Optional[str] = Field(None, max_length=64)
+    executor: Optional[str] = Field(None, max_length=64)
+
+
+class DualControlChallengeIn(BaseModel):
+    action: str = Field(..., min_length=2, max_length=96)
+    resource_id: str = Field(..., min_length=1, max_length=192)
+    requester: Optional[str] = Field(None, max_length=64)
+    change_request_id: str = Field("", max_length=64)
+    reason: str = Field("", max_length=500)
+    ttl_seconds: int = Field(300, ge=30, le=3600)
+
+
+class DualControlApproveIn(BaseModel):
+    challenge_id: str = Field(..., min_length=4, max_length=64)
+    approver_username: Optional[str] = Field(None, max_length=64)
+    approver_password: str = Field(..., min_length=1, max_length=256)
+    otp: Optional[str] = Field(None, max_length=12)
+    comment: str = Field("", max_length=500)
+    action_or_role: Optional[str] = Field(None, max_length=64)
+    held_roles: Optional[List[str]] = None
+    token_ttl_seconds: int = Field(300, ge=30, le=600)
+
+
+class DualControlVerifyIn(BaseModel):
+    approval_token: str = Field(..., min_length=8, max_length=256)
+    action: Optional[str] = Field(None, max_length=96)
+    resource_id: Optional[str] = Field(None, max_length=192)
+    requester: Optional[str] = Field(None, max_length=64)
+    executor: Optional[str] = Field(None, max_length=64)
+
+
 class RbacMatrixItemIn(BaseModel):
     role_code: str
     role_name: str
@@ -906,13 +1191,348 @@ def delete_client(
     return {"ok": True}
 
 
+@aam_api_router.post("/sod/check")
+def sod_check_endpoint(
+    request: Request,
+    body: SodCheckIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Runtime Segregation-of-Duties (SoD) check endpoint for subsystems and UI."""
+    _ensure_seeded(db)
+    ip = request.client.host if request.client else "127.0.0.1"
+    result = check_sod_conflicts(
+        db,
+        username=body.username,
+        action_or_role=body.action_or_role,
+        target_resource=body.target_resource,
+        held_roles=body.held_roles,
+        applicant=body.applicant,
+        approver=body.approver,
+        executor=body.executor,
+        actor=current_user.username,
+        ip_address=ip,
+        record_audit=True,
+    )
+    if result["blocked"]:
+        db.commit()
+        conflict_types = {c["type"] for c in result["conflicts"]}
+        http_status = (
+            status.HTTP_403_FORBIDDEN
+            if conflict_types & {"self_approval", "approver_executor", "self_execution"}
+            else status.HTTP_409_CONFLICT
+        )
+        return JSONResponse(status_code=http_status, content=result)
+    return result
+
+
+@aam_api_router.get("/sod/conflicts")
+def list_sod_conflicts_endpoint(
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """Return active SoD conflict rules and recent SOD_BLOCKED audit events."""
+    _ensure_seeded(db)
+    rules = list_sod_rules(db)
+    events = (
+        db.query(AamAuditLog)
+        .filter(AamAuditLog.event_type == "SOD_BLOCKED")
+        .order_by(AamAuditLog.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return {
+        # No runtime interception point calls the engine by itself (A-7 follow-up): the
+        # rules are enforced only for callers that go through ``check_endpoint``.
+        "enforced": False,
+        "check_endpoint": "/api/v1/aam/sod/check",
+        "rules": rules,
+        "blocked_events": [
+            {
+                "id": e.id,
+                "actor": e.actor,
+                "subject": e.subject,
+                "client_id": e.client_id,
+                "ip_address": e.ip_address,
+                "status": e.status,
+                "detail": e.detail,
+                "created_at": utc_iso_z(e.created_at),
+            }
+            for e in events
+        ],
+    }
+
+
+def _serialize_dual_control_challenge(row: AamDualControlChallenge) -> Dict[str, Any]:
+    return {
+        "challenge_id": row.challenge_id,
+        "action": row.action,
+        "resource_id": row.resource_id,
+        "requester": row.requester,
+        "change_request_id": row.change_request_id,
+        "reason": row.reason,
+        "status": row.status,
+        "approver": row.approver,
+        "comment": row.comment,
+        "mfa_verified": bool(row.mfa_verified),
+        "approved_at": utc_iso_z(row.approved_at),
+        "token_expires_at": utc_iso_z(row.token_expires_at),
+        "consumed_at": utc_iso_z(row.consumed_at),
+        "consumed_by": row.consumed_by,
+        "expires_at": utc_iso_z(row.expires_at),
+        "created_at": utc_iso_z(row.created_at),
+    }
+
+
+@aam_api_router.get("/dual-control/challenges")
+def list_dual_control_challenges_endpoint(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List recent dual-control challenges (never exposes approval token or its hash)."""
+    q = db.query(AamDualControlChallenge)
+    if status_filter:
+        q = q.filter(AamDualControlChallenge.status == status_filter)
+    if current_user.role == "viewer":
+        q = q.filter(AamDualControlChallenge.requester == current_user.username)
+    rows = q.order_by(AamDualControlChallenge.id.desc()).limit(limit).all()
+    return {"items": [_serialize_dual_control_challenge(r) for r in rows]}
+
+
+@aam_api_router.post("/dual-control/challenge", status_code=status.HTTP_201_CREATED)
+def create_dual_control_challenge_endpoint(
+    request: Request,
+    body: DualControlChallengeIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("operator")),
+):
+    """Initiate a dual-control review challenge bound to action, resource_id, requester, and TTL."""
+    _ensure_seeded(db)
+    requester = (body.requester or current_user.username).strip()
+    if requester != current_user.username and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可代他人发起双人复核请求")
+    ip = request.client.host if request.client else "127.0.0.1"
+    row = create_dual_control_challenge(
+        db,
+        action=body.action,
+        resource_id=body.resource_id,
+        requester=requester,
+        actor=current_user.username,
+        ttl_seconds=body.ttl_seconds,
+        change_request_id=body.change_request_id,
+        reason=body.reason,
+        ip_address=ip,
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_dual_control_challenge(row)
+
+
+@aam_api_router.post("/dual-control/approve")
+def approve_dual_control_endpoint(
+    request: Request,
+    body: DualControlApproveIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Verify second-person credentials (+ TOTP if enrolled) & SoD, then issue a one-time approval_token."""
+    _ensure_seeded(db)
+    ip = request.client.host if request.client else "127.0.0.1"
+    challenge = (
+        db.query(AamDualControlChallenge)
+        .filter(AamDualControlChallenge.challenge_id == body.challenge_id.strip())
+        .first()
+    )
+    if challenge is None:
+        raise HTTPException(status_code=404, detail="双人复核请求不存在")
+
+    now = utc_now()
+    if challenge.status == "pending" and now > challenge.expires_at:
+        challenge.status = "expired"
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_EXPIRED",
+            actor=current_user.username,
+            subject=challenge.requester,
+            client_id=challenge.challenge_id,
+            ip_address=ip,
+            status="blocked",
+            detail="双人复核请求已过期，无法批准",
+        )
+        db.commit()
+        return JSONResponse(status_code=410, content={"error": "challenge_expired", "detail": "双人复核请求已过期"})
+    if challenge.status != "pending":
+        return JSONResponse(
+            status_code=409,
+            content={"error": f"challenge_{challenge.status}", "detail": f"该复核请求当前状态为 {challenge.status}，不可重复审批"},
+        )
+
+    approver_name = (body.approver_username or current_user.username).strip()
+    limiter_key = f"{ip}|dc_approve|{approver_name}"
+    if login_limiter.is_blocked(limiter_key) or login_ip_limiter.is_blocked(ip):
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_RATE_LIMITED",
+            actor=approver_name,
+            subject=challenge.requester,
+            client_id=challenge.challenge_id,
+            ip_address=ip,
+            status="blocked",
+            detail="复核人凭据验证失败次数过多，临时锁定",
+        )
+        db.commit()
+        raise HTTPException(status_code=429, detail="复核验证失败次数过多，请稍后再试")
+
+    approver_user = db.query(User).filter(User.username == approver_name).first()
+    if (
+        approver_user is None
+        or not approver_user.is_active
+        or not verify_password(body.approver_password, approver_user.password_hash)
+    ):
+        login_limiter.record_failure(limiter_key)
+        login_ip_limiter.record_failure(ip)
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_AUTH_FAILED",
+            actor=approver_name,
+            subject=challenge.requester,
+            client_id=challenge.challenge_id,
+            ip_address=ip,
+            status="failed",
+            detail="第二复核人账号或密码校验失败",
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="复核人账号或密码校验失败")
+
+    if approver_user.role not in {"operator", "admin"}:
+        record_aam_audit(
+            db,
+            event_type="DUAL_CONTROL_DENIED",
+            actor=approver_user.username,
+            subject=challenge.requester,
+            client_id=challenge.challenge_id,
+            ip_address=ip,
+            status="blocked",
+            detail=f"角色 {approver_user.role} 无权执行双人复核审批",
+        )
+        db.commit()
+        raise HTTPException(status_code=403, detail="当前复核人角色无权执行双人复核")
+
+    mfa_verified = False
+    if has_confirmed_totp(db, approver_user.username):
+        if not body.otp or verify_user_totp(db, approver_user.username, body.otp) is None:
+            login_limiter.record_failure(limiter_key)
+            record_aam_audit(
+                db,
+                event_type="DUAL_CONTROL_MFA_FAILED",
+                actor=approver_user.username,
+                subject=challenge.requester,
+                client_id=challenge.challenge_id,
+                ip_address=ip,
+                status="failed",
+                detail="第二复核人 TOTP 动态口令校验失败",
+            )
+            db.commit()
+            raise HTTPException(status_code=401, detail="复核人已绑定 MFA，请提供有效的 6 位 TOTP 验证码")
+        mfa_verified = True
+
+    # Map approval step to "approve" unless caller explicitly passes a role/action to check,
+    # so approving a "deploy:prod" challenge is not misclassified as executing it (executor != approver
+    # is enforced during /dual-control/verify).
+    sod_action = body.action_or_role or (
+        "approve"
+        if challenge.action.strip().lower() in {"execute", "deploy:prod", "deploy"}
+        else challenge.action
+    )
+    sod = check_sod_conflicts(
+        db,
+        username=approver_user.username,
+        action_or_role=sod_action,
+        target_resource=challenge.resource_id,
+        held_roles=body.held_roles,
+        applicant=challenge.requester,
+        approver=approver_user.username,
+        actor=approver_user.username,
+        ip_address=ip,
+        record_audit=True,
+    )
+    if sod["blocked"]:
+        db.commit()
+        return JSONResponse(status_code=403, content={"detail": sod["reason"], **sod})
+
+    login_limiter.reset(limiter_key)
+    try:
+        raw_token, ttl = issue_dual_control_approval_token(
+            db,
+            challenge,
+            approver_username=approver_user.username,
+            comment=body.comment,
+            mfa_verified=mfa_verified,
+            token_ttl_seconds=body.token_ttl_seconds,
+            submitted_via=current_user.username,
+            ip_address=ip,
+        )
+    except ValueError:
+        db.rollback()
+        return JSONResponse(status_code=409, content={"error": "challenge_already_processed", "detail": "该复核请求已被处理"})
+
+    db.commit()
+    return {
+        "challenge_id": challenge.challenge_id,
+        "approval_token": raw_token,
+        "action": challenge.action,
+        "resource_id": challenge.resource_id,
+        "requester": challenge.requester,
+        "approver": approver_user.username,
+        "change_request_id": challenge.change_request_id,
+        "mfa_verified": mfa_verified,
+        "ttl_seconds": ttl,
+        "expires_at": utc_iso_z(challenge.token_expires_at),
+    }
+
+
+@aam_api_router.post("/dual-control/verify")
+def verify_dual_control_endpoint(
+    request: Request,
+    body: DualControlVerifyIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Verify and atomically consume a single-use dual-control approval token."""
+    _ensure_seeded(db)
+    ip = request.client.host if request.client else "127.0.0.1"
+    status_code, payload = verify_and_consume_dual_control_token(
+        db,
+        approval_token=body.approval_token,
+        action=body.action,
+        resource_id=body.resource_id,
+        requester=body.requester,
+        executor=body.executor,
+        consumer=current_user.username,
+        ip_address=ip,
+    )
+    if status_code == 200:
+        payload["approved_at"] = utc_iso_z(payload.get("approved_at"))
+        payload["consumed_at"] = utc_iso_z(payload.get("consumed_at"))
+    return JSONResponse(status_code=status_code, content=payload)
+
+
 @aam_api_router.get("/rbac")
 def get_rbac_matrix(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
     _ensure_seeded(db)
     rows = db.query(AamRbacMatrix).order_by(AamRbacMatrix.id.asc()).all()
     return {
+        # The reference matrix still takes no part in runtime authorization, and nothing
+        # calls the SoD engine automatically yet; report what is actually in effect.
         "enforced": False,
-        "enforcement_note": "参考模型，不参与运行时鉴权（运行时使用 users.role：viewer/operator/admin）",
+        "enforcement_note": (
+            "参考模型，不参与运行时鉴权（运行时使用 users.role：viewer/operator/admin）；"
+            "SoD 互斥与四眼规则可经 POST /api/v1/aam/sod/check 校验并写入审计链，目前尚无运行时拦截点自动调用"
+        ),
+        "sod_check_available": True,
         "items": [
             {
                 "id": r.id,
@@ -983,7 +1603,7 @@ def get_policies(db: Session = Depends(get_db), _user: User = Depends(get_curren
         "idle_lock_minutes": p.idle_lock_minutes,
         "max_concurrent_sessions": p.max_concurrent_sessions,
         "password_rotation_days": p.password_rotation_days,
-        "password_rotation_enforced": False,
+        "password_rotation_enforced": True,
         "updated_by": p.updated_by,
         "updated_at": utc_iso_z(p.updated_at),
     }
@@ -1022,6 +1642,76 @@ def update_policies(
     )
     db.commit()
     return get_policies(db=db, _user=current_user)
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=1)
+
+
+class RequirePasswordChangeIn(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    must_change: bool = True
+
+
+@aam_api_router.post("/password/change")
+def api_change_password(
+    request: Request,
+    body: PasswordChangeIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ip = request.client.host if request.client else "127.0.0.1"
+    # Re-authenticating with the current password is a password oracle: throttle it with
+    # the same per-account / per-IP budget as the OIDC login form.
+    limiter_key = f"{ip}|aam|{current_user.username}"
+    if login_limiter.is_blocked(limiter_key) or login_ip_limiter.is_blocked(ip):
+        raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
+    if not verify_password(body.current_password, current_user.password_hash):
+        login_limiter.record_failure(limiter_key)
+        login_ip_limiter.record_failure(ip)
+        record_aam_audit(
+            db,
+            event_type="PASSWORD_CHANGE_FAILED",
+            actor=current_user.username,
+            subject=current_user.username,
+            client_id="aam-portal",
+            ip_address=ip,
+            status="failed",
+            detail="控制台改密前当前口令验证失败",
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="当前口令错误")
+    ok, err = change_user_password(db, current_user, body.new_password, actor=current_user.username, ip_address=ip)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err or "新口令不符合安全策略")
+    login_limiter.reset(limiter_key)
+    db.commit()
+    return {"ok": True, "username": current_user.username}
+
+
+@aam_api_router.post("/password/require-change")
+def api_require_password_change(
+    body: RequirePasswordChangeIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    target = db.query(User).filter(User.username == body.username.strip()).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    state = get_or_create_password_state(db, target)
+    state.must_change_password = bool(body.must_change)
+    record_aam_audit(
+        db,
+        event_type="PASSWORD_FORCE_CHANGE_FLAGGED",
+        actor=current_user.username,
+        subject=target.username,
+        client_id="aam-portal",
+        status="success",
+        detail=f"设置用户 {target.username} 下次登录强制修改口令={state.must_change_password}",
+    )
+    db.commit()
+    return {"ok": True, "username": target.username, "must_change_password": state.must_change_password}
 
 
 @aam_api_router.get("/keys")

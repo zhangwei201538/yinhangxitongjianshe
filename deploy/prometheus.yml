@@ -10,4 +10,12 @@ scrape_configs:
       # Written at container start from OPS_METRICS_TOKEN by prometheus-entrypoint.sh.
       credentials_file: /tmp/metrics_token
     static_configs:
-      - targets: ['aether-api:8000']
+      # Monolith + infra/obs expose /metrics today. AAM/dev/audit targets are ready for
+      # the Antigravity-side one-line install_subsystem_metrics(instance) integration.
+      - targets:
+          - 'aether-api:8000'
+          - 'aam-portal:8000'
+          - 'dev-release-hub:8000'
+          - 'release-audit:8000'
+          - 'infra-ops:8000'
+          - 'obs-collab:8000'

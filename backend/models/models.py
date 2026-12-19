@@ -195,6 +195,8 @@ class AuditLog(Base):
     detail = Column(Text, default="")
     client_ip = Column(String(64), default="127.0.0.1")
     status = Column(String(16), default="success")  # success / failed
+    # Request-wide trace key; also appended into the hashed detail via record_audit.
+    correlation_id = Column(String(128), nullable=True, index=True)
     prev_hash = Column(String(64), nullable=True)
     entry_hash = Column(String(64), nullable=True)
     # The application an entry concerns, when there is one; lets audit logs be filtered per app.

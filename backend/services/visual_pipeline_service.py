@@ -7,6 +7,8 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import logging
+import os
+import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
@@ -17,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.database import SessionLocal
+from backend.core.leases import Lease, LeaseManager
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
     AppPermission,
@@ -120,6 +123,80 @@ _RUN_POOL_LOCK = threading.Lock()
 _RUN_EXECUTOR: Optional[ThreadPoolExecutor] = None
 _RUN_INFLIGHT_LOCK = threading.Lock()
 _RUN_INFLIGHT = 0
+_PIPELINE_LEASE_MANAGER: Optional[LeaseManager] = None
+
+
+def get_pipeline_lease_manager() -> LeaseManager:
+    global _PIPELINE_LEASE_MANAGER
+    with _RUN_POOL_LOCK:
+        if _PIPELINE_LEASE_MANAGER is None:
+            _PIPELINE_LEASE_MANAGER = LeaseManager(
+                namespace="aether:pipeline", owner=f"{socket.gethostname()}:{os.getpid()}"
+            )
+        return _PIPELINE_LEASE_MANAGER
+
+
+def pipeline_lease_name(run_id: int) -> str:
+    return f"run:{run_id}"
+
+
+class PipelineLeaseGuard:
+    """Owns a pipeline run lease and renews it in a daemon heartbeat thread."""
+
+    def __init__(self, run_id: int, lease: Optional[Lease] = None) -> None:
+        self.run_id = run_id
+        self.name = pipeline_lease_name(run_id)
+        self.manager = get_pipeline_lease_manager()
+        self.ttl_seconds = max(1, int(getattr(settings, "PIPELINE_LEASE_TTL_SECONDS", 30)))
+        self.lease = lease or self.manager.acquire(self.name, ttl_seconds=self.ttl_seconds)
+        self._valid = self.lease is not None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._state_lock = threading.Lock()
+
+    @property
+    def acquired(self) -> bool:
+        return self.lease is not None
+
+    @property
+    def is_valid(self) -> bool:
+        with self._state_lock:
+            return self._valid and self.lease is not None
+
+    def start(self) -> None:
+        if not self._valid or self.lease is None or self._thread is not None:
+            return
+        interval = max(0.05, self.ttl_seconds / 3.0)
+
+        def _heartbeat() -> None:
+            while not self._stop.wait(interval):
+                if self.lease is None:
+                    return
+                renewed = self.manager.renew(
+                    self.name, fencing_token=self.lease.fencing_token, ttl_seconds=self.ttl_seconds
+                )
+                if not renewed:
+                    with self._state_lock:
+                        self._valid = False
+                    logger.error("[PIPELINE] 租约续期失败，停止继续执行 run_id=%s", self.run_id)
+                    return
+
+        self._thread = threading.Thread(target=_heartbeat, name=f"pipeline-lease-{self.run_id}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(0.2, min(2.0, self.ttl_seconds / 3.0)))
+        if self.lease is not None:
+            try:
+                self.manager.release(self.name, fencing_token=self.lease.fencing_token)
+            except Exception:  # noqa: BLE001 - release failure is logged; TTL still reclaims it
+                logger.exception("[PIPELINE] 释放执行租约失败 run_id=%s", self.run_id)
+            self.lease = None
+        with self._state_lock:
+            self._valid = False
 
 
 def run_queue_limit() -> int:
@@ -170,16 +247,36 @@ def shutdown_pipeline_executor(wait: bool = True) -> None:
         executor.shutdown(wait=wait, cancel_futures=False)
 
 
-def dispatch_pipeline_run(run_id: int, actor_id: int, ctx: Optional[dict] = None, *, slot_reserved: bool = False) -> None:
+def dispatch_pipeline_run(
+    run_id: int,
+    actor_id: int,
+    ctx: Optional[dict] = None,
+    *,
+    slot_reserved: bool = False,
+    lease_guard: Optional[PipelineLeaseGuard] = None,
+) -> None:
     """Hand the rest of a run to the background executor.
 
     The caller must have committed the run (status ``running``) before calling this. A reserved
     queue slot, if any, is released when the run stops executing.
     """
-    _get_run_executor().submit(_run_in_background, run_id, actor_id, ctx, slot_reserved)
+    _get_run_executor().submit(_run_in_background, run_id, actor_id, ctx, slot_reserved, lease_guard)
 
 
-def _run_in_background(run_id: int, actor_id: int, ctx: Optional[dict], slot_reserved: bool) -> None:
+def _run_in_background(
+    run_id: int,
+    actor_id: int,
+    ctx: Optional[dict],
+    slot_reserved: bool,
+    lease_guard: Optional[PipelineLeaseGuard] = None,
+) -> None:
+    guard = lease_guard or PipelineLeaseGuard(run_id)
+    if not guard.acquired:
+        logger.info("[PIPELINE] 运行租约由其他 Worker 持有，跳过重复执行 run_id=%s", run_id)
+        if slot_reserved:
+            release_run_slot()
+        return
+    guard.start()
     db: Session = SessionLocal()
     try:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
@@ -192,7 +289,9 @@ def _run_in_background(run_id: int, actor_id: int, ctx: Optional[dict], slot_res
             raise RuntimeError(f"流水线运行缺少关联数据: run_id={run_id}, actor_id={actor_id}, pipeline_id={run.pipeline_id}")
         if ctx is None:
             ctx = build_runtime_context(run, app_obj, load_run_steps(db, run.id))
-        _advance_pipeline_steps(db, run=run, pipeline=pipeline, app_obj=app_obj, actor=actor_obj, ctx=ctx)
+        _advance_pipeline_steps(
+            db, run=run, pipeline=pipeline, app_obj=app_obj, actor=actor_obj, ctx=ctx, lease_guard=guard
+        )
     except HTTPException as exc:
         # A step refused the release; the run is already on record as failed with its reason.
         logger.warning("流水线运行失败 run_id=%s: %s", run_id, exc.detail)
@@ -201,6 +300,7 @@ def _run_in_background(run_id: int, actor_id: int, ctx: Optional[dict], slot_res
         _fail_run_in_fresh_session(run_id, actor_id, exc)
     finally:
         db.close()
+        guard.stop()
         if slot_reserved:
             release_run_slot()
 
@@ -229,13 +329,14 @@ def _fail_run_in_fresh_session(run_id: int, actor_id: int, error: object) -> Non
 
 
 def mark_interrupted_runs(db: Session) -> int:
-    """Fail runs left ``running`` by a stopped process; nothing is executing them any more.
-
-    Assumes one API process (the deployment's default). Runs that are still in flight in another
-    live worker would be cut off, so scale-out behind several workers needs lease-based recovery.
-    """
+    """Fail orphaned runs; runs with a live lease in another worker are left untouched for takeover."""
     now = utc_now()
-    runs = db.query(PipelineRun).filter(PipelineRun.status == "running").all()
+    lease_manager = get_pipeline_lease_manager()
+    runs = [
+        run
+        for run in db.query(PipelineRun).filter(PipelineRun.status == "running").all()
+        if not lease_manager.is_held(pipeline_lease_name(run.id))
+    ]
     for run in runs:
         run.status = "failed"
         run.finished_at = now
@@ -274,6 +375,59 @@ def mark_interrupted_runs(db: Session) -> int:
     if runs:
         db.commit()
     return len(runs)
+
+
+def recover_expired_pipeline_runs(limit: int = 20, run_ids: Optional[List[int]] = None) -> int:
+    """Take over running pipeline rows whose owner lease expired (or no worker exists).
+
+    The Redis NX acquire elects exactly one recovering worker. The new owner gets a
+    fresh fencing token and continues from the last committed step; already-succeeded
+    steps are skipped by the normal engine, so side effects are not repeated.
+    """
+    db: Session = SessionLocal()
+    claimed: list[tuple[PipelineLeaseGuard, int]] = []
+    dispatched_guards: list[PipelineLeaseGuard] = []
+    try:
+        query = db.query(PipelineRun).filter(PipelineRun.status == "running")
+        if run_ids is not None:
+            clean_ids = [int(item) for item in run_ids if int(item) > 0]
+            if not clean_ids:
+                return 0
+            query = query.filter(PipelineRun.id.in_(clean_ids))
+        rows = query.order_by(PipelineRun.id.asc()).limit(max(1, min(limit, 200))).all()
+        for run in rows:
+            guard = PipelineLeaseGuard(run.id)
+            if guard.acquired:
+                claimed.append((guard, int(run.submitted_by or 0)))
+            else:
+                guard.stop()
+        db.close()
+        db = None  # type: ignore[assignment]
+        dispatched = 0
+        for guard, actor_id in claimed:
+            actor = SessionLocal()
+            try:
+                actor_exists = actor.get(User, actor_id) is not None if actor_id else False
+            finally:
+                actor.close()
+            if not actor_exists:
+                guard.stop()
+                continue
+            try:
+                dispatch_pipeline_run(guard.run_id, actor_id, ctx=None, slot_reserved=False, lease_guard=guard)
+                dispatched_guards.append(guard)
+                dispatched += 1
+            except Exception:
+                guard.stop()
+                raise
+        return dispatched
+    finally:
+        if db is not None:
+            db.close()
+        # Guards not dispatched (exception path) still get a chance to release their lease.
+        for guard, _actor_id in claimed:
+            if guard not in dispatched_guards:
+                guard.stop()
 
 
 # 步骤配置白名单：只收录引擎真正读取的键。尚未生效的配置项不入表——不提供"看着可配、实际无效"的开关。
@@ -912,6 +1066,7 @@ def _advance_pipeline_steps(
     app_obj: Application,
     actor: User,
     ctx: dict,
+    lease_guard: Optional[PipelineLeaseGuard] = None,
 ) -> PipelineRun:
     """Execute the run's remaining steps until a gate, the end, a failure or a stop request."""
     stages = _safe_json_loads(pipeline.stages_json, [])
@@ -919,6 +1074,10 @@ def _advance_pipeline_steps(
     steps = load_run_steps(db, run.id)
 
     for step in steps:
+        if lease_guard is not None and not lease_guard.is_valid:
+            # Fencing: once ownership is lost, never execute another side effect.
+            logger.warning("[PIPELINE] 租约已失效，当前 Worker 停止推进 run_id=%s", run.id)
+            return run
         # Re-read what another session may have changed: a cancel while a step was executing.
         db.refresh(run)
         if run.status != "running":
@@ -990,6 +1149,9 @@ def _advance_pipeline_steps(
             ) from exc
 
     db.refresh(run)
+    if lease_guard is not None and not lease_guard.is_valid:
+        logger.warning("[PIPELINE] 租约在终态提交前失效，由新 owner 接管 run_id=%s", run.id)
+        return run
     if run.status != "running":
         # Stopped after its last step finished; the recorded state stands.
         return run

@@ -18,11 +18,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, dashboard, observability, paas, packages, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
+from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, compliance, dashboard, directory, observability, paas, packages, pam, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
 from backend.aam_portal.router import aam_api_router, oidc_router
 from backend.infra_ops.router import router as infra_ops_router
+from backend.itsm_hub.router import router as itsm_router
+from backend.qa_gate.router import router as qa_gate_router
 from backend.obs_collab.router import router as obs_collab_router
 from backend.core.config import BASE_DIR, settings
+from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
 from backend.core.security import get_optional_user, role_at_least
@@ -125,6 +128,7 @@ app = FastAPI(
 app.state.monitor_task = None
 app.state.syslog_receiver = None
 app.state.log_relay_task = None
+install_correlation_middleware(app)
 
 
 def _json_safe(value):
@@ -303,6 +307,11 @@ app.include_router(aam_api_router)
 app.include_router(oidc_router)
 app.include_router(infra_ops_router, prefix=settings.API_PREFIX)
 app.include_router(obs_collab_router, prefix=settings.API_PREFIX)
+app.include_router(itsm_router, prefix=settings.API_PREFIX)
+app.include_router(pam.router, prefix=settings.API_PREFIX)
+app.include_router(qa_gate_router, prefix=settings.API_PREFIX)
+app.include_router(directory.router, prefix=settings.API_PREFIX)
+app.include_router(compliance.router, prefix=settings.API_PREFIX)
 
 # Register WebSocket Routers
 app.include_router(ssh.router)

@@ -7,20 +7,26 @@ middleware and a catch-all that never swallows API/WS/health/docs routes.
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
+import math
 import os
 import posixpath
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from backend.core.config import BASE_DIR, settings
+from backend.services.monitor_service import get_prometheus_metrics_bytes
 
 GZIP_MINIMUM_SIZE = 1000
 GZIP_COMPRESSLEVEL = 6
@@ -84,9 +90,10 @@ def _content_security_policy(request) -> str:
     connect = ["'self'"]
     if host:
         connect.extend([f"ws://{host}", f"wss://{host}"])
+    style_src = "style-src 'self'" if settings.CSP_STRICT_STYLE else "style-src 'self' 'unsafe-inline'"
     return (
         "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
-        "script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        f"script-src 'self'; {style_src}; img-src 'self' data:; "
         f"font-src 'self' data:; form-action 'self'; connect-src {' '.join(connect)}"
     )
 
@@ -115,6 +122,72 @@ def api_docs_kwargs() -> dict:
 _DOCS_PATHS = {"/docs", "/redoc", "/openapi.json"}
 
 
+def _json_safe(value: Any) -> Any:
+    """Make validation-error input values JSON-safe (NaN/Infinity are valid Python JSON inputs)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+async def _validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Same envelope as FastAPI's default 422 response, without crashing while encoding
+    # non-finite numeric inputs that Pydantic includes in ``exc.errors()``.
+    return JSONResponse(status_code=422, content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
+
+
+def _metrics_client_allowed(request: Request) -> bool:
+    if not settings.METRICS_ALLOWED_IPS:
+        return True
+    client_host = request.client.host if request.client else ""
+    try:
+        address = ipaddress.ip_address(client_host)
+    except ValueError:
+        return False
+    for cidr in settings.METRICS_ALLOWED_IPS:
+        try:
+            if address in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def install_subsystem_metrics(app: FastAPI) -> None:
+    """Mount shared read-only ``GET /metrics`` on a standalone subsystem app.
+
+    Side-effect free at registration time. Each scrape reads current DB-backed metrics
+    via ``monitor_service.get_prometheus_metrics_bytes``. Authentication is exclusively
+    ``Authorization: Bearer <OPS_METRICS_TOKEN>``; an empty configured token denies all.
+    ``OPS_METRICS_ALLOWED_IPS`` is an optional direct-peer CIDR allowlist (X-Forwarded-For
+    is intentionally not trusted here). Call once after creating the FastAPI instance and
+    before installing the SPA catch-all.
+    """
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics(request: Request) -> Response:
+        if not _metrics_client_allowed(request):
+            raise HTTPException(status_code=403, detail="来源 IP 不在 OPS_METRICS_ALLOWED_IPS 允许列表")
+        configured = (settings.METRICS_TOKEN or "").strip()
+        if not configured:
+            raise HTTPException(status_code=403, detail="OPS_METRICS_TOKEN 未配置，指标端点已禁用")
+        authorization = request.headers.get("authorization", "")
+        expected = f"Bearer {configured}"
+        if not hmac.compare_digest(authorization.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(
+                status_code=401,
+                detail="指标端点需要有效的 OPS_METRICS_TOKEN Bearer 凭据",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return Response(
+            content=get_prometheus_metrics_bytes(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+
 def install_subsystem_http(app: FastAPI) -> None:
     """CORS + gzip + security headers/cache policy for a standalone subsystem app."""
     allow_wildcard = "*" in settings.CORS_ORIGINS
@@ -127,11 +200,12 @@ def install_subsystem_http(app: FastAPI) -> None:
     )
     # Register gzip before the BaseHTTPMiddleware decorator below so gzip sits inside it.
     app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE, compresslevel=GZIP_COMPRESSLEVEL)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
 
     @app.middleware("http")
     async def add_security_headers(request, call_next):
         path = request.url.path
-        if settings.is_production() and (path in _DOCS_PATHS or path.startswith(("/docs/", "/redoc/"))):
+        if not settings.docs_enabled() and (path in _DOCS_PATHS or path.startswith(("/docs/", "/redoc/"))):
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -150,7 +224,7 @@ def install_subsystem_http(app: FastAPI) -> None:
 def _build_error_response(app_key: str, dist: Path) -> HTMLResponse:
     body = (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>前端尚未构建</title></head>"
-        "<body style='background:#fff;color:#111214;font-family:sans-serif;padding:40px'>"
+        "<body>"
         f"<h1>{app_key} 子系统前端尚未构建</h1><p>{BUILD_HINT}</p>"
         f"<p>期望目录：<code>{dist}</code></p></body></html>"
     )

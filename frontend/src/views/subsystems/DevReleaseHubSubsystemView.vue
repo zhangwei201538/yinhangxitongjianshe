@@ -10,6 +10,8 @@ const AppCenterView = defineAsyncComponent(() => import('@/views/AppCenterView.v
 const DevReleaseHubView = defineAsyncComponent(() => import('@/views/DevReleaseHubView.vue'))
 const ImageRegistryView = defineAsyncComponent(() => import('@/views/ImageRegistryView.vue'))
 const SoftwarePackagesView = defineAsyncComponent(() => import('@/views/SoftwarePackagesView.vue'))
+const QualityGatePanel = defineAsyncComponent(() => import('@/components/qa/QualityGatePanel.vue'))
+const ReleaseJourneyTimeline = defineAsyncComponent(() => import('@/components/metrics/ReleaseJourneyTimeline.vue'))
 import {
   listPackages,
   listPipelineRuns,
@@ -29,6 +31,8 @@ import { fmtTime } from '@/utils/time'
 type HubTab =
   | 'apps'
   | 'pipelines'
+  | 'qa-gate'
+  | 'journey'
   | 'config'
   | 'images'
   | 'artifacts'
@@ -53,6 +57,8 @@ function resolveInitialTab(): HubTab {
   if (
     q === 'apps' ||
     q === 'pipelines' ||
+    q === 'qa-gate' ||
+    q === 'journey' ||
     q === 'config' ||
     q === 'images' ||
     q === 'artifacts' ||
@@ -86,6 +92,8 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'config', label: '分层变量配置' },
   { id: 'images', label: '镜像仓库晋级', badge: images.value.length },
   { id: 'artifacts', label: '软件制品库', badge: packages.value.length },
+  { id: 'qa-gate', label: '质量门禁与 UAT' },
+  { id: 'journey', label: '发布全景' },
   { id: 'app-center', label: '应用中心' },
   { id: 'workbench', label: '研发发布工作台' },
   { id: 'registry-pro', label: '镜像库详情' },
@@ -247,7 +255,7 @@ watch(
     </template>
 
     <!-- 1. 应用档案 + GitOps 联动 -->
-    <section v-if="activeTab === 'apps'" class="bank-section">
+    <section v-if="activeTab === 'apps'" class="bank-section" aria-label="应用与环境拓扑">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">DEV-HUB-02 · 应用基线与 GitOps 联动</p>
@@ -353,7 +361,7 @@ watch(
     </section>
 
     <!-- 2. 分支与流水线 -->
-    <section v-else-if="activeTab === 'pipelines'" class="bank-section">
+    <section v-else-if="activeTab === 'pipelines'" class="bank-section" aria-label="流水线构建记录">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">可视化流水线与执行历史</p>
@@ -367,7 +375,7 @@ watch(
 
       <div class="bank-panel">
         <h2>近期流水线执行记录</h2>
-        <table class="bank-table">
+        <table class="bank-table" aria-label="研发交付数据表">
           <thead>
             <tr>
               <th>Run ID</th>
@@ -393,7 +401,7 @@ watch(
     </section>
 
     <!-- 3. 分层变量配置 -->
-    <section v-else-if="activeTab === 'config'" class="bank-section">
+    <section v-else-if="activeTab === 'config'" class="bank-section" aria-label="应用配置管理">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">三维变量矩阵 (应用 × 环境 × 版本)</p>
@@ -406,7 +414,7 @@ watch(
     </section>
 
     <!-- 4. 镜像仓库晋级 -->
-    <section v-else-if="activeTab === 'images'" class="bank-section">
+    <section v-else-if="activeTab === 'images'" class="bank-section" aria-label="镜像仓库与版本">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">DEV → PREPROD → PROD 环境晋级</p>
@@ -414,7 +422,7 @@ watch(
         </div>
       </div>
       <div class="bank-panel">
-        <table class="bank-table">
+        <table class="bank-table" aria-label="研发交付数据表">
           <thead>
             <tr>
               <th>镜像仓库 / Tag</th>
@@ -456,7 +464,7 @@ watch(
     </section>
 
     <!-- 5. 软件制品库 -->
-    <section v-else-if="activeTab === 'artifacts'" class="bank-section">
+    <section v-else-if="activeTab === 'artifacts'" class="bank-section" aria-label="构建制品库">
       <div class="bank-page-head">
         <div>
           <p class="bank-kicker">受控软件制品与校验基线</p>
@@ -464,7 +472,7 @@ watch(
         </div>
       </div>
       <div class="bank-panel">
-        <table class="bank-table">
+        <table class="bank-table" aria-label="研发交付数据表">
           <thead>
             <tr>
               <th>制品名称</th>
@@ -506,6 +514,16 @@ watch(
     <!-- 9. 制品库管理 -->
     <section v-else-if="activeTab === 'packages-pro'" class="bank-section">
       <SoftwarePackagesView />
+    </section>
+
+    <!-- 10. QA 质量门禁与 UAT 签字 -->
+    <section v-else-if="activeTab === 'qa-gate'" class="bank-section" aria-label="质量门禁与 UAT 签字">
+      <QualityGatePanel :app-code="activeApp?.code" />
+    </section>
+
+    <!-- 11. 版本发布全景时间线 -->
+    <section v-else-if="activeTab === 'journey'" class="bank-section" aria-label="版本发布全景时间线">
+      <ReleaseJourneyTimeline :app-code="activeApp?.code" />
     </section>
   </BankSubsystemShell>
 </template>

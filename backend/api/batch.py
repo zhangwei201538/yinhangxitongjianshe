@@ -2,6 +2,7 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import Field
 from sqlalchemy.orm import Session, defer
 
 from backend.core.config import settings
@@ -10,6 +11,7 @@ from backend.core.pagination import paged_envelope, paginate_query, wants_paging
 from backend.core.redaction import redact_sensitive_text
 from backend.core.security import get_current_user, require_operator, role_at_least
 from backend.core.time_utils import utc_iso_z, utc_now
+from backend.infra_ops.change_control import ChangeControlError, enforce_change_control
 from backend.models.models import BatchJob, BatchJobResult, ServerAsset, User
 from backend.schemas.schemas import BatchJobCreate
 from backend.services.audit_service import record_audit
@@ -20,8 +22,17 @@ from backend.services.batch_service import (
     reserve_batch_slot,
 )
 from backend.services.command_guard import assess_command
+from backend.services.dual_control import DualControlError, verify_dual_control
 
 router = APIRouter(prefix="/batch", tags=["批量运维与自动化 (Batch Ops)"])
+
+
+class BatchJobCreateWithChange(BatchJobCreate):
+    """Backward-compatible batch request plus an optional CR exemption ticket."""
+
+    change_ticket: Optional[str] = Field(None, max_length=64)
+    # Optional connector to AAM's two-person verification; checked only for high-risk commands.
+    dual_control_token: Optional[str] = Field(None, max_length=512)
 
 
 def _serialize_job(job: BatchJob, include_results: bool = False) -> dict:
@@ -91,7 +102,7 @@ def get_job_detail(
 
 @router.post("/jobs")
 def create_and_run_job(
-    req: BatchJobCreate,
+    req: BatchJobCreateWithChange,
     request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_operator),
@@ -157,8 +168,49 @@ def create_and_run_job(
                 status="failed",
             )
             raise HTTPException(status_code=400, detail=f"命令被安全策略拦截：{why}")
-        if not req.confirm:
-            raise HTTPException(status_code=409, detail=f"需要二次确认：{why}")
+
+    ip = request.client.host if request.client else "127.0.0.1"
+    try:
+        used_ticket = enforce_change_control(
+            db,
+            username=current_user.username,
+            client_ip=ip,
+            operation="batch.execute",
+            scope="batch",
+            ticket_no=req.change_ticket,
+        )
+    except ChangeControlError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+    if level == "confirm" and not req.confirm:
+        raise HTTPException(status_code=409, detail=f"需要二次确认：{why}")
+
+    dual_decision: dict = {"skipped": True}
+    if level == "confirm":
+        try:
+            dual_decision = verify_dual_control(
+                req.dual_control_token,
+                username=current_user.username,
+                operation="batch.execute.high_risk",
+                target=",".join(a.hostname for a in assets),
+            )
+        except DualControlError as exc:
+            record_audit(
+                db,
+                username=current_user.username,
+                module="BATCH",
+                action="BATCH_DUAL_CONTROL_DENIED",
+                target=f"{len(assets)} 台服务器",
+                detail=f"{exc.code}: {exc}",
+                client_ip=ip,
+                status="failed",
+            )
+            raise HTTPException(
+                status_code=exc.http_status, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
 
     # Queue bound (async-pool path only): reject before creating a Job row.
     slot_reserved = False
@@ -202,6 +254,8 @@ def create_and_run_job(
             release_batch_slot()
         raise
 
+    dual_ticket = str(dual_decision.get("ticket_id") or "")
+    dual_note = f"；双人复核={dual_ticket}" if not dual_decision.get("skipped", True) else ""
     try:
         record_audit(
             db,
@@ -209,7 +263,12 @@ def create_and_run_job(
             module="BATCH",
             action="BATCH_DISPATCH",
             target=f"Job#{job.id} ({job.name})",
-            detail=f"下发 {req.execution_type} 至 {len(assets)} 台服务器{'（已二次确认高危命令）' if level == 'confirm' else ''}: {stored_command[:200]}",
+            detail=(
+                f"下发 {req.execution_type} 至 {len(assets)} 台服务器"
+                f"{'（已二次确认高危命令）' if level == 'confirm' else ''}"
+                f"{dual_note}"
+                f"{f'；CR={used_ticket}' if used_ticket else ''}: {stored_command[:200]}"
+            ),
             client_ip=request.client.host if request.client else "127.0.0.1",
         )
         runner = dispatch_batch_job(job.id, slot_reserved=slot_reserved)

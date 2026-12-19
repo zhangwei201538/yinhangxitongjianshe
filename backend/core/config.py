@@ -183,7 +183,7 @@ class Settings:
     # Syslog 接收器：只在 scheduler 进程（OPS_RUN_COLLECTOR=true）启动；本地单进程模式
     # 由 API 进程内的采集生命周期启动。默认关闭，避免无意中暴露 UDP/TCP 端口。
     SYSLOG_ENABLED: bool = _env_bool("OPS_SYSLOG_ENABLED", False)
-    SYSLOG_BIND: str = os.getenv("OPS_SYSLOG_BIND", "0.0.0.0").strip() or "0.0.0.0"
+    SYSLOG_BIND: str = os.getenv("OPS_SYSLOG_BIND", "127.0.0.1").strip() or "127.0.0.1"
     # 默认 5140 而不是 514：容器以非 root 运行，无法绑定特权端口。
     SYSLOG_PORT: int = _env_port("OPS_SYSLOG_PORT", 5140)
     # CIDR 白名单（逗号分隔）；留空时仅接受已纳管资产的 IP。
@@ -257,7 +257,51 @@ class Settings:
 
     # Hardening
     DATA_KEY: str = os.getenv("OPS_DATA_KEY", "").strip()
+    # Multi-key rotation ring: OPS_DATA_KEY is always the primary write key.
+    # OPS_DATA_KEY_PREVIOUS and/or a comma-separated OPS_DATA_KEYS list add
+    # historical decryption keys (primary first; duplicates are removed).
+    DATA_KEY_PREVIOUS: str = os.getenv("OPS_DATA_KEY_PREVIOUS", "").strip()
+    DATA_KEYS: str = os.getenv("OPS_DATA_KEYS", "").strip()
     WS_TICKET_SECONDS: int = int(os.getenv("OPS_WS_TICKET_SECONDS", "30"))
+    # PAM: asciicast v2 Web SSH recordings (redacted before disk) and JIT grants.
+    SSH_RECORDING_DIR: Path = Path(
+        os.getenv("OPS_SSH_RECORDING_DIR", "").strip() or str(DATA_DIR / "recordings" / "ssh")
+    ).expanduser()
+    # Optional two-person control hook. Off by default for existing batch/SSH flows;
+    # when enabled a missing token is rejected and verifier outages fail closed.
+    DUAL_CONTROL_REQUIRED: bool = _env_bool("OPS_DUAL_CONTROL_REQUIRED", False)
+    AAM_DUAL_CONTROL_VERIFY_URL: str = os.getenv("OPS_AAM_DUAL_CONTROL_VERIFY_URL", "").strip()
+    DUAL_CONTROL_TIMEOUT_SECONDS: int = _env_int("OPS_DUAL_CONTROL_TIMEOUT_SECONDS", 5)
+    DUAL_CONTROL_CIRCUIT_FAILURE_THRESHOLD: int = _env_int("OPS_DUAL_CONTROL_CIRCUIT_FAILURE_THRESHOLD", 3)
+    DUAL_CONTROL_CIRCUIT_RECOVERY_SECONDS: int = _env_int("OPS_DUAL_CONTROL_CIRCUIT_RECOVERY_SECONDS", 30)
+    WEBHOOK_CIRCUIT_FAILURE_THRESHOLD: int = _env_int("OPS_WEBHOOK_CIRCUIT_FAILURE_THRESHOLD", 5)
+    WEBHOOK_CIRCUIT_RECOVERY_SECONDS: int = _env_int("OPS_WEBHOOK_CIRCUIT_RECOVERY_SECONDS", 30)
+    # QA admission policy: external scanners absent -> unconfigured (never fabricated passes).
+    QA_GATE_MODE: str = os.getenv("OPS_QA_GATE_MODE", "strict").strip().lower() or "strict"
+    QA_MIN_COVERAGE_PERCENT: float = float(os.getenv("OPS_QA_MIN_COVERAGE_PERCENT", "80"))
+    QA_MIN_AUTOMATION_PASS_RATE: float = float(os.getenv("OPS_QA_MIN_AUTOMATION_PASS_RATE", "95"))
+    QA_MAX_HIGH_VULNERABILITIES: int = int(os.getenv("OPS_QA_MAX_HIGH_VULNERABILITIES", "0"))
+    # Background pipeline execution leases: Redis when configured, local fallback otherwise.
+    PIPELINE_LEASE_TTL_SECONDS: int = _env_int("OPS_PIPELINE_LEASE_TTL_SECONDS", 30)
+    # Enterprise secret providers (stubs report unconfigured until a real client is injected).
+    VAULT_ADDR: str = os.getenv("OPS_VAULT_ADDR", "").strip().rstrip("/")
+    VAULT_TOKEN: str = os.getenv("OPS_VAULT_TOKEN", "").strip()
+    KMS_KEY_ID: str = os.getenv("OPS_KMS_KEY_ID", "").strip()
+    # LDAP/AD directory sync. Disabled by default; optional ldap3 dependency is only needed when enabled.
+    LDAP_ENABLED: bool = _env_bool("OPS_LDAP_ENABLED", False)
+    LDAP_SERVER_URL: str = os.getenv("OPS_LDAP_SERVER_URL", "").strip()
+    LDAP_BASE_DN: str = os.getenv("OPS_LDAP_BASE_DN", "").strip()
+    LDAP_BIND_DN: str = os.getenv("OPS_LDAP_BIND_DN", "").strip()
+    LDAP_BIND_PASSWORD: str = os.getenv("OPS_LDAP_BIND_PASSWORD", "").strip()
+    LDAP_USER_FILTER: str = os.getenv("OPS_LDAP_USER_FILTER", "(objectClass=person)").strip() or "(objectClass=person)"
+    LDAP_USE_SSL: bool = _env_bool("OPS_LDAP_USE_SSL", True)
+    LDAP_SYNC_INTERVAL_SECONDS: int = _env_int("OPS_LDAP_SYNC_INTERVAL_SECONDS", 300, minimum=0)
+    # Obs alert escalation defaults.
+    ALERT_ESCALATION_INTERVAL_SECONDS: int = _env_int("OPS_ALERT_ESCALATION_INTERVAL_SECONDS", 30, minimum=1)
+    # WORM compliance archives (read-only zip + manifest.sha256).
+    COMPLIANCE_ARCHIVE_DIR: Path = Path(
+        os.getenv("OPS_COMPLIANCE_ARCHIVE_DIR", "").strip() or str(DATA_DIR / "compliance_archives")
+    ).expanduser()
     # Periodic full DB revalidation for live WebSockets (cross-worker closure bound).
     WS_REVALIDATE_SECONDS: int = max(1, int(os.getenv("OPS_WS_REVALIDATE_SECONDS", "2")))
     ALLOW_LOCAL_EXEC: bool = _env_bool("OPS_ALLOW_LOCAL_EXEC", False)
@@ -266,6 +310,15 @@ class Settings:
         o.strip() for o in os.getenv("OPS_CORS_ORIGINS", "http://127.0.0.1:8000").split(",") if o.strip()
     ]
     DOCS_ENABLED: bool = _env_bool("OPS_DOCS_ENABLED", True)
+    # Opt-in: when true, business pages receive ``style-src 'self'`` (no inline styles).
+    # Off by default because Mermaid injects inline ``<style>`` / ``style=`` while rendering
+    # (dev-release 应用中心 architecture view, wiki diagrams): under the strict policy the
+    # browser refuses those and the diagrams render unreadable. The switch stays available
+    # for deployments that have replaced Mermaid rendering.
+    CSP_STRICT_STYLE: bool = _env_bool("OPS_CSP_STRICT_STYLE", False)
+    # Strong write-control switch: when true, high-impact batch/infra operations must
+    # present a valid pre-approved CR change ticket even outside a freeze window.
+    REQUIRE_CHANGE_TICKET: bool = _env_bool("OPS_REQUIRE_CHANGE_TICKET", False)
     # Independent scrape credential; ordinary bearer tokens are accepted only from active admins.
     METRICS_ALLOWED_IPS: list = _env_list("OPS_METRICS_ALLOWED_IPS")
     # Outbound notification hardening. Private/loopback targets require exact allowlist entries.
@@ -277,6 +330,14 @@ class Settings:
     ]
     WEBHOOK_TIMEOUT_SECONDS: int = _env_int("OPS_WEBHOOK_TIMEOUT_SECONDS", 5)
     WEBHOOK_MAX_RESPONSE_BYTES: int = _env_int("OPS_WEBHOOK_MAX_RESPONSE_BYTES", 65536)
+    # One-way audit SIEM/webhook export (opt-in; empty URL reports 未配置/待接入).
+    SIEM_WEBHOOK_URL: str = os.getenv("OPS_SIEM_WEBHOOK_URL", "").strip()
+    SIEM_WEBHOOK_TOKEN: str = os.getenv("OPS_SIEM_WEBHOOK_TOKEN", "").strip()
+    SIEM_EXPORT_BATCH_SIZE: int = _env_int("OPS_SIEM_EXPORT_BATCH_SIZE", 100, minimum=1)
+    # Reserve SBOM/image-signature release gate checkpoints. With no provider wired,
+    # evaluation reports ``not_configured`` (未配置/待接入), never a fabricated pass.
+    SUPPLY_CHAIN_GATE_ENABLED: bool = _env_bool("OPS_SUPPLY_CHAIN_GATE_ENABLED", True)
+    SUPPLY_CHAIN_GATE_REQUIRED: bool = _env_bool("OPS_SUPPLY_CHAIN_GATE_REQUIRED", False)
     LOGIN_MAX_FAILURES: int = int(os.getenv("OPS_LOGIN_MAX_FAILURES", "5"))
     # Aggregate per-source-IP budget across all usernames (password-spray defense).
     LOGIN_IP_MAX_FAILURES: int = int(os.getenv("OPS_LOGIN_IP_MAX_FAILURES", "20"))
@@ -308,6 +369,24 @@ class Settings:
             return ""
         # Development/test convenience only; never used after production validation.
         return self.SECRET_KEY
+
+    @staticmethod
+    def _split_key_material(value: object) -> list[str]:
+        if isinstance(value, (list, tuple)):
+            raw_items = [str(item) for item in value]
+        else:
+            raw_items = str(value or "").split(",")
+        return [item.strip() for item in raw_items if item and item.strip()]
+
+    def effective_data_keys(self) -> list[str]:
+        """Ordered MultiFernet ring: primary write key first, then historical keys."""
+        candidates: list[str] = []
+        primary = self.effective_data_key()
+        if primary:
+            candidates.append(primary)
+        candidates.extend(self._split_key_material(self.DATA_KEYS))
+        candidates.extend(self._split_key_material(self.DATA_KEY_PREVIOUS))
+        return list(dict.fromkeys(candidates))
 
     # PaaS / GitOps 集成（Gitea + Gitea Actions + Coolify + Traefik）
     GITEA_URL: str = os.getenv("OPS_GITEA_URL", "").strip().rstrip("/")
@@ -384,6 +463,9 @@ class Settings:
             warns.append("OPS_SECRET_KEY 缺失、过短或仍为公开占位值")
         if self.data_key_is_default():
             warns.append("OPS_DATA_KEY 缺失、过短或仍为公开占位值")
+        for index, key in enumerate(self.effective_data_keys()[1:], start=1):
+            if _weak_secret(key):
+                warns.append(f"OPS_DATA_KEYS/OPS_DATA_KEY_PREVIOUS 第 {index} 个历史解密密钥过短或为占位值")
         if self.DEFAULT_ADMIN_PASS and not password_is_strong(self.DEFAULT_ADMIN_PASS):
             warns.append("OPS_ADMIN_PASS 为弱口令/占位值")
         if "*" in self.CORS_ORIGINS:
@@ -398,6 +480,11 @@ class Settings:
             warns.append("OPS_METRICS_TOKEN 未配置：/metrics 将拒绝所有抓取请求")
         if not self.REDIS_URL:
             warns.append("OPS_REDIS_URL 未配置：WS 票据防重放/登录限流/令牌吊销降级为进程内状态，多 Worker 不安全")
+        if self.is_production() and not self.CSP_STRICT_STYLE:
+            warns.append(
+                "OPS_CSP_STRICT_STYLE=false：业务页面 CSP 的 style-src 仍含 'unsafe-inline'"
+                "（Mermaid 架构图渲染时注入内联样式，改造完成前保持 false）"
+            )
         if self.REGISTRY_MODE_RAW not in ("simulation", "harbor"):
             warns.append(f"OPS_REGISTRY_MODE={self.REGISTRY_MODE_RAW!r} 非法，已回退为 simulation")
         if self.REGISTRY_MODE == "harbor" and not self.REGISTRY_ALLOWED_HOSTS:
@@ -415,6 +502,11 @@ class Settings:
             warns.append(
                 f"OPS_SYSLOG_ENABLED=true：scheduler 将监听 {self.SYSLOG_BIND}:{self.SYSLOG_PORT} (UDP/TCP)，"
                 "请确认 OPS_SYSLOG_ALLOWED_CIDRS 与网络防火墙已按最小范围配置"
+            )
+        if self.SYSLOG_BIND in {"0.0.0.0", "::", "[::]"} and not self.SYSLOG_ALLOWED_CIDRS:
+            warns.append(
+                "OPS_SYSLOG_BIND 绑定所有网卡且 OPS_SYSLOG_ALLOWED_CIDRS 为空：仅按已纳管资产 IP 限制；"
+                "生产环境必须限制来源 CIDR/防火墙或改为 127.0.0.1"
             )
         if self.AAM_ENABLED and not self.AAM_REQUIRED:
             warns.append(

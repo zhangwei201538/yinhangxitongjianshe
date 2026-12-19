@@ -33,6 +33,13 @@ logger = logging.getLogger("uvicorn.error")
 _SEED_PROCESS_LOCK = threading.RLock()
 
 
+def _safe_load_avg(default: float = 0.8) -> float:
+    try:
+        return round(psutil.getloadavg()[0], 2) if hasattr(psutil, "getloadavg") else default
+    except (OSError, RuntimeError, AttributeError):
+        return default
+
+
 @contextmanager
 def _acquire_seed_lock(db: Session):
     """Serialize first-start seeding across threads/processes.
@@ -175,7 +182,7 @@ def _seed_initial_data_unlocked(db: Session):
                 "disk_io_mbps": 18.4,
                 "net_in_kbps": 1420.5,
                 "net_out_kbps": 980.2,
-                "load_avg": round(psutil.getloadavg()[0], 2) if hasattr(psutil, "getloadavg") else 0.8,
+                "load_avg": _safe_load_avg(0.8),
                 "services_json": json.dumps({"aether-api": "up", "prometheus-exporter": "up", "audit-engine": "up"}),
                 "description": "当前宿主机实时采集节点（Psutil 真实硬件指标 + 本地安全 PTY 终端）",
             },

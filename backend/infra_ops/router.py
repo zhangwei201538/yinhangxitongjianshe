@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import socket
+from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -15,6 +16,18 @@ from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator
 from backend.core.time_utils import utc_iso_z, utc_now
+from backend.infra_ops.change_control import (
+    ChangeControlError,
+    create_change_ticket,
+    create_change_window,
+    disable_change_window,
+    enforce_change_control,
+    list_change_tickets,
+    list_change_windows,
+    revoke_change_ticket,
+    ticket_to_dict,
+    window_to_dict,
+)
 from backend.models.infra_ops import (
     DrDrill,
     HostInspection,
@@ -30,7 +43,12 @@ router = APIRouter(prefix="/infra", tags=["基础设施与运维中心 (bank-inf
 
 HOST_STATUSES = {"online", "degraded", "offline"}
 KEY_STATES = {"trusted", "pending", "expired"}
-TOFU_POLICIES = {"record", "auto", "reject"}
+# ``auto`` is explicitly retired: a first-seen key may never be trusted without
+# an administrator explicitly confirming its fingerprint.
+TOFU_POLICIES = {"record", "reject"}
+TOFU_AUTO_FORBIDDEN_DETAIL = (
+    "TOFU 策略 auto 已废止：禁止无人工确认的首次信任，请使用 reject 或 record 并由管理员显式确认指纹"
+)
 ENVIRONMENTS = {"生产", "预发", "灾备", "开发"}
 POLICY_KINDS = {"network", "gateway"}
 POLICY_ACTIONS = {"allow", "deny"}
@@ -59,7 +77,16 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "127.0.0.1"
 
 
-def _audit(db: Session, user: User, request: Request, action: str, target: str, detail: str = "") -> None:
+def _audit(
+    db: Session,
+    user: User,
+    request: Request,
+    action: str,
+    target: str,
+    detail: str = "",
+    *,
+    status: str = "success",
+) -> None:
     record_audit(
         db,
         username=user.username,
@@ -68,7 +95,42 @@ def _audit(db: Session, user: User, request: Request, action: str, target: str, 
         target=target,
         detail=detail,
         client_ip=_client_ip(request),
+        status=status,
     )
+
+
+def _model_data(payload: BaseModel, *, exclude_unset: bool = False) -> dict:
+    return payload.model_dump(exclude={"change_ticket"}, exclude_unset=exclude_unset)
+
+
+def _require_change_control(
+    db: Session,
+    request: Request,
+    user: User,
+    *,
+    operation: str,
+    ticket: Optional[str] = None,
+    payload: Optional[BaseModel] = None,
+) -> Optional[str]:
+    supplied = ticket
+    if supplied is None and payload is not None:
+        supplied = getattr(payload, "change_ticket", None)
+    if supplied is None:
+        supplied = request.headers.get("x-change-ticket")
+    try:
+        return enforce_change_control(
+            db,
+            username=user.username,
+            client_ip=_client_ip(request),
+            operation=operation,
+            scope="infra",
+            ticket_no=supplied,
+        )
+    except ChangeControlError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
 
 
 def _infra_data_source(db: Session, host_total: int, host_online: int) -> tuple[str, bool]:
@@ -127,6 +189,10 @@ def _loads(raw: Optional[str], fallback: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
+class ChangeControlled(BaseModel):
+    change_ticket: Optional[str] = Field(None, max_length=64)
+
+
 class ClusterCreate(BaseModel):
     code: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     name: str = Field(..., min_length=2, max_length=128)
@@ -134,7 +200,7 @@ class ClusterCreate(BaseModel):
     region: str = Field("张江 / 亦庄", max_length=64)
 
 
-class HostCreate(BaseModel):
+class HostCreate(ChangeControlled):
     cluster_id: int
     hostname: str = Field(..., min_length=2, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
     role: str = Field("应用节点", max_length=64)
@@ -142,7 +208,7 @@ class HostCreate(BaseModel):
     port: int = Field(22, ge=1, le=65535)
     ssh_user: str = Field("ops", max_length=64)
     conn_timeout: int = Field(10, ge=1, le=120)
-    tofu_policy: str = Field("record", max_length=32)
+    tofu_policy: str = Field("reject", max_length=32)
     idc: str = Field("张江", max_length=64)
     env: str = Field("生产", max_length=32)
     spec: str = Field("", max_length=64)
@@ -153,7 +219,7 @@ class HostCreate(BaseModel):
     status: str = Field("online", max_length=32)
 
 
-class HostUpdate(BaseModel):
+class HostUpdate(ChangeControlled):
     role: Optional[str] = Field(None, max_length=64)
     ip: Optional[str] = Field(None, min_length=3, max_length=64)
     port: Optional[int] = Field(None, ge=1, le=65535)
@@ -179,7 +245,7 @@ class InspectBatchRequest(BaseModel):
     live_probe: bool = False
 
 
-class DrillCreate(BaseModel):
+class DrillCreate(ChangeControlled):
     cluster_id: int
     name: str = Field(..., min_length=2, max_length=160)
     mode: str = Field("switchover", pattern=r"^(switchover|failback)$")
@@ -189,7 +255,7 @@ class DrillCreate(BaseModel):
     note: str = Field("", max_length=4000)
 
 
-class MiddlewareParamCreate(BaseModel):
+class MiddlewareParamCreate(ChangeControlled):
     cluster_id: int
     component: str = Field(..., min_length=1, max_length=64)
     instance: str = Field("", max_length=128)
@@ -201,7 +267,7 @@ class MiddlewareParamCreate(BaseModel):
     description: str = Field("", max_length=512)
 
 
-class MiddlewareParamUpdate(BaseModel):
+class MiddlewareParamUpdate(ChangeControlled):
     instance: Optional[str] = Field(None, max_length=128)
     env: Optional[str] = None
     param_value: Optional[str] = Field(None, min_length=1, max_length=512)
@@ -210,7 +276,7 @@ class MiddlewareParamUpdate(BaseModel):
     description: Optional[str] = Field(None, max_length=512)
 
 
-class NetworkPolicyCreate(BaseModel):
+class NetworkPolicyCreate(ChangeControlled):
     cluster_id: int
     name: str = Field(..., min_length=2, max_length=128)
     kind: str = Field("network", max_length=32)
@@ -225,7 +291,7 @@ class NetworkPolicyCreate(BaseModel):
     description: str = Field("", max_length=512)
 
 
-class NetworkPolicyUpdate(BaseModel):
+class NetworkPolicyUpdate(ChangeControlled):
     name: Optional[str] = Field(None, min_length=2, max_length=128)
     kind: Optional[str] = None
     source: Optional[str] = Field(None, max_length=128)
@@ -237,6 +303,23 @@ class NetworkPolicyUpdate(BaseModel):
     tls_mode: Optional[str] = Field(None, max_length=64)
     enabled: Optional[bool] = None
     description: Optional[str] = Field(None, max_length=512)
+
+
+class ChangeWindowCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    reason: str = Field("", max_length=2000)
+    scope: str = Field("all", pattern=r"^(all|batch|infra)$")
+    starts_at: datetime
+    ends_at: datetime
+
+
+class ChangeTicketCreate(BaseModel):
+    ticket_no: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]+$")
+    title: str = Field(..., min_length=1, max_length=200)
+    scope: str = Field("all", pattern=r"^(all|batch|infra)$")
+    valid_from: datetime
+    valid_until: datetime
+    note: str = Field("", max_length=1000)
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +349,7 @@ def _serialize_host(host: InfraHost) -> dict:
         "port": host.port,
         "ssh_user": host.ssh_user or "",
         "conn_timeout": host.conn_timeout,
-        "tofu_policy": host.tofu_policy or "record",
+        "tofu_policy": host.tofu_policy or "reject",
         "idc": host.idc or "",
         "env": host.env or "",
         "spec": host.spec or "",
@@ -474,6 +557,7 @@ def create_host(
     db: Session = Depends(get_db),
     user: User = Depends(require_operator),
 ):
+    _require_change_control(db, request, user, operation="infra.host.create", payload=payload)
     _get_cluster(db, payload.cluster_id)
     if db.query(InfraHost).filter(InfraHost.hostname == payload.hostname).first() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="主机名已存在")
@@ -481,11 +565,22 @@ def create_host(
         raise HTTPException(status_code=400, detail="主机状态不合法")
     if payload.key_state not in KEY_STATES:
         raise HTTPException(status_code=400, detail="SSH 密钥状态不合法")
+    if payload.tofu_policy == "auto":
+        _audit(
+            db,
+            user,
+            request,
+            "TOFU_POLICY_AUTO_FORBIDDEN",
+            payload.hostname,
+            "拒绝创建主机：tofu_policy=auto 已废止，首次信任必须由管理员显式确认指纹",
+            status="failed",
+        )
+        raise HTTPException(status_code=400, detail=TOFU_AUTO_FORBIDDEN_DETAIL)
     if payload.tofu_policy not in TOFU_POLICIES:
         raise HTTPException(status_code=400, detail="TOFU 策略不合法")
     if payload.env not in ENVIRONMENTS:
         raise HTTPException(status_code=400, detail="环境取值不合法")
-    row = InfraHost(**payload.model_dump())
+    row = InfraHost(**_model_data(payload))
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -504,11 +599,25 @@ def update_host(
     row = db.get(InfraHost, host_id)
     if row is None:
         raise HTTPException(status_code=404, detail="主机不存在")
-    data = payload.model_dump(exclude_unset=True)
+    _require_change_control(
+        db, request, user, operation=f"infra.host.update:{host_id}", payload=payload
+    )
+    data = _model_data(payload, exclude_unset=True)
     if "status" in data and data["status"] not in HOST_STATUSES:
         raise HTTPException(status_code=400, detail="主机状态不合法")
     if "key_state" in data and data["key_state"] not in KEY_STATES:
         raise HTTPException(status_code=400, detail="SSH 密钥状态不合法")
+    if data.get("tofu_policy") == "auto":
+        _audit(
+            db,
+            user,
+            request,
+            "TOFU_POLICY_AUTO_FORBIDDEN",
+            row.hostname,
+            "拒绝更新主机：tofu_policy=auto 已废止，首次信任必须由管理员显式确认指纹",
+            status="failed",
+        )
+        raise HTTPException(status_code=400, detail=TOFU_AUTO_FORBIDDEN_DETAIL)
     if "tofu_policy" in data and data["tofu_policy"] not in TOFU_POLICIES:
         raise HTTPException(status_code=400, detail="TOFU 策略不合法")
     if "env" in data and data["env"] not in ENVIRONMENTS:
@@ -527,12 +636,16 @@ def update_host(
 def delete_host(
     host_id: int,
     request: Request,
+    change_ticket: Optional[str] = Query(None, max_length=64),
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
     row = db.get(InfraHost, host_id)
     if row is None:
         raise HTTPException(status_code=404, detail="主机不存在")
+    _require_change_control(
+        db, request, user, operation=f"infra.host.delete:{host_id}", ticket=change_ticket
+    )
     hostname = row.hostname
     db.delete(row)
     db.commit()
@@ -698,6 +811,7 @@ def create_drill(
     user: User = Depends(require_operator),
 ):
     _get_cluster(db, payload.cluster_id)
+    _require_change_control(db, request, user, operation="infra.dr_drill.create", payload=payload)
     steps = [s.strip() for s in (payload.steps or DEFAULT_DRILL_STEPS) if s and s.strip()][:20]
     if not steps:
         steps = list(DEFAULT_DRILL_STEPS)
@@ -730,6 +844,7 @@ def create_drill(
 def execute_drill(
     drill_id: int,
     request: Request,
+    change_ticket: Optional[str] = Query(None, max_length=64),
     db: Session = Depends(get_db),
     user: User = Depends(require_operator),
 ):
@@ -738,6 +853,9 @@ def execute_drill(
         raise HTTPException(status_code=404, detail="演练记录不存在")
     if row.status not in ("planned", "failed"):
         raise HTTPException(status_code=409, detail=f"当前状态 {row.status} 不允许执行切换")
+    _require_change_control(
+        db, request, user, operation=f"infra.dr_drill.execute:{drill_id}", ticket=change_ticket
+    )
     now = utc_now()
     steps = _loads(row.steps_json, [])
     if not steps:
@@ -775,6 +893,7 @@ def execute_drill(
 def rollback_drill(
     drill_id: int,
     request: Request,
+    change_ticket: Optional[str] = Query(None, max_length=64),
     db: Session = Depends(get_db),
     user: User = Depends(require_operator),
 ):
@@ -783,6 +902,9 @@ def rollback_drill(
         raise HTTPException(status_code=404, detail="演练记录不存在")
     if row.status != "completed":
         raise HTTPException(status_code=409, detail="仅已完成的演练可执行回切")
+    _require_change_control(
+        db, request, user, operation=f"infra.dr_drill.rollback:{drill_id}", ticket=change_ticket
+    )
     steps = _loads(row.steps_json, [])
     steps.append(
         {
@@ -850,6 +972,7 @@ def create_param(
     user: User = Depends(require_operator),
 ):
     _get_cluster(db, payload.cluster_id)
+    _require_change_control(db, request, user, operation="infra.middleware_param.create", payload=payload)
     if payload.env not in ENVIRONMENTS:
         raise HTTPException(status_code=400, detail="环境取值不合法")
     if payload.risk_level not in RISK_LEVELS:
@@ -868,7 +991,7 @@ def create_param(
     )
     if duplicate is not None:
         raise HTTPException(status_code=409, detail="该实例与环境下的同名中间件参数已存在")
-    data = payload.model_dump()
+    data = _model_data(payload)
     data["param_value"] = value
     row = MiddlewareParam(**data, updated_by=user.username)
     db.add(row)
@@ -896,7 +1019,10 @@ def update_param(
     row = db.get(MiddlewareParam, param_id)
     if row is None:
         raise HTTPException(status_code=404, detail="中间件参数不存在")
-    data = payload.model_dump(exclude_unset=True)
+    _require_change_control(
+        db, request, user, operation=f"infra.middleware_param.update:{param_id}", payload=payload
+    )
+    data = _model_data(payload, exclude_unset=True)
     if "env" in data and data["env"] not in ENVIRONMENTS:
         raise HTTPException(status_code=400, detail="环境取值不合法")
     if "risk_level" in data and data["risk_level"] not in RISK_LEVELS:
@@ -926,12 +1052,16 @@ def update_param(
 def delete_param(
     param_id: int,
     request: Request,
+    change_ticket: Optional[str] = Query(None, max_length=64),
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
     row = db.get(MiddlewareParam, param_id)
     if row is None:
         raise HTTPException(status_code=404, detail="中间件参数不存在")
+    _require_change_control(
+        db, request, user, operation=f"infra.middleware_param.delete:{param_id}", ticket=change_ticket
+    )
     target = f"{row.component}/{row.instance}/{row.param_key}"
     db.delete(row)
     db.commit()
@@ -981,7 +1111,8 @@ def create_policy(
     user: User = Depends(require_operator),
 ):
     _get_cluster(db, payload.cluster_id)
-    data = payload.model_dump()
+    _require_change_control(db, request, user, operation="infra.network_policy.create", payload=payload)
+    data = _model_data(payload)
     _validate_policy_fields(data)
     row = NetworkPolicy(**data, updated_by=user.username)
     db.add(row)
@@ -1009,7 +1140,10 @@ def update_policy(
     row = db.get(NetworkPolicy, policy_id)
     if row is None:
         raise HTTPException(status_code=404, detail="网络/网关策略不存在")
-    data = payload.model_dump(exclude_unset=True)
+    _require_change_control(
+        db, request, user, operation=f"infra.network_policy.update:{policy_id}", payload=payload
+    )
+    data = _model_data(payload, exclude_unset=True)
     _validate_policy_fields(data, row)
     for key, value in data.items():
         if value is None:
@@ -1028,14 +1162,139 @@ def update_policy(
 def delete_policy(
     policy_id: int,
     request: Request,
+    change_ticket: Optional[str] = Query(None, max_length=64),
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
     row = db.get(NetworkPolicy, policy_id)
     if row is None:
         raise HTTPException(status_code=404, detail="网络/网关策略不存在")
+    _require_change_control(
+        db, request, user, operation=f"infra.network_policy.delete:{policy_id}", ticket=change_ticket
+    )
     name = row.name
     db.delete(row)
     db.commit()
     _audit(db, user, request, "DELETE_NETWORK_POLICY", name, "删除网络/网关策略")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Change freeze windows & CR tickets
+# ---------------------------------------------------------------------------
+
+
+@router.get("/change-windows")
+def list_change_window_rows(
+    scope: Optional[str] = Query(None, pattern=r"^(all|batch|infra)$"),
+    active_only: bool = Query(False),
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    now = utc_now()
+    rows = list_change_windows(db, scope=scope, active_only=active_only, now=now)
+    return {"items": [window_to_dict(row, now=now) for row in rows]}
+
+
+@router.post("/change-windows", status_code=status.HTTP_201_CREATED)
+def create_change_window_row(
+    payload: ChangeWindowCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    try:
+        row = create_change_window(
+            db,
+            name=payload.name,
+            reason=payload.reason,
+            scope=payload.scope,
+            starts_at=payload.starts_at,
+            ends_at=payload.ends_at,
+            created_by=user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    item = window_to_dict(row)
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_CHANGE_WINDOW",
+        f"{item['name']}#{item['id']}",
+        f"创建封网冻结窗口 scope={item['scope']} {item['starts_at']} → {item['ends_at']}",
+    )
+    return {"item": item}
+
+
+@router.post("/change-windows/{window_id}/disable")
+def disable_change_window_row(
+    window_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    row = disable_change_window(db, window_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="封网冻结窗口不存在")
+    item = window_to_dict(row)
+    _audit(db, user, request, "DISABLE_CHANGE_WINDOW", f"{item['name']}#{window_id}", "解除封网冻结窗口")
+    return {"item": item}
+
+
+@router.get("/change-tickets")
+def list_change_ticket_rows(
+    scope: Optional[str] = Query(None, pattern=r"^(all|batch|infra)$"),
+    status_filter: Optional[str] = Query(None, alias="status", pattern=r"^(approved|revoked|closed)$"),
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    rows = list_change_tickets(db, scope=scope, status=status_filter)
+    return {"items": [ticket_to_dict(row) for row in rows]}
+
+
+@router.post("/change-tickets", status_code=status.HTTP_201_CREATED)
+def create_change_ticket_row(
+    payload: ChangeTicketCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    try:
+        row = create_change_ticket(
+            db,
+            ticket_no=payload.ticket_no,
+            title=payload.title,
+            scope=payload.scope,
+            valid_from=payload.valid_from,
+            valid_until=payload.valid_until,
+            note=payload.note,
+            created_by=user.username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    item = ticket_to_dict(row)
+    _audit(
+        db,
+        user,
+        request,
+        "CREATE_CHANGE_TICKET",
+        item["ticket_no"],
+        f"登记经审批 CR 变更单 scope={item['scope']} 有效期 {item['valid_from']} → {item['valid_until']}",
+    )
+    return {"item": item}
+
+
+@router.post("/change-tickets/{ticket_id}/revoke")
+def revoke_change_ticket_row(
+    ticket_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    row = revoke_change_ticket(db, ticket_id, revoked_by=user.username)
+    if row is None:
+        raise HTTPException(status_code=404, detail="CR 变更单不存在")
+    item = ticket_to_dict(row)
+    _audit(db, user, request, "REVOKE_CHANGE_TICKET", item["ticket_no"], "撤销 CR 变更单豁免资格")
+    return {"item": item}

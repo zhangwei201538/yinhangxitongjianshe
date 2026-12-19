@@ -1,4 +1,4 @@
-﻿from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text
 
 from backend.core import migrations
 from backend.core.migrations import add_column_if_missing, column_exists, run_migrations
@@ -158,3 +158,17 @@ def test_audit_logs_app_id_migration_is_idempotent():
     # Running the step again on an already-migrated table is a no-op, not an error.
     with eng.begin() as c:
         migrations._m018_audit_logs_app_id(c)
+
+
+def test_change_freeze_window_migration_is_idempotent():
+    eng = _engine()
+    _prepare(eng)
+    versions = run_migrations(eng)
+    assert 24 in versions
+    with eng.connect() as c:
+        assert migrations.inspect(c).has_table("change_freeze_windows")
+        cols = {col["name"] for col in migrations.inspect(c).get_columns("change_freeze_windows")}
+        assert {"name", "reason", "application", "starts_at", "ends_at", "enabled", "created_by"} <= cols
+    # Re-running the step on an already-migrated schema is a no-op.
+    with eng.begin() as c:
+        migrations._m024_change_freeze_windows(c)

@@ -1,5 +1,5 @@
 """Data models for the standalone Observability & Collaboration Center."""
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from backend.core.database import Base
@@ -79,6 +79,7 @@ class ObsOncallShift(Base):
     day_label = Column(String(16), default="")
     primary_name = Column(String(64), nullable=False)
     secondary_name = Column(String(64), default="")
+    manager_name = Column(String(64), nullable=False, default="", server_default="")
     phone_masked = Column(String(32), default="")
     shift_range = Column(String(64), default="09:00 – 次日 09:00")
     changed = Column(Boolean, default=False)
@@ -169,3 +170,39 @@ class ObsWikiDoc(Base):
     created_by = Column(String(64), default="")
     created_at = Column(DateTime, default=utc_now, index=True)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ObsAlertEscalationPolicy(Base):
+    __tablename__ = "obs_alert_escalation_policies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(160), unique=True, nullable=False)
+    severity = Column(String(24), nullable=False, default="critical", index=True)
+    ack_timeout_seconds = Column(Integer, nullable=False, default=300)
+    notify_secondary = Column(Boolean, nullable=False, default=True)
+    notify_manager = Column(Boolean, nullable=False, default=True)
+    secondary_target = Column(String(64), nullable=False, default="")
+    manager_target = Column(String(64), nullable=False, default="")
+    enabled = Column(Boolean, nullable=False, default=True, index=True)
+    created_by = Column(String(64), nullable=False, default="")
+    created_at = Column(DateTime, default=utc_now, index=True)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class ObsAlertEscalationEvent(Base):
+    __tablename__ = "obs_alert_escalation_events"
+    __table_args__ = (
+        UniqueConstraint("source_type", "source_id", "policy_id", "stage", name="uq_obs_escalation_notice"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    source_type = Column(String(24), nullable=False, index=True)  # alert / incident
+    source_id = Column(Integer, nullable=False, index=True)
+    policy_id = Column(
+        Integer, ForeignKey("obs_alert_escalation_policies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stage = Column(String(24), nullable=False)  # secondary / manager
+    notified_to = Column(String(128), nullable=False)
+    channel = Column(String(24), nullable=False, default="in_app")
+    detail = Column(String(1000), nullable=False, default="")
+    created_at = Column(DateTime, default=utc_now, index=True)

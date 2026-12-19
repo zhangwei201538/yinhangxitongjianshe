@@ -190,7 +190,10 @@ def _collect_local_host_metrics() -> dict:
     cpu = round(psutil.cpu_percent(interval=None), 1)
     mem = round(psutil.virtual_memory().percent, 1)
     disk = round(psutil.disk_usage("/").percent, 1)
-    load = round(psutil.getloadavg()[0], 2) if hasattr(psutil, "getloadavg") else 0.5
+    try:
+        load = round(psutil.getloadavg()[0], 2) if hasattr(psutil, "getloadavg") else 0.5
+    except (OSError, RuntimeError, AttributeError):
+        load = 0.5
 
     return {
         "cpu_usage": cpu,

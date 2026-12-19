@@ -210,7 +210,9 @@ class RedisStateStore:
         """Atomically GET+DEL. Falls back to a Lua script when GETDEL is unavailable."""
         try:
             value = self._client.getdel(key)
-            return value
+            if isinstance(value, bytes):
+                return value.decode("utf-8", errors="replace")
+            return value if isinstance(value, str) else None
         except AttributeError:
             script = "local v=redis.call('GET',KEYS[1]); if v then redis.call('DEL',KEYS[1]) end; return v"
             return self._run("eval", script, 1, key)

@@ -611,10 +611,14 @@ def test_obs_app_mounts_legacy_routes_and_hosts_own_spa(tmp_path):
         assert idx.status_code == 200 and idx.headers["cache-control"] == "no-cache"
         missing = client.get("/static/assets/does-not-exist.js", headers={"Accept-Encoding": "gzip"})
         assert missing.status_code == 404 and "immutable" not in missing.headers.get("cache-control", "")
-        for path in ("/api/v1/unknown-endpoint", "/ws/unknown", "/oauth/unknown", "/.well-known/unknown", "/metrics"):
+        for path in ("/api/v1/unknown-endpoint", "/ws/unknown", "/oauth/unknown", "/.well-known/unknown"):
             resp = client.get(path)
             assert resp.status_code == 404, (path, resp.status_code)
             assert 'id="app"' not in resp.text
+        # /metrics is a real authenticated endpoint, never swallowed by the SPA fallback.
+        metrics = client.get("/metrics")
+        assert metrics.status_code in {401, 403}
+        assert 'id="app"' not in metrics.text
         # Log WebSocket route is mounted at /api/v1/observability/ws/logs.
         ws_paths = set()
         for route in app.routes:

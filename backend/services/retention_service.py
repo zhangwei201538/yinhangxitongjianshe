@@ -1,4 +1,5 @@
 """Data retention: bounds time-series, log and audit tables so the DB cannot grow without limit."""
+import logging
 from datetime import timedelta
 from typing import Dict
 
@@ -8,6 +9,8 @@ from sqlalchemy.orm import Session
 from backend.core.config import settings
 from backend.core.time_utils import utc_now
 from backend.models.models import AlertEvent, AuditLog, BatchJob, BatchJobResult, MetricSnapshot, SystemLog
+
+logger = logging.getLogger("uvicorn.error")
 
 
 def _keep_newest_ids(db: Session, model, keep: int, group_col=None) -> int:
@@ -39,7 +42,10 @@ def _keep_newest_ids(db: Session, model, keep: int, group_col=None) -> int:
 def purge_old_data(db: Session) -> Dict[str, int]:
     """Apply retention policy; safe to call repeatedly.
 
-    Audit log deletion only happens when OPS_AUDIT_RETENTION_DAYS > 0 (0 disables).
+    Legacy unhashed audit rows are deleted when OPS_AUDIT_RETENTION_DAYS > 0 (0 disables).
+    Rows already enrolled in the tamper-evident hash chain (entry_hash IS NOT NULL) are
+    never deleted here: removing a middle row would permanently break prev_hash linkage.
+    They require an explicit archive/checkpoint procedure with an anchor record.
     Alert deletion only removes already-resolved events; batch deletion only removes
     terminal jobs (pending/running jobs are never deleted).
     """
@@ -53,7 +59,21 @@ def purge_old_data(db: Session) -> Dict[str, int]:
     }
     if settings.AUDIT_RETENTION_DAYS > 0:
         cutoff = now - timedelta(days=settings.AUDIT_RETENTION_DAYS)
-        result["audit_logs"] = db.query(AuditLog).filter(AuditLog.created_at < cutoff).delete(synchronize_session=False)
+        protected = (
+            db.query(AuditLog.id)
+            .filter(AuditLog.created_at < cutoff, AuditLog.entry_hash.isnot(None))
+            .count()
+        )
+        if protected:
+            logger.warning(
+                "[AUDIT] 保留策略跳过 %s 条已纳入哈希链的过期审计记录；请先执行带锚点的归档流程",
+                protected,
+            )
+        result["audit_logs"] = (
+            db.query(AuditLog)
+            .filter(AuditLog.created_at < cutoff, AuditLog.entry_hash.is_(None))
+            .delete(synchronize_session=False)
+        )
     if settings.ALERT_EVENT_RETENTION_DAYS > 0:
         cutoff = now - timedelta(days=settings.ALERT_EVENT_RETENTION_DAYS)
         result["alert_events"] = (

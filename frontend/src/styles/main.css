@@ -774,3 +774,85 @@ table caption {
     transition: none !important;
   }
 }
+
+/* CSP-safe ECharts tooltip classes (A-17) */
+.chart-tip-title {
+  font-weight: 600;
+}
+
+.chart-tip-title.is-light,
+.chart-tip-hint.is-light,
+.chart-tip-value.is-light {
+  color: var(--color-brand, #16528e);
+}
+
+.chart-tip-title.is-dark,
+.chart-tip-hint.is-dark,
+.chart-tip-value.is-dark {
+  color: var(--color-accent, #d08a52);
+}
+
+.chart-tip-hint {
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+/* CSP-safe global error fallback classes (A-17) */
+.global-error-fallback {
+  position: fixed;
+  right: 16px;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 9999;
+  max-width: min(420px, calc(100vw - 32px));
+  background: var(--color-surface, #fff);
+  border: 1px solid #b91c1c;
+  border-left: 4px solid #b91c1c;
+  border-radius: 8px;
+  padding: 12px 14px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  font-family: var(--font-sans, sans-serif);
+  color: var(--color-text-strong, #111827);
+}
+
+.global-error-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.global-error-desc {
+  font-size: 12px;
+  color: var(--color-muted, #4b5563);
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+
+.global-error-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.global-error-btn {
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border, #d1d5db);
+  border-radius: 4px;
+  background: var(--color-surface-raised, #f9fafb);
+  color: var(--color-text, #111827);
+  cursor: pointer;
+}
+
+.global-error-btn.is-primary {
+  border-color: #b91c1c;
+  background: #b91c1c;
+  color: #fff;
+}
+
+.global-error-btn.is-close {
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--color-muted, #6b7280);
+  margin-left: auto;
+}

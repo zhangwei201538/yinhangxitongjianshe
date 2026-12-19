@@ -1234,6 +1234,253 @@
   align-items: start;
 }
 
+/* ---- CSP-safe compliance & layout helpers (A-9) ---- */
+.bank-alert-banner {
+  border-left: 4px solid #b91c1c;
+  margin-bottom: 16px;
+}
+.bank-alert-banner.is-compact {
+  margin-bottom: 12px;
+}
+.bank-alert-banner.is-flex {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.bank-alert-banner.is-warning {
+  border-left-color: #b45309;
+  background: #fffbeb;
+}
+.bank-alert-desc {
+  margin: 4px 0 0;
+}
+.bank-card-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bank-card-row.is-loose {
+  gap: 24px;
+}
+.bank-card-row.is-tight {
+  gap: 8px;
+}
+.bank-card-row.is-baseline {
+  align-items: baseline;
+  font-size: 12px;
+}
+.bank-card-title-reset {
+  margin: 0;
+}
+.bank-text-danger {
+  color: #b91c1c;
+}
+.bank-text-right {
+  text-align: right;
+}
+.bank-text-lead {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.bank-text-xs {
+  font-size: 12px;
+}
+.bank-font-sans {
+  font-family: var(--b-sans);
+}
+.bank-font-mono {
+  font-family: var(--b-mono);
+}
+.bank-align-end {
+  align-self: end;
+}
+.bank-justify-end {
+  justify-content: flex-end;
+}
+.bank-flex-1 {
+  flex: 1;
+}
+.bank-flex-grow-input {
+  flex: 1;
+  min-width: 180px;
+  width: auto;
+}
+.bank-flex-grow-sm {
+  flex: 1;
+  min-width: 120px;
+  width: auto;
+}
+.bank-mt-8 {
+  margin-top: 8px;
+}
+.bank-mt-10 {
+  margin-top: 10px;
+}
+.bank-mt-12 {
+  margin-top: 12px;
+}
+.bank-mt-14 {
+  margin-top: 14px;
+}
+.bank-mb-10 {
+  margin-bottom: 10px;
+}
+.bank-mb-12 {
+  margin-bottom: 12px;
+}
+.bank-mb-14 {
+  margin-bottom: 14px;
+}
+.bank-mr-5 {
+  margin-right: 5px;
+}
+.bank-pb-8 {
+  padding-bottom: 8px;
+}
+.bank-pb-10 {
+  padding-bottom: 10px;
+}
+.bank-max-w-480 {
+  max-width: 480px;
+}
+.bank-w-auto-sm {
+  width: auto;
+  min-height: 28px;
+}
+.bank-w-110-sm {
+  width: 110px;
+  min-height: 32px;
+}
+.bank-w-118 {
+  width: 118px;
+}
+.bank-w-130 {
+  width: 130px;
+}
+.bank-w-140 {
+  width: 140px;
+}
+.bank-w-150 {
+  width: 150px;
+}
+.bank-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.bank-stack-4 {
+  margin-top: 10px;
+  display: grid;
+  gap: 4px;
+}
+.bank-tag-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.bank-sub-box {
+  border: 1px solid var(--b-line-soft);
+  padding: 12px;
+  margin-bottom: 10px;
+}
+.bank-card-accent-top {
+  border-top: 3px solid var(--b-red);
+}
+.bank-bar-top-sep {
+  border-bottom: 0;
+  border-top: 1px solid var(--b-line-soft);
+}
+.bank-cursor-pointer {
+  cursor: pointer;
+}
+.bank-toolbar-spread {
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.bank-drill-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.bank-ov-v-lg {
+  font-size: 38px;
+}
+.bank-ov-v-md {
+  font-size: 21px;
+}
+.bank-kv-row-wrap {
+  display: flex;
+  gap: 22px;
+  flex-wrap: wrap;
+}
+.bank-kv-val-serif {
+  font-family: var(--b-serif);
+  font-size: 22px;
+}
+.bank-kv-val-serif.is-bad {
+  color: var(--b-bad);
+}
+.bank-breakdown-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.bank-incident-row {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--b-line-soft);
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+}
+.bank-min-w-0 {
+  min-width: 0;
+}
+.bank-check-end {
+  align-self: end;
+  padding-bottom: 8px;
+}
+
+/* ---- Accessible bank modals (A-11) ---- */
+.bank-modal-card {
+  width: 100%;
+  max-width: 520px;
+  background: #fff;
+  border: 1px solid var(--b-line);
+  border-top: 4px solid var(--b-ink);
+  padding: 20px 22px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.24);
+}
+.bank-modal-card.is-danger {
+  border-top-color: #b91c1c;
+}
+.bank-modal-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.bank-modal-card-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+.bank-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 @media (max-width: 1180px) {
   .bank-ops {
     grid-template-columns: minmax(0, 1fr);
@@ -1348,6 +1595,13 @@
   }
   .bank-waterfall-row {
     grid-template-columns: 110px minmax(0, 1fr) 64px;
+  }
+}
+
+@media (max-width: 767px) {
+  .bank-work,
+  .bank-workspace {
+    padding-bottom: max(92px, calc(76px + env(safe-area-inset-bottom)));
   }
 }
 

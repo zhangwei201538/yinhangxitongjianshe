@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import BankOpsShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankOpsShell.vue'
+import InfraPolicyTab from '@/components/infra/InfraPolicyTab.vue'
 
 const BatchView = defineAsyncComponent(() => import('@/views/BatchView.vue'))
 const CmdbView = defineAsyncComponent(() => import('@/views/CmdbView.vue'))
@@ -750,9 +751,8 @@ onMounted(() => {
     </div>
     <div
       v-if="flash"
-      :class="flash.tone === 'ok' ? 'bank-info-box' : 'bank-error-box'"
+      :class="[flash.tone === 'ok' ? 'bank-info-box' : 'bank-error-box', 'bank-toolbar-spread']"
       role="status"
-      style="margin-bottom: 12px; display: flex; justify-content: space-between; gap: 12px"
     >
       <span>{{ flash.text }}</span>
       <button type="button" class="bank-link-btn" @click="flash = null">关闭</button>
@@ -1039,7 +1039,7 @@ onMounted(() => {
           </div>
           <div class="bank-card-body">
             <form novalidate @submit.prevent="submitDrill">
-              <div class="bank-form-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+              <div class="bank-form-grid bank-grid-2">
                 <label class="bank-field span-2"
                   ><span>演练名称</span
                   ><input
@@ -1116,20 +1116,8 @@ onMounted(() => {
           </div>
           <div class="bank-card-body">
             <div v-if="!drills.length" class="bank-empty">暂无灾备演练记录，可在左侧编制新的演练计划。</div>
-            <article
-              v-for="drill in drills"
-              :key="drill.id"
-              style="border: 1px solid var(--b-line-soft); padding: 12px; margin-bottom: 10px"
-            >
-              <div
-                style="
-                  display: flex;
-                  justify-content: space-between;
-                  gap: 10px;
-                  flex-wrap: wrap;
-                  align-items: flex-start;
-                "
-              >
+            <article v-for="drill in drills" :key="drill.id" class="bank-sub-box">
+              <div class="bank-drill-head">
                 <div>
                   <div class="bank-list-title">
                     <span class="bank-badge is-dark">{{ drill.code }}</span>
@@ -1164,7 +1152,7 @@ onMounted(() => {
                   </button>
                 </div>
               </div>
-              <div class="bank-kv-grid" style="margin-top: 10px">
+              <div class="bank-kv-grid bank-mt-10">
                 <div class="bank-kv">
                   <span>目标 RPO / RTO</span><b>{{ drill.target_rpo_seconds }}s / {{ drill.target_rto_seconds }}s</b>
                 </div>
@@ -1182,28 +1170,24 @@ onMounted(() => {
                   <span>完成时间</span><b>{{ fmtTime(drill.finished_at) }}</b>
                 </div>
               </div>
-              <div class="bank-progress" style="margin-top: 10px">
+              <div class="bank-progress bank-mt-10">
                 <span
                   :style="{
                     width: `${drill.steps.length ? Math.round((drill.steps.filter((s) => s.status === 'done').length / drill.steps.length) * 100) : 0}%`,
                   }"
                 ></span>
               </div>
-              <div style="margin-top: 10px; display: grid; gap: 4px">
-                <div
-                  v-for="(step, idx) in drill.steps"
-                  :key="idx"
-                  style="display: flex; gap: 8px; align-items: baseline; font-size: 12px"
-                >
+              <div class="bank-stack-4">
+                <div v-for="(step, idx) in drill.steps" :key="idx" class="bank-card-row is-tight is-baseline">
                   <span class="bank-mono bank-muted">{{ String(idx + 1).padStart(2, '0') }}</span>
                   <span class="bank-badge" :class="step.status === 'done' ? 'is-ok' : 'is-neutral'">{{
                     step.status === 'done' ? '完成' : '待执行'
                   }}</span>
-                  <span style="flex: 1">{{ step.name }}</span>
+                  <span class="bank-flex-1">{{ step.name }}</span>
                   <span v-if="step.at_seconds !== null" class="bank-mono bank-muted">T+{{ step.at_seconds }}s</span>
                 </div>
               </div>
-              <p v-if="drill.note" class="bank-field-note" style="margin-top: 8px">备注：{{ drill.note }}</p>
+              <p v-if="drill.note" class="bank-field-note bank-mt-8">备注：{{ drill.note }}</p>
             </article>
           </div>
         </section>
@@ -1296,94 +1280,17 @@ onMounted(() => {
     </template>
 
     <!-- ============ Network & gateway policy ============ -->
-    <template v-else-if="activeTab === 'policy'">
-      <section class="bank-card">
-        <div class="bank-card-head">
-          <h2>网络与网关策略清单</h2>
-          <span class="bank-card-meta">生效策略按优先级升序匹配 · 共 {{ filteredPolicies.length }} 条</span>
-        </div>
-        <div class="bank-toolbar">
-          <select v-model="policyFilters.kind" class="bank-select" aria-label="策略类型筛选">
-            <option value="">全部策略类型</option>
-            <option value="network">网络访问控制（network）</option>
-            <option value="gateway">网关路由策略（gateway）</option>
-          </select>
-          <span class="bank-field-note">停用策略立即从生效集合移除；删除操作仅 admin 可执行。</span>
-        </div>
-        <div class="bank-table-wrap">
-          <table class="bank-table">
-            <thead>
-              <tr>
-                <th>策略名称</th>
-                <th>类型</th>
-                <th>源地址</th>
-                <th>目标 / 上游</th>
-                <th>端口 / 协议</th>
-                <th>动作</th>
-                <th>优先级</th>
-                <th>TLS / 证书</th>
-                <th>状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="policy in filteredPolicies" :key="policy.id">
-                <td>
-                  <span class="bank-cell-main">{{ policy.name }}</span><span class="bank-cell-sub">{{
-                    policy.description || '—'
-                  }}</span>
-                </td>
-                <td>
-                  <span class="bank-badge" :class="policy.kind === 'gateway' ? 'is-info' : 'is-neutral'">{{
-                    policy.kind === 'gateway' ? '网关路由' : '网络策略'
-                  }}</span>
-                </td>
-                <td class="bank-mono">{{ policy.source || '0.0.0.0/0' }}</td>
-                <td class="bank-mono">{{ policy.destination }}</td>
-                <td class="bank-mono">{{ policy.port ?? '*' }} / {{ policy.protocol }}</td>
-                <td>
-                  <span class="bank-badge" :class="policy.action === 'allow' ? 'is-ok' : 'is-bad'">{{
-                    policy.action === 'allow' ? '允许' : '拒绝'
-                  }}</span>
-                </td>
-                <td class="bank-mono">{{ policy.priority }}</td>
-                <td>{{ policy.tls_mode || '—' }}</td>
-                <td>
-                  <button
-                    v-if="canWrite"
-                    type="button"
-                    class="bank-badge"
-                    :class="policy.enabled ? 'is-ok' : 'is-neutral'"
-                    style="cursor: pointer"
-                    @click="togglePolicy(policy)"
-                  >
-                    <i class="bank-dot"></i>{{ policy.enabled ? '已启用' : '已停用' }}</button
-                  ><span v-else class="bank-badge" :class="policy.enabled ? 'is-ok' : 'is-neutral'">{{
-                    policy.enabled ? '已启用' : '已停用'
-                  }}</span>
-                </td>
-                <td>
-                  <div class="bank-actions-cell">
-                    <button v-if="canWrite" type="button" class="bank-btn is-sm" @click="openPolicyModal(policy)">
-                      编辑
-                    </button>
-                    <button v-if="isAdmin" type="button" class="bank-btn is-sm is-danger" @click="removePolicy(policy)">
-                      删除
-                    </button>
-                    <span v-if="!canWrite" class="bank-muted">只读</span>
-                  </div>
-                </td>
-              </tr>
-              <tr v-if="!filteredPolicies.length">
-                <td colspan="10">
-                  <div class="bank-empty">{{ loading ? '加载中…' : '暂无网络与网关策略。' }}</div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </template>
+    <InfraPolicyTab
+      v-else-if="activeTab === 'policy'"
+      v-model:kind-filter="policyFilters.kind"
+      :filtered-policies="filteredPolicies"
+      :can-write="canWrite"
+      :is-admin="isAdmin"
+      :loading="loading"
+      @toggle="togglePolicy"
+      @edit="openPolicyModal"
+      @remove="removePolicy"
+    />
 
     <!-- ============ Host modal ============ -->
     <div

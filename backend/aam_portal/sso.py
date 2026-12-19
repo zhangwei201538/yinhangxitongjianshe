@@ -221,6 +221,12 @@ font-size:15px;font-weight:600;cursor:pointer}button:hover{background:#a50d26}
 color:#ff9aa5;font-size:13px}.foot{margin-top:18px;color:#8d7376;font-size:12px;text-align:center}
 """
 
+# The login / forced-change pages link this same-origin file instead of embedding the CSS:
+# under `style-src 'self'` (OPS_CSP_STRICT_STYLE) the browser refuses an inline <style>.
+LOGIN_CSS_PATH = "/oauth/login.css"
+LOGIN_CSS = _LOGIN_CSS.strip()
+_LOGIN_CSS_LINK = f'<link rel="stylesheet" href="{LOGIN_CSS_PATH}">'
+
 
 def render_login_page(
     fields: Dict[str, Optional[str]],
@@ -246,7 +252,7 @@ def render_login_page(
         "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<title>AAM \u7edf\u4e00\u8eab\u4efd\u8ba4\u8bc1</title>"
-        f"<style>{_LOGIN_CSS}</style></head><body><main class=\"card\">"
+        f"{_LOGIN_CSS_LINK}</head><body><main class=\"card\">"
         "<h1>AAM \u7edf\u4e00\u8eab\u4efd\u4e0e\u8ba4\u8bc1\u4e2d\u5fc3</h1>"
         f"<p class=\"sub\">\u767b\u5f55\u540e\u7ee7\u7eed\u8bbf\u95ee\uff1a{html.escape(client_name)}</p>"
         f"{error_html}"
@@ -259,5 +265,55 @@ def render_login_page(
         f"{otp_html}"
         "<button type=\"submit\">\u767b\u5f55</button></form>"
         "<p class=\"foot\">\u5728\u6b64\u767b\u5f55\u4e00\u6b21\uff0c\u5373\u53ef\u514d\u5bc6\u8fdb\u5165\u5176\u5b83\u5b50\u7cfb\u7edf</p>"
+        "</main></body></html>"
+    )
+
+
+def render_password_change_page(
+    fields: Dict[str, Optional[str]],
+    *,
+    client_name: str,
+    username: str,
+    reason: str = "",
+    error: str = "",
+    show_otp: bool = False,
+) -> str:
+    hidden = "".join(
+        f'<input type="hidden" name="{name}" value="{html.escape(fields.get(name) or "", quote=True)}">'
+        for name in FORM_FIELDS
+    )
+    reason_html = (
+        f'<p class="sub">{html.escape(reason)}</p>'
+        if reason
+        else f'<p class="sub">访问 {html.escape(client_name)} 前需要更新口令</p>'
+    )
+    error_html = f'<p class="err" role="alert">{html.escape(error)}</p>' if error else ""
+    otp_html = (
+        "<label for=\"otp\">动态口令 (TOTP)</label>"
+        "<input id=\"otp\" name=\"otp\" type=\"text\" inputmode=\"numeric\" "
+        "autocomplete=\"one-time-code\" maxlength=\"6\" placeholder=\"6位数字\" required>"
+        if show_otp
+        else ""
+    )
+    return (
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>AAM 强制修改口令</title>"
+        f"{_LOGIN_CSS_LINK}</head><body><main class=\"card\">"
+        "<h1>AAM 安全口令更新</h1>"
+        f"{reason_html}"
+        f"{error_html}"
+        "<form method=\"post\" action=\"/oauth/change-password\" autocomplete=\"off\">"
+        f"{hidden}"
+        f"<input type=\"hidden\" name=\"username\" value=\"{html.escape(username, quote=True)}\">"
+        "<label for=\"current_password\">当前口令</label>"
+        "<input id=\"current_password\" name=\"current_password\" type=\"password\" autocomplete=\"current-password\" required>"
+        f"{otp_html}"
+        "<label for=\"new_password\">新口令（至少12位，含大小写字母、数字与特殊字符）</label>"
+        "<input id=\"new_password\" name=\"new_password\" type=\"password\" autocomplete=\"new-password\" required>"
+        "<label for=\"confirm_password\">确认新口令</label>"
+        "<input id=\"confirm_password\" name=\"confirm_password\" type=\"password\" autocomplete=\"new-password\" required>"
+        "<button type=\"submit\">更新口令并继续登录</button></form>"
+        "<p class=\"foot\">禁止与当前及最近 5 次历史口令重复</p>"
         "</main></body></html>"
     )

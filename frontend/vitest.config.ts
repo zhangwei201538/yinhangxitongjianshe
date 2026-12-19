@@ -19,6 +19,12 @@ export default defineConfig({
       reportsDirectory: './coverage',
       include: ['src/**/*.{ts,vue}'],
       exclude: ['src/**/*.d.ts', 'src/main.ts'],
+      thresholds: {
+        lines: 80,
+        statements: 80,
+        branches: 65,
+        functions: 38,
+      },
     },
   },
 })

@@ -6,6 +6,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from backend.core.correlation import correlation_headers
+
 
 class LLMClientError(RuntimeError):
     """LLM 调用异常"""
@@ -51,13 +53,14 @@ class OpenAICompatibleClient:
             url=url,
             data=data,
             method="POST",
-            headers={
+            headers=correlation_headers({
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
-            },
+            }),
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            # The operator-configured LLM endpoint is validated as HTTPS in settings.
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # nosec B310
                 body = resp.read().decode("utf-8")
                 parsed = json.loads(body)
                 return parsed["choices"][0]["message"]

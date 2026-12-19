@@ -1,4 +1,4 @@
-﻿import os
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -84,7 +84,7 @@ ROLE_OWNER_FIELDS = (
     ("ops_owner_user_id", "ops_owner_username"),
 )
 APP_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$", re.IGNORECASE)
-APP_TIERS = {"tier1", "tier2", "tier3"}
+APP_TIERS = {"A", "B", "C", "tier1", "tier2", "tier3"}
 APP_STATUSES = {"active", "archived"}
 # 三库地址：host[:port][/project]，可带 http(s) 前缀；演练环境允许 sim:// 前缀。不接受其他协议。
 _REGISTRY_URL_RE = re.compile(r"^((https?|sim)://)?[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._/-]*)?$")
@@ -189,13 +189,16 @@ def _validate_app_code(raw_code: str) -> str:
 def _validate_tier(raw_tier: Optional[str]) -> Optional[str]:
     if raw_tier is None:
         return None
-    tier = raw_tier.strip().lower()
-    if tier not in APP_TIERS:
+    raw = raw_tier.strip()
+    low = raw.lower()
+    if low in {"a", "b", "c"}:
+        return low.upper()
+    if low not in APP_TIERS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"不支持的应用等级: {raw_tier}，允许值: tier1, tier2, tier3",
+            detail=f"不支持的应用等级: {raw_tier}，允许值: A/B/C（核心/重要/一般）或兼容别名 tier1/tier2/tier3",
         )
-    return tier
+    return low
 
 
 def _validate_status(raw_status: Optional[str]) -> Optional[str]:

@@ -135,29 +135,35 @@ def _wants_html(request: Request) -> bool:
     return "text/html" in (request.headers.get("accept") or "").lower()
 
 
+_AAM_UNAVAILABLE_CSS = """*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+     background:#f4f5f7;color:#111214;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+.card{width:min(520px,calc(100vw - 32px));background:#fff;border:1px solid #8e1b1d;
+      border-top:6px solid #dc4446;padding:28px 30px}
+.eyebrow{margin:0 0 8px;color:#8e1b1d;font-size:12px;letter-spacing:.08em;font-weight:700}
+h1{margin:0 0 12px;font-family:"Songti SC","SimSun",serif;font-size:24px}
+p{margin:0 0 10px;font-size:14px;line-height:1.8;color:#3c4146}
+code{font-family:Consolas,monospace;font-size:12.5px;background:#f4f5f7;border:1px solid #e2e5e9;padding:1px 5px}
+.actions{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap}
+a{display:inline-block;padding:8px 16px;border:1px solid #8d9298;color:#111214;text-decoration:none;font-size:13px}
+a.primary{background:#111214;border-color:#111214;color:#fff}
+a:hover{opacity:.86}
+"""
+
+
 def _aam_unavailable_page() -> HTMLResponse:
-    """Self-contained 503 page shown when a browser opens AAM login on an unconfigured app."""
-    html = """<!doctype html>
+    """503 page shown when a browser opens AAM login on an unconfigured app.
+
+    The CSS is a same-origin file (``/api/v1/auth/aam/unconfigured.css``) instead of an inline
+    ``<style>``, which ``style-src 'self'`` (OPS_CSP_STRICT_STYLE) would refuse.
+    """
+    html = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AAM 统一身份未配置</title>
-<style>
-  *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-       background:#f4f5f7;color:#111214;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
-  .card{width:min(520px,calc(100vw - 32px));background:#fff;border:1px solid #8e1b1d;
-        border-top:6px solid #dc4446;padding:28px 30px}
-  .eyebrow{margin:0 0 8px;color:#8e1b1d;font-size:12px;letter-spacing:.08em;font-weight:700}
-  h1{margin:0 0 12px;font-family:"Songti SC","SimSun",serif;font-size:24px}
-  p{margin:0 0 10px;font-size:14px;line-height:1.8;color:#3c4146}
-  code{font-family:Consolas,monospace;font-size:12.5px;background:#f4f5f7;border:1px solid #e2e5e9;padding:1px 5px}
-  .actions{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap}
-  a{display:inline-block;padding:8px 16px;border:1px solid #8d9298;color:#111214;text-decoration:none;font-size:13px}
-  a.primary{background:#111214;border-color:#111214;color:#fff}
-  a:hover{opacity:.86}
-</style>
+<link rel="stylesheet" href="{settings.API_PREFIX}/auth/aam/unconfigured.css">
 </head>
 <body>
 <main class="card" role="main">
@@ -276,6 +282,16 @@ def aam_login(request: Request, next: str = "/"):
     response = RedirectResponse(authorization_url, status_code=status.HTTP_302_FOUND)
     _set_aam_state_cookie(response, request, state)
     return response
+
+
+@router.get("/aam/unconfigured.css", include_in_schema=False)
+def aam_unconfigured_stylesheet() -> Response:
+    """Stylesheet of the AAM-unconfigured 503 page, linked as a same-origin file."""
+    return Response(
+        _AAM_UNAVAILABLE_CSS,
+        media_type="text/css; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.get("/aam/callback")

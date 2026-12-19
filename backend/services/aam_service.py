@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.core.correlation import CORRELATION_HEADER, get_correlation_id
 from backend.core.security import hash_password
 from backend.core.state_store import get_state_store
 from backend.models.models import User
@@ -95,11 +96,19 @@ def safe_next_path(raw: Any, default: str = "/") -> str:
 
 
 def _http_client() -> httpx.Client:
-    return httpx.Client(
+    client = httpx.Client(
         timeout=settings.AAM_HTTP_TIMEOUT,
         verify=settings.AAM_VERIFY_TLS,
         follow_redirects=False,
     )
+
+    def _inject_correlation(request: httpx.Request) -> None:
+        correlation_id = get_correlation_id()
+        if correlation_id and CORRELATION_HEADER not in request.headers:
+            request.headers[CORRELATION_HEADER] = correlation_id
+
+    client.event_hooks["request"].append(_inject_correlation)
+    return client
 
 
 def get_aam_metadata() -> dict[str, str]:

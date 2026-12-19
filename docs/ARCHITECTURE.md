@@ -102,7 +102,7 @@ erDiagram
 3. `evaluate_alert_rules` 支持阈值、静默、降噪窗口与多渠道分发；条件恢复时自动将 firing/acknowledged 事件置为 resolved。规则创建/更新对 `metric`/`operator`/`severity` 做枚举校验，更新接口拒绝任何显式 `null`（不修改的字段应省略）；单条规则异常会被回滚、记录带 rule id/name 的 ERROR 日志，并在 `/alerts/evaluate` 的 `skipped_rules` 中报告，不影响其他规则。
 4. 通知分发仅在 HTTP 2xx（钉钉/企微 JSON `errcode=0`）时记为成功；非演示模式不再对占位/未配置渠道模拟成功；钉钉渠道配置 `secret` 时按官方算法自动加 `timestamp`/`sign`。演示模式的模拟成功仅由 `OPS_SEED_DEMO` 开启。
 5. 恢复通知：事件自动恢复（或通过 `POST /alerts/events/{id}/resolve` 手动关闭）时，若规则 `notify_on_resolve=true`（默认）且该事件触发阶段 `dispatch_status` 中至少有一个渠道成功（含 `(OK)`），则复用 `dispatch_notification` 向规则绑定的**当前启用**渠道发送 `[已恢复] {rule_name} - {hostname}`，正文含指标、当前值、阈值、触发/恢复时间（UTC）、中文持续时长与关闭方式（手动关闭注明操作人）；发送结果以“恢复通知: 渠道(OK/FAIL)”追加到 `dispatch_status`，不覆盖触发阶段原文。发送异常只记日志，不影响事件变为 `resolved`。发送为同步调用，沿用触发通知的 5s 超时。
-6. Syslog 接入（`OPS_SYSLOG_ENABLED`，默认关）：scheduler 进程（本地单进程由 `OPS_RUN_COLLECTOR=true` 的 API 进程）同时监听 UDP 与 TCP（换行分帧）`OPS_SYSLOG_BIND:OPS_SYSLOG_PORT`（默认 `0.0.0.0:5140`，非 root 容器不能用 514）。解析 RFC3164/RFC5424；`PRI%8` 的 severity 0-2→CRITICAL、3→ERROR、4→WARN、其余→INFO；解析失败整行作为 message 保存。来源白名单默认只允许已纳管资产的 IP，配置 `OPS_SYSLOG_ALLOWED_CIDRS` 后按 CIDR 放行；单条报文截断到 8KB，单来源令牌桶限速（默认 200 条/秒），TCP 并发连接上限（默认 64），所有丢弃计数。解析与写库分离：接收只入内存队列，每 1 秒或攒够 500 条由工作线程批量写 `SystemLog`（自建短会话）并按 `OPS_MAX_LOG_ENTRIES` 修剪；随后广播。scheduler 与 API 不同进程：配置 Redis 时写入 `aether:logs:live` pub/sub，API 进程订阅后转发给本地 WebSocket 客户端；未配置 Redis 时不需要跨进程（本地单进程直接本进程广播），多进程部署只能看到已入库的历史日志（启动日志会明确告警）。
+6. Syslog 接入（`OPS_SYSLOG_ENABLED`，默认关）：scheduler 进程（本地单进程由 `OPS_RUN_COLLECTOR=true` 的 API 进程）同时监听 UDP 与 TCP（换行分帧）`OPS_SYSLOG_BIND:OPS_SYSLOG_PORT`（默认 `127.0.0.1:5140`，非 root 容器不能用 514）。若显式绑定 `0.0.0.0`/`::` 且 `OPS_SYSLOG_ALLOWED_CIDRS` 为空，启动告警会标记为强安全告警，生产环境应配置来源 CIDR/防火墙或保持回环监听。解析 RFC3164/RFC5424；`PRI%8` 的 severity 0-2→CRITICAL、3→ERROR、4→WARN、其余→INFO；解析失败整行作为 message 保存。来源白名单默认只允许已纳管资产的 IP，配置 `OPS_SYSLOG_ALLOWED_CIDRS` 后按 CIDR 放行；单条报文截断到 8KB，单来源令牌桶限速（默认 200 条/秒），TCP 并发连接上限（默认 64），所有丢弃计数。解析与写库分离：接收只入内存队列，每 1 秒或攒够 500 条由工作线程批量写 `SystemLog`（自建短会话）并按 `OPS_MAX_LOG_ENTRIES` 修剪；随后广播。scheduler 与 API 不同进程：配置 Redis 时写入 `aether:logs:live` pub/sub，API 进程订阅后转发给本地 WebSocket 客户端；未配置 Redis 时不需要跨进程（本地单进程直接本进程广播），多进程部署只能看到已入库的历史日志（启动日志会明确告警）。
 5. `/metrics` 在请求时直接读取数据库当前资产值渲染 Prometheus 文本，因此不依赖采集进程的本地内存，多个 API Worker 输出一致。
 
 ### 5.2 认证、刷新与吊销
@@ -243,6 +243,11 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_DATABASE_URL` | SQLite 文件 | 生产用 `postgresql+psycopg://...` |
 | `OPS_SECRET_KEY` | 内置默认 | **必须修改** |
 | `OPS_DATA_KEY` | 空 | 字段加密密钥；空则派生自 SECRET_KEY |
+| `OPS_DATA_KEY_PREVIOUS` / `OPS_DATA_KEYS` | 空 | MultiFernet 历史解密密钥环（主密钥始终为 `OPS_DATA_KEY`，逗号分隔、去重）；轮换脚本 `backend/scripts/rotate_data_key.py --dry-run` 后可去除旧密钥 |
+| `OPS_CSP_STRICT_STYLE` | false | true 时业务页面 CSP 输出 `style-src 'self'`；默认关闭——Mermaid 渲染时注入内联样式，严格策略下架构图不可读，改造完成前保持 false；`/docs` Swagger 策略不变 |
+| `OPS_REQUIRE_CHANGE_TICKET` | false | true 时批量与 infra_ops 关键写操作必须提供有效 CR 变更单（封网窗口始终生效，不受该开关影响） |
+| `OPS_SIEM_WEBHOOK_URL` / `OPS_SIEM_WEBHOOK_TOKEN` / `OPS_SIEM_EXPORT_BATCH_SIZE` | 空 / 空 / 100 | 审计哈希链单向 SIEM/Webhook 外送接口（复用 SSRF 白名单与脱敏；空 URL 标记“未配置/待接入”） |
+| `OPS_SUPPLY_CHAIN_GATE_ENABLED` / `OPS_SUPPLY_CHAIN_GATE_REQUIRED` | true / false | SBOM/镜像签名验签门禁预留卡点；未接入验签器时返回 `not_configured`（未配置/待接入），不会伪造通过 |
 | `OPS_ACCESS_TOKEN_MINUTES` | 30 | access token 有效期 |
 | `OPS_ACCESS_TOKEN_SECONDS` | 0 | 测试/应急覆盖；>0 时以秒计，0 使用分钟配置 |
 | `OPS_REFRESH_TOKEN_DAYS` | 7 | refresh Cookie 有效期 |
@@ -276,7 +281,7 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_REMOTE_METRICS_TIMEOUT` | 8 | 单次远程 SSH 连接 + 脚本执行的总超时（秒） |
 | `OPS_REMOTE_METRICS_CONCURRENCY` | 16 | 一轮采集中远程 SSH 采集的线程池并发上限 |
 | `OPS_SYSLOG_ENABLED` | false | 在 scheduler 进程（本地单进程为 `OPS_RUN_COLLECTOR=true` 的 API 进程）启用 syslog UDP/TCP 接收器 |
-| `OPS_SYSLOG_BIND` / `OPS_SYSLOG_PORT` | 0.0.0.0 / 5140 | 监听地址与端口；默认非 514（容器以非 root 运行无法绑定特权端口）。Compose 默认不发布该端口，启用后需取消 scheduler 的 `ports` 注释 |
+| `OPS_SYSLOG_BIND` / `OPS_SYSLOG_PORT` | 127.0.0.1 / 5140 | 监听地址与端口；默认非 514（容器以非 root 运行无法绑定特权端口）。Compose 默认不发布该端口，启用后需取消 scheduler 的 `ports` 注释；显式 0.0.0.0 且无 CIDR 时有启动强告警 |
 | `OPS_SYSLOG_ALLOWED_CIDRS` | 空 | 逗号分隔 CIDR 白名单；留空时仅接受已纳管资产的 IP |
 | `OPS_SYSLOG_RATE_LIMIT_PER_SOURCE` | 200 | 单来源令牌桶限速（条/秒），超出丢弃并计数 |
 | `OPS_SYSLOG_MAX_TCP_CONNECTIONS` | 64 | TCP 最大并发连接数，超出立即关闭 |
@@ -298,9 +303,9 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 | P1 | 内存状态降级 | 未配置 Redis 时多 Worker 下票据/限流/吊销不一致；启动有告警，生产必须 Redis |
 | P1 | 自实现 JWT | 建议迁移 PyJWT + 非对称签名/密钥轮换（KMS/Vault） |
 | P1 | 迁移工具 | 自研轻量迁移无自动生成/回滚；复杂协作可迁 Alembic |
-| P2 | 命令防护范围 | 仅批量任务且基于正则；Web SSH 原始流不拦截，靠 RBAC 与审计 |
+| P2 | 命令防护范围 | 批量任务与 Web SSH 交互终端均接入基于正则的高危命令拦截；正则不是沙箱，RBAC、审计与最小权限仍是主控制 |
 | P2 | 告警降采样 | 规则已支持 `for_seconds` 持续时长防抖；仍可按需补充长窗口降采样聚合 |
-| P2 | CSS 内联 | CSP 为 ECharts/Vue 内联样式保留 `style-src 'unsafe-inline'`；目标迁移 nonce/hash |
+| P2 | CSS 内联 | A-9 已清除业务视图模板中的静态内联样式，服务端渲染的登录/改密页改为外链样式表；但 Mermaid（应用中心架构图、Wiki 图）渲染时仍注入内联 `<style>`/`style=`，需改为隔离渲染或非内联方案后才能把 `OPS_CSP_STRICT_STYLE` 设为 true（默认 false）；`/docs` 仍单独允许 Swagger 所需资源 |
 | P1 | Harbor 无跨库事务 | 失败时目标可能残留已复制 blobs、子 manifest 或未定稿上传会话；无成功流水、无目标 `ImageRecord`，重试利用 Registry 幂等并人工清理残留 |
 | P1 | Harbor 校验与网络边界 | 推 manifest 后不回读目标，只信 2xx 与可选 `Docker-Content-Digest`；未做 DNS 固定，安全边界依赖主机白名单、每次 URL 复验、禁用代理、不跟随重定向与强 TLS 校验。临时目录（`SpooledTemporaryFile` >8MB 落盘）需能容纳最大单层 blob |
 | P1 | 上传卷与数据库一致性 | 文件与 DB 非同一事务；卷丢失/回退或 DB 回退不同步会导致 404 或孤儿文件，必须成对备份恢复并保留文件名；旧绝对路径回退仅支持 `.../<root 名>/<basename>` 且 basename 安全唯一 |
@@ -314,3 +319,23 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 - AAM：4 个业务子系统强制 OIDC/PKCE，`OPS_AAM_CLIENT_ID`、`OPS_AAM_CLIENT_SECRET`、`OPS_AAM_REDIRECT_URI`、授权/令牌/userinfo 端点为必填；生产缺失客户端密钥拒绝启动；`OPS_AAM_JWKS_URL` 用于 RS256 id_token/access_token 验签。
 - 单点退出最终一致：AAM 登出/强制下线结束后，其他业务系统在下一次 refresh 时返回 401，最大延迟等于 access token 寿命（默认 30 分钟）。
 - 生产环境（`OPS_ENV=production`）关闭 `/docs`、`/redoc`、`/openapi.json`；`OPS_SEED_DEMO` 默认 false，注册镜像库默认 `simulation`，仅显式配置才启用真实 harbor。
+
+## 11. 双套数据模型收敛方案（D-17）
+
+当前共享库确有四组重叠表。收敛原则：**每个业务域只有一个可写主表**，其余表先降级为兼容只读投影/缓存，经两个次版本或一个季度的弃用期后再删除重复列/表；任何阶段都不做静默丢数据迁移。
+
+| 数据域 | 主表（唯一写源） | 兼容投影 / 短期边界 | 弃用周期与退出条件 |
+|---|---|---|---|
+| 主机台账 | `server_assets`（`ServerAsset`，CMDB 负责地址、凭据与**已确认 SSH 指纹**） | `infra_hosts`（`InfraHost`）保留基础设施角色、机房、容量与巡检扩展字段；其 `fingerprint`/`key_state` 为兼容镜像。目标视图 `v_infra_host_compat` = `infra_hosts LEFT JOIN server_assets ON hostname`，以主表指纹为准 | **Phase 1（本轮已落地）**：指纹确认/变更/删除/改名时，`ServerAsset` 事务内同步 `InfraHost.fingerprint` 与 `key_state`；删除主资产后镜像置空并标 `pending`。**Phase 2（≥1 次版本）**：infra-ops 读取改走统一服务/视图并输出弃用告警。**Phase 3（≥2 次版本或 1 季度）**：删除 `infra_hosts.fingerprint`/`key_state` 重复列，只保留 `asset_id` 外键或同名关联视图 |
+| 告警规则/事件 | `alert_rules` / `alert_events`（`AlertRule`/`AlertEvent`，由核心告警引擎真实评估、通知与自动恢复） | `obs_alert_rules`（`ObsAlertRule`）当前是观测子系统兼容元数据；目标视图 `v_obs_alert_rules_compat` 映射 rule 的 code/name/target/metric/operator/threshold/severity/enabled/state | 新写入仅进入主表；观测路由经适配器读取主表，兼容表停止新增业务字段并标只读；至少两个次版本无消费方后删除 `obs_alert_rules`，事件统一落 `alert_events` |
+| Wiki 文档 | `wiki_pages` + `wiki_page_versions`（应用权限、版本历史、附件与协作复盘沉淀的完整能力） | `obs_wiki_docs`（`ObsWikiDoc`）为观测域只读投影；目标视图 `v_obs_wiki_docs_compat` 按应用/标题映射 `WikiPage`，旧 `source_incident_id` 保留在映射表 | `obs/wiki` 写入口逐步收敛为调用 `api/wiki` 服务；兼容表只做回读与一次性迁移；连续两个次版本无外部写入并完成内容校验后删除 `obs_wiki_docs` |
+| 告警协同/事件 | `alert_collaborations` + `collaboration_comments`（`AlertCollaboration`，关联应用权限、告警事件、评论与升级 Wiki） | `obs_incidents` 及其 timeline/responder 保留为观测处置扩展兼容层；目标视图 `v_obs_incidents_compat` 将 code/title/severity/status/owner/alert_rule_id 映射到主协同单 | 新建事件写主协同单并通过 `incident_links` 保存时间线；旧 `obs_incidents` 停止新增独立 incident，至少两个次版本且历史结案数据回填核对后删除，timeline/responder 若保留则改为引用主协同单外键 |
+
+**子系统边界**：CMDB/`ServerAsset` 是主机身份与主机密钥事实源；infra-ops 只拥有基础设施编排扩展并同步镜像；告警引擎是规则/事件事实源，obs-collab 提供面向观测域的视图与交互；Wiki/协同能力属于应用治理域，obs-collab 不直接持久化第二套主数据。跨线预留：`users` 表暂不新增 `password_changed_at`/`must_change_password`；A-8 已由 AAM 侧 `AamPasswordPolicyState` 承载，未来若统一到主表须通过新的追加式迁移编号协调，本轮不改 `users`。
+
+## 12. 二轮底座落点（D-20..D-26）
+
+- 新业务域隔离：`backend/itsm_hub`（变更状态机/CAB/P1 报告/统一待办）、`backend/qa_gate`（门禁证据/UAT/环境锁/离线解析）、`backend/models/pam.py`（JIT 授权）；应用档案 `tier` 扩展 A/B/C 并保留 legacy 别名。
+- 权威边界已收口：dev-release 只读镜像 wiki/collaborations/release-audit；release-audit 的 users 只读；AAM 继续唯一负责账号写。旧/新告警规则与协同单/事件增加统一只读视图及幂等投影服务，不删除历史表。
+- 执行面：流水线后台任务持有带 fencing token 的 Redis/本地心跳租约，失活可接管；scheduler 额外负责 JIT 到期回收、失活流水线接管、告警超时升级。所有后台/请求审计共享 `X-Correlation-ID` 并进入防篡改哈希链。
+- 企业边界：Vault/KMS/国密/ LDAP 都是显式契约与可注入适配器，未配置或缺少可选库保持 `unconfigured`/显式错误，不回退伪成功；WORM 归档采用只读 zip + manifest SHA-256 签名与离线校验器。
