@@ -5,7 +5,7 @@ import json
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Collection, Dict, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -20,19 +20,43 @@ security_scheme = HTTPBearer(auto_error=False)
 
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
-    return f"pbkdf2_sha256${salt}${dk.hex()}"
+    iterations = max(1, int(settings.PASSWORD_HASH_ITERATIONS))
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations)
+    return f"pbkdf2_sha256${iterations}${salt}${dk.hex()}"
+
+
+def _parse_password_hash(stored_hash: str) -> tuple[int, str, str] | None:
+    parts = stored_hash.split("$")
+    if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+        try:
+            return int(parts[1]), parts[2], parts[3]
+        except (TypeError, ValueError):
+            return None
+    if len(parts) == 3 and parts[0] == "pbkdf2_sha256":
+        # Legacy (100k) hashes did not encode their work factor.
+        return int(settings.PASSWORD_HASH_LEGACY_ITERATIONS), parts[1], parts[2]
+    return None
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
     try:
-        algo, salt, digest = stored_hash.split("$", 2)
-        if algo != "pbkdf2_sha256":
+        parsed = _parse_password_hash(stored_hash)
+        if parsed is None:
             return False
-        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+        iterations, salt, digest = parsed
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations)
         return hmac.compare_digest(dk.hex(), digest)
     except Exception:
         return False
+
+
+def password_needs_rehash(stored_hash: str) -> bool:
+    """True for legacy or weaker hashes; login upgrades them after a successful check."""
+    parsed = _parse_password_hash(stored_hash)
+    if parsed is None:
+        return True
+    iterations, _salt, _digest = parsed
+    return iterations < max(1, int(settings.PASSWORD_HASH_ITERATIONS))
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -145,6 +169,8 @@ def issue_ws_ticket(
     *,
     purpose: str,
     asset_id: Optional[int] = None,
+    dual_control_token: Optional[str] = None,
+    change_ticket: Optional[str] = None,
 ) -> str:
     """Issue a short-lived opaque ticket bound to user/session/purpose/asset.
 
@@ -162,6 +188,12 @@ def issue_ws_ticket(
         "tv": int(getattr(user, "token_version", 0) or 0),
         "exp": int(time.time()) + ttl,
     }
+    if dual_control_token:
+        # The token is stored server-side with the opaque ticket, never in the WS URL.
+        record["dual_control_token"] = str(dual_control_token)
+    if change_ticket:
+        # Non-secret ITSM change number is bound to the single-use ticket as well.
+        record["change_ticket"] = str(change_ticket)
     get_state_store().set(_ws_ticket_key(raw), json.dumps(record, separators=(",", ":")), ttl)
     return raw
 
@@ -192,6 +224,8 @@ class WsIdentity:
     token_version: int
     purpose: str
     asset_id: Optional[int]
+    dual_control_token: Optional[str] = None
+    change_ticket: Optional[str] = None
 
 
 def consume_ws_ticket(
@@ -234,7 +268,7 @@ def consume_ws_ticket(
             return None
     except (TypeError, ValueError):
         return None
-    if (user.role or "") not in ROLE_LEVEL:
+    if user.role not in VALID_ROLES:
         return None
     return WsIdentity(
         username=user.username,
@@ -245,14 +279,76 @@ def consume_ws_ticket(
         token_version=int(user.token_version or 0),
         purpose=purpose,
         asset_id=asset_id,
+        dual_control_token=payload.get("dual_control_token") or None,
+        change_ticket=payload.get("change_ticket") or None,
     )
 
 
 def _viewer_mutation_allowed(path: str) -> bool:
-    return path in {
+    if path in {
         "/api/v1/users/me/change-password",
         "/api/v1/auth/ws-ticket",
+        "/api/v1/auth/download-ticket",
+    }:
+        return True
+    return path.startswith("/api/v1/pam/sessions/") and path.endswith("/terminate")
+
+
+def _download_ticket_key(raw_ticket: str) -> str:
+    return f"download:ticket:{hashlib.sha256(raw_ticket.encode('utf-8')).hexdigest()}"
+
+
+def issue_download_ticket(
+    user,
+    path: str,
+    *,
+    sid: Optional[str] = None,
+    ttl_seconds: Optional[int] = None,
+) -> tuple[str, int]:
+    """Issue a one-time opaque ticket bound to user/password-version/path and a short TTL."""
+    normalized = str(path or "").strip()
+    if not normalized.startswith("/") or len(normalized) > 1024 or any(c in normalized for c in "\r\n\x00"):
+        raise ValueError("下载路径必须为站内绝对路径")
+    ttl = max(1, int(ttl_seconds if ttl_seconds is not None else settings.DOWNLOAD_TICKET_SECONDS))
+    raw = secrets.token_urlsafe(32)
+    record = {
+        "sub": user.username,
+        "path": normalized,
+        "sid": str(sid or getattr(user, "auth_sid", "") or ""),
+        "pv": password_fingerprint(user.password_hash),
+        "tv": int(getattr(user, "token_version", 0) or 0),
+        "exp": int(time.time()) + ttl,
     }
+    get_state_store().set(_download_ticket_key(raw), json.dumps(record, separators=(",", ":")), ttl)
+    return raw, ttl
+
+
+def consume_download_ticket(ticket: Optional[str], db: Session, *, path: str) -> Optional[Any]:
+    """Atomically burn and validate a native-download ticket for the exact request path."""
+    from backend.models.models import User
+
+    if not ticket:
+        return None
+    raw_record = get_state_store().pop(_download_ticket_key(str(ticket)))
+    if not raw_record:
+        return None
+    try:
+        payload = json.loads(raw_record)
+    except (TypeError, ValueError):
+        return None
+    if payload.get("path") != path or int(payload.get("exp", 0)) < int(time.time()):
+        return None
+    sid = str(payload.get("sid") or "")
+    if sid and is_session_revoked(sid):
+        return None
+    user = db.query(User).filter(User.username == payload.get("sub"), User.is_active == True).first()  # noqa: E712
+    if not user or user.role not in VALID_ROLES:
+        return None
+    if payload.get("pv") != password_fingerprint(user.password_hash):
+        return None
+    if int(payload.get("tv", -1)) != int(getattr(user, "token_version", 0) or 0):
+        return None
+    return user
 
 
 def _record_denied(
@@ -328,24 +424,24 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="会话凭据已失效，请重新登录",
         )
-    if (user.role or "") not in ROLE_LEVEL:
+    if (user.role or "") not in VALID_ROLES:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号角色无效，请联系管理员",
         )
-    # Global read-only guarantee: viewer can never mutate business data through any router.
-    if user.role == "viewer" and request.method not in ("GET", "HEAD", "OPTIONS"):
+    # Viewer and audit-only roles can never mutate business data through any router.
+    if user.role in {"viewer", "auditor", "sec_admin"} and request.method not in ("GET", "HEAD", "OPTIONS"):
         if not _viewer_mutation_allowed(request.url.path):
             _record_denied(
                 db,
                 user,
                 request,
-                "viewer 为只读角色，禁止执行写操作",
+                f"{user.role} 为只读角色，禁止执行写操作",
                 action="ROLE_DENIED",
             )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="权限不足：viewer 为只读角色，不能写入数据",
+                detail=f"权限不足：{user.role} 为只读角色，不能写入数据",
             )
     # Used by /auth/ws-ticket to bind the WS session to this login session.
     user.auth_sid = str(sid)
@@ -353,10 +449,23 @@ def get_current_user(
 
 
 ROLE_LEVEL = {"viewer": 1, "operator": 2, "admin": 3}
+AUDITOR_ROLES = frozenset({"admin", "auditor", "sec_admin", "sys_admin"})
+SYSTEM_ADMIN_ROLES = frozenset({"admin", "sys_admin"})
+VALID_ROLES = frozenset(ROLE_LEVEL) | {"auditor", "sec_admin", "sys_admin"}
 
 
 def role_at_least(role: Optional[str], minimum: str) -> bool:
-    return ROLE_LEVEL.get(role or "", 0) >= ROLE_LEVEL[minimum]
+    """Capability check; audit-only roles are deliberately not part of the operator ladder."""
+    current = role or ""
+    if minimum == "auditor":
+        return current in AUDITOR_ROLES
+    if minimum == "admin":
+        return current in SYSTEM_ADMIN_ROLES
+    if minimum == "operator":
+        return current in {"operator"} or current in SYSTEM_ADMIN_ROLES
+    if minimum == "viewer":
+        return current in ROLE_LEVEL
+    return ROLE_LEVEL.get(current, 0) >= ROLE_LEVEL.get(minimum, 10**6)
 
 
 def require_role(minimum: str):
@@ -385,6 +494,38 @@ def require_role(minimum: str):
 
 require_operator = require_role("operator")
 require_admin = require_role("admin")
+require_auditor = require_role("auditor")
+
+
+def resolve_download_user(
+    request: Request,
+    ticket: Optional[str],
+    db: Session,
+    *,
+    allowed_roles: Collection[str],
+):
+    """Authorize a streaming GET by bearer token or by one-time native-download ticket."""
+    authorization = request.headers.get("authorization", "")
+    user = None
+    if authorization.lower().startswith("bearer "):
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=authorization.split(" ", 1)[1].strip())
+        user = get_current_user(request, credentials, db)
+    elif ticket:
+        user = consume_download_ticket(ticket, db, path=request.url.path)
+        if user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="下载票据无效、已过期或已使用")
+    else:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="未提供身份认证令牌或下载票据")
+    if user.role not in allowed_roles:
+        _record_denied(
+            db,
+            user,
+            request,
+            f"角色 {user.role} 无权下载该受保护资源",
+            action="DOWNLOAD_ACCESS_DENIED",
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="权限不足：当前角色无权下载该资源")
+    return user
 
 
 class LoginRateLimiter:

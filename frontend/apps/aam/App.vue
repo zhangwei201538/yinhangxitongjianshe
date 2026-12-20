@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import GlobalErrorFallback from '@/components/GlobalErrorFallback.vue'
 import ToastStack from '@/components/ToastStack.vue'
 </script>
 
@@ -9,4 +10,5 @@ import ToastStack from '@/components/ToastStack.vue'
   </div>
   <ToastStack />
   <ConfirmDialog />
+  <GlobalErrorFallback />
 </template>

@@ -9,17 +9,21 @@ from typing import Optional
 
 from fastapi import FastAPI
 
+from backend.aam_portal.router import aam_shared_router
 from backend.api import apps, auth, batch, cmdb, collaborations, metrics, pam, release_audit, ssh, system
 from backend.core.config import settings
 from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
 from backend.core.database import SessionLocal, init_db
 from backend.core.spa_static import readiness_response
+from backend.dr_bcm.router import router as dr_bcm_router
+from backend.finops.router import router as finops_router
 from backend.infra_ops.router import router as infra_router
 from backend.infra_ops.seed import seed_infra_demo
 from backend.itsm_hub.router import router as itsm_router
 from backend.models.models import User
 from backend.qa_gate.router import router as qa_gate_router
+from backend.service_portal.router import router as service_portal_router
 from backend.services.seed_service import seed_initial_data
 from backend.services.subsystem_hosting import (
     api_docs_kwargs,
@@ -72,6 +76,11 @@ def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
     instance.include_router(pam.router, prefix=settings.API_PREFIX)
     instance.include_router(qa_gate_router, prefix=settings.API_PREFIX)
     instance.include_router(metrics.router, prefix=settings.API_PREFIX)
+    instance.include_router(dr_bcm_router, prefix=settings.API_PREFIX)
+    instance.include_router(service_portal_router, prefix=settings.API_PREFIX)
+    instance.include_router(finops_router, prefix=settings.API_PREFIX)
+    # 跨子系统共享的 AAM 端点（SSH 双人复核 challenge/approve/verify、审计链核验）。
+    instance.include_router(aam_shared_router)
     # 旧基础设施页面（CMDB / 批量运维 / Web SSH / 环境资产纳管）所需路由。
     for router in (
         cmdb.router,

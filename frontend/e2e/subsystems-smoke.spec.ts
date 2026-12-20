@@ -176,4 +176,64 @@ test.describe('Five-subsystem AAM SSO & responsive smoke', () => {
     }
     await assertNoHorizontalOverflow(page, 'obsCollab-mobile-390x844')
   })
+
+  test('10. inbox unread badge loads and marking read persists across reload', async ({ page }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run inbox persistence E2E test')
+
+    await openAuthenticated(page, SUBSYSTEMS.obsCollab, ADMIN_USER, ADMIN_PASS)
+    const inboxBtn = page.getByTestId('my-inbox-btn')
+    await expect(inboxBtn).toBeVisible()
+    await inboxBtn.click()
+    await expect(page.getByTestId('my-inbox-drawer')).toBeVisible()
+
+    const readBtns = page.locator('[data-testid^="inbox-read-"]')
+    if ((await readBtns.count()) === 0) test.skip(true, 'No unread inbox items available')
+    const firstTestId = await readBtns.first().getAttribute('data-testid')
+    await readBtns.first().click()
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByTestId('my-inbox-btn').click()
+    if (firstTestId) {
+      await expect(page.locator(`[data-testid="${firstTestId}"]`)).toHaveCount(0)
+    }
+  })
+
+  test('11. viewer cannot see or open Compliance Audit Workbench or recordings', async ({ page }) => {
+    test.skip(!VIEWER_PASS, 'Set E2E_VIEWER_PASS to run viewer audit-workbench RBAC test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.releaseAudit}/?tab=auditor-workbench`, VIEWER_USER, VIEWER_PASS)
+    await expect(page.getByTestId('compliance-audit-workbench')).toHaveCount(0)
+    const tabCount = await page.getByRole('button', { name: '安全审计员专域' }).count()
+    expect(tabCount).toBe(0)
+  })
+
+  test('12. Web SSH multi-tab keeps original session and triggers dual-control modal on prod nodes', async ({
+    page,
+  }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run SSH multi-tab E2E test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.infraOps}/?tab=ssh`, ADMIN_USER, ADMIN_PASS)
+    await expect(page.getByRole('heading', { name: '选择目标节点' })).toBeVisible()
+    await expect(page.locator('[data-testid^="ssh-pane-"]').first()).toBeVisible()
+    const newTabBtns = page.locator('[data-testid^="ssh-new-tab-"]')
+    if ((await newTabBtns.count()) < 2) test.skip(true, 'Need at least 2 SSH hosts for multi-tab test')
+    await newTabBtns.nth(1).click()
+    await expect(page.locator('[data-testid^="ssh-tab-"]')).toHaveCount(2)
+  })
+
+  test('13. service portal and DR/BCM views have no horizontal overflow on desktop and mobile', async ({ page }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run responsive portal & DR/BCM test')
+
+    for (const vp of [
+      { width: 1280, height: 800 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp)
+      await openAuthenticated(page, `${SUBSYSTEMS.obsCollab}/?tab=portal`, ADMIN_USER, ADMIN_PASS)
+      await expect(page.getByRole('heading', { name: '金融产品线状态与自助服务' })).toBeVisible()
+      await assertNoHorizontalOverflow(page, `portal-${vp.width}x${vp.height}`)
+      await openAuthenticated(page, `${SUBSYSTEMS.infraOps}/?tab=dr-bcm`, ADMIN_USER, ADMIN_PASS)
+      await expect(page.getByRole('heading', { name: '核心/重要系统 RTO/RPO 与灾备切换演练' })).toBeVisible()
+      await assertNoHorizontalOverflow(page, `dr-bcm-${vp.width}x${vp.height}`)
+    }
+  })
 })

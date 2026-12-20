@@ -259,6 +259,7 @@ install_subsystem_metrics(instance)    # 一行挂载只读 GET /metrics
 
 1. 在测试环境执行后端门禁 `ruff check backend tests`、`mypy`（按 `pyproject.toml` 清单）、`python -m pytest tests -q`，再执行前端 `cd frontend && npm ci && npm test && npm run build`（`build` 已含 `vue-tsc --noEmit`；需要完整 SPA 静态交付断言时先完成构建再跑 pytest）。
 2. 表结构变更在 `core/migrations.py` 末尾追加幂等步骤，启动日志出现 `[MIGRATION] applied vN`；发布前按 §6 成对备份数据库与上传卷（升级前快照）。
+   当前最新版本为 **v32**（`aam_governance_and_dual_control_tables`）：用 ORM 模型 `checkfirst=True` 补建 `aam_dual_control_challenges`、`aam_password_policy_states`、`aam_user_profiles`、`aam_approval_delegations`、`aam_governance_policies`。全新库（`create_all` 已建表）与旧库（缺这些表）重复执行均无报错，不修改既有列/数据、不写种子数据；仅运行迁移而未运行 `create_all` 的部署也会补齐这 5 张表。升级后应看到启动日志 `[MIGRATION] applied v32 ...`，第二次启动不再应用该版本。
 3. 镜像回滚：回退到上一版标签；向前兼容的新增列/索引通常无需回滚数据。若旧版本不能读取新版本产生的记录，必须同时恢复升级前成对备份（数据库 + 上传卷），不能只回退镜像。
 4. 前端回滚：回退镜像内的 `frontend/dist` 并重建/重启；旧令牌因 `jti`/`sid` 要求按既有安全语义需重新登录。
 
@@ -456,3 +457,97 @@ UDP 方式（有丢包风险，适合低价值日志）：
 - 离线压测：`python -m tests.perf.load_baseline --quick`（完整检查去 `--quick`，`--output` 存 JSON，`--baseline` 对比）；覆盖批量并发 P95/P99、SQLite WAL 日志吞吐、鉴权接口延迟。CLI 使用隔离临时库；模板见 `tests/perf/BASELINE_TEMPLATE.md`。
 - 混沌回归：`tests/chaos/test_resilience.py` 注入 Redis 连接失败与恢复、AAM 双人复核超时/熔断/半开恢复、Webhook 超时熔断。Redis 状态与租约在故障期间本地降级，恢复后回主通道；下游调用失败关闭，不伪造成功。
 - CI：backend 增 `bandit -q -r backend -x backend/aam_portal -ll -iii`，mypy 范围扩至纯核心模块与离线解析器（配置见 `pyproject.toml`，`pam.py` 新模型已迁移 `Mapped`）；frontend 同时跑 `npm test` 与 `npm run test:coverage`；新增 `e2e-smoke` job 启五子系统并跑 `npm run test:e2e`。契约防漂移见 `tests/test_openapi_contract_drift.py`。
+
+## 17. 高可用与持久化异步流水线（D-34）
+
+### 17.1 能力边界
+
+- **线程池（默认本地）**：`OPS_USE_CELERY=false` 时流水线继续由 API 进程内 `ThreadPoolExecutor` 执行，Redis 租约（`OPS_PIPELINE_LEASE_TTL_SECONDS`）与步骤级提交不变。该模式下 API 进程退出/崩溃会丢失内存中的执行，重启时对没有活跃租约的 `running` 运行标记 `failed`（`interrupted=true`）；仅适合单进程/演练。
+- **Celery + 共享 Redis**：`OPS_USE_CELERY=true` 时 `dispatch_pipeline_run()` 优先把任务 `aether_ops.run_pipeline_run` 发到 Broker。Worker 在独立进程执行同一套 `_advance_pipeline_steps`：每步开始前提交 `running`，结束后提交 `succeeded/failed` 与日志，到 QA/Ops 门禁时停在 `waiting_qa/waiting_approval`，审批后再次入队继续。API 进程重启不再回收 `running` 运行；重启后的 API 只读数据库，任务继续由 Worker 推进。
+- **租约与接管**：任务携带 `run:{id}` 的 Redis 租约（`SET NX PX + Lua` 比较 token/owner），`PipelineLeaseGuard` 按约 `TTL/3` 心跳。Worker 在首个副作用前调用 `LeaseManager.redeem()` **把继承的旧 token 原子兑换为新 fencing token**：同一旧 token 的重复 Celery 消息只有一个能兑换成功，其余直接放弃；继承租约已过期/已被接管时同样兑换失败并退出。Scheduler 每轮扫描租约已不存在的 `running` 运行，重新入队并把调度器刚取得的租约随 Celery 消息交给 Worker，排队期间租约一直存在，因此不会被每轮重复派发。
+- **断点语义**：`succeeded/skipped` 步骤不会重放；持久化在数据库的已完成步骤和门禁结论在重启/接管后保持。**Worker 在步骤执行中死亡时该步结果是未知的**：接管会从该 `running` 步骤重新进入执行器（不是保证外部副作用 exactly-once）。生产 live 流水线的步骤/外部部署需幂等，或先在演练模式验证中断恢复；不要用删除数据库行/手工改 `succeeded` 的方式跳过未知步骤。
+- **降级**：Celery/Redis 派发失败（例如本地未启动 Redis 却设置了 `OPS_USE_CELERY=true`）会记录 `[PIPELINE] Celery/Redis 派发失败 (...)，降级为本地线程池执行 run_id=...` 并回退线程池；CPU 队列槽位仅在回退时继续占用，Celery 成功派发时 API 侧预留槽位立即释放。未配置 Redis 时租约为进程内内存锁，只有单进程安全。
+- **门禁与取消不变**：SoD（提交人≠QA≠Ops）、冻结发布包、QA/Ops 审批接口、取消后“在途步骤完成即停”、回滚规则均未改变；路由层 `dispatch_pipeline_run()` 签名兼容，返回 `"celery"` 或 `"threadpool"`（调用方原先忽略返回值）。
+
+### 17.2 D-34 环境变量契约
+
+| 环境变量 | `Settings` 属性 | 默认 | 说明 |
+|---|---|---|---|
+| `OPS_USE_CELERY` | `USE_CELERY` | `false`（基础 Compose 的 API/Worker/Scheduler 显式 `true`） | 流水线/批量任务优先走 Celery；流水线仅在 Redis/Celery 可用时保留重启不中断语义 |
+| `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | `redis://localhost:6379/0`、`/1` | Worker 与 API、Scheduler 必须指向同一 Broker/Backend；HA 走 `redis-router` |
+| `OPS_REDIS_URL` | `REDIS_URL` | 空（进程内降级） | 共享租约/状态必需；多副本、Celery 断点接管必须配置。Compose 使用 db 2 |
+| `OPS_PIPELINE_LEASE_TTL_SECONDS` | `PIPELINE_LEASE_TTL_SECONDS` | `30` | 流水线运行租约 TTL（秒）；API/Worker/Scheduler 必须一致，过短会频繁误接管 |
+| `OPS_PIPELINE_MAX_QUEUED_RUNS` | `PIPELINE_MAX_QUEUED_RUNS` | `20` | 仅本地线程池 API 触发时的排队上限；Celery 队列由 Worker 并发与 Broker 限流控制 |
+| `OPS_PIPELINE_MAX_CONCURRENT_RUNS` | `PIPELINE_MAX_CONCURRENT_RUNS` | `4` | 每个进程内线程池的并发运行数（降级/Scheduler 接管时生效） |
+| `OPS_SCHEDULER_LEADER_NAME` | `SCHEDULER_LEADER_NAME` | `leader` | 选主租约名，Redis key 为 `aether:scheduler:<name>` |
+| `OPS_SCHEDULER_LEADER_TTL_SECONDS` | `SCHEDULER_LEADER_TTL_SECONDS` | `30` | 主库租约 TTL；主失活后最长约 TTL + 备副本轮询间隔完成接管 |
+| `OPS_SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS` | `SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS` | `10` | 续租周期；实现自动收敛到 `<= TTL/3`，不存在续租晚于过期的配置 |
+| `OPS_DB_POOL_SIZE` / `OPS_DB_MAX_OVERFLOW` | 同名 | `10` / `20` | SQLAlchemy 连接池常驻/溢出上限（SQLite 忽略） |
+| `OPS_DB_POOL_RECYCLE` / `OPS_DB_POOL_TIMEOUT` / `OPS_DB_STATEMENT_TIMEOUT_MS` | 同名 | `1800` / `30` / `30000` | 连接回收秒数、取连接等待秒数、PostgreSQL 单语句超时毫秒 |
+| `OPS_SCHEDULER_HEARTBEAT_FILE` | 直接 `os.getenv` | `/tmp/aether-scheduler-heartbeat` | 存活探针读取；leader 与热备副本都会写，热备仍应显示 healthy |
+
+基础 `docker-compose.yml` 将 DB 池、流水线租约/队列、Scheduler 选主变量透传到对应服务；Scheduler 额外获得 Broker/Result 配置，接管后的流水线重新交给 Celery 而不是在调度容器里占线程。`.env.example` 中 D-34 段落列出完整默认值。
+
+### 17.3 Scheduler 分布式选主
+
+- 每个 `scheduler` 副本启动 `SchedulerLeaderElector`（`namespace=aether:scheduler`，owner=`hostname:pid:随机`）。选主/续租/释放在 `backend/core/leases.py` 的 `LeaseManager` 上使用 Redis `SET NX PX`、Lua 校验 token+owner；`renew()` 返回 false 或本地有效期已到时立即 `_lose()` 清空租约，监控循环在每轮开始和步骤间检查 `is_leader`，失去租约的副本只保留心跳探针并停在热备。
+- 只有 leader 执行 `_run_monitor_iteration`（指标采集/规则评估/告警通知）、JIT 回收、超时告警升级、LDAP 同步、过期流水线接管；`broadcast_log_events` 也仅在仍持租约时进行。备副本不进入这些分支，因此不会重复采集或重复告警。
+- **故障切换**：主副本被 `docker kill`/进程崩溃/事件循环卡死超过 TTL，Redis key 自动过期；备副本每 `min(OPS_COLLECT_INTERVAL, renew_interval)` 秒尝试 `SET NX`，其中之一获得新 fencing token 后开始工作。无 Redis 或 Redis 运行期失联时，主副本续租失败会立即退出 leader；若 `OPS_REDIS_URL` 已配置则备副本拒绝内存租约（fail closed），不会出现两个自认为 leader 的采集者。启动时 Redis 不可达的副本保持 standby 并在日志报 `[SCHEDULER] ... Redis 选主不可用`；Redis 恢复后需重启该副本让其重新建立共享状态客户端。
+- **无 Redis 单进程**：未配置 `OPS_REDIS_URL` 时 `LeaseManager` 使用进程内内存租约并在启动日志给出“选主降级为进程内租约，仅单进程部署安全”的明确告警；本地单测/`start.sh` 行为保持可用。**多副本部署必须配置 `OPS_REDIS_URL`**。
+- **探针**：`deploy/schedule_healthcheck.py` 仍检查 PID 1 与心跳文件时效；热备每轮也刷新心跳，所以 Docker 不会因“未当上 leader”重启热备。`SIGTERM` 会取消监控/续租协程并主动释放租约，备副本可立即接管。
+- **Syslog 注意**：`OPS_SYSLOG_ENABLED=true` 时接收器按现有逻辑随 scheduler 进程启动；多副本 HA 下应保持默认 `false`，确需启用时只部署一个接收器副本或在上游做单活分流，避免同一日志重复入库。
+- 选主自检（Redis db 2）：`docker compose exec redis redis-cli -a "$REDIS_PASSWORD" -n 2 GET aether:scheduler:leader` 应只看到一个 owner；`TTL aether:scheduler:leader` 为正且随续租刷新。`docker kill aether-scheduler-1` 后观察 `scheduler-2` 日志出现 `获得分布式 leader 租约`，TTL + 轮询间隔内完成接管；`docker compose up -d scheduler-1` 后它应显示热备、不抢主。
+
+### 17.4 高可用参考拓扑（`deploy/prod/docker-compose.ha.yml`，含 Redis Sentinel）
+
+该文件是核心平台的可执行 Compose 参考栈（与基础单机 `docker-compose.yml` 分开部署，不替代五套独立子系统的生产渲染脚本）：
+
+| 服务 | 数量 | 说明 / 探针 |
+|---|---|---|
+| `pg-primary` | 1 | PostgreSQL 16 主库，`wal_level=replica`、`max_wal_senders=10`、`wal_keep_size=256MB`、`hot_standby=on`、`max_connections` 可调；`pg_isready` 探针。入口包装脚本幂等创建复制角色并写入 `pg_hba.conf` 复制规则 |
+| `pg-replica` | 1 | 首次启动用 `pg_basebackup -Fp -Xs -P -R` 从主库拉基线，之后持续流复制（只读热备）；探针同时核对 `pg_isready` 与 `pg_is_in_recovery()=t` |
+| `redis-master` / `redis-replica` | 1 + 1 | Redis 7，密码认证 + `masterauth`、AOF `everysec`；主从探针 `redis-cli ping`；由 Redis Sentinel 监控与自动提升 |
+| `redis-sentinel-1/2/3` | 3 | Sentinel 监听 26379，`quorum=2`，`down-after-milliseconds=5000`，`failover-timeout=60000`，`parallel-syncs=1`，带 `auth-pass`；配置持久化到各自 `/data/sentinel.conf` |
+| `redis-router` | 1 | HAProxy TCP 入口：对主从节点做 `AUTH + INFO` 健康检查，只路由 `role:master`；应用 `OPS_REDIS_URL`/Celery Broker/Result 使用 `redis-router:6379`，Sentinel 提升后角色切换自动跟随 |
+| `aether-api-1/2` | 2 | 无状态 API 副本，`OPS_RUN_COLLECTOR=false`、`OPS_USE_CELERY=true`；Python 标准库探针 GET `/health/ready`；上传卷共享 |
+| `celery-worker-1/2` | 2 | Celery Worker，`--concurrency=${CELERY_WORKER_CONCURRENCY:-4}`；`celery inspect ... ping` 探针；挂载同一上传卷 |
+| `scheduler-1/2` | 2 | 均 `OPS_RUN_COLLECTOR=true`，由 Redis 租约选主；`schedule_healthcheck.py` 探针，standby 心跳也保持新鲜 |
+
+所有应用容器共享 `x-ha-app-env`：PostgreSQL 池参数、流水线 TTL/队列、Registry/上传/采集开关、`OPS_SECRET_KEY`/`OPS_DATA_KEY`/`OPS_REDIS_URL`/Broker；Scheduler 额外注入 leader 参数与保留策略。HA 文件只使用占位符，不在仓库保存真实密钥；没有新增 Python 运行时依赖。
+
+### 17.5 部署与验证
+
+```bash
+cp .env.example .env.ha
+# 编辑 .env.ha：替换所有 replace-with-*；补齐 POSTGRES_REPLICATION_PASSWORD、POSTGRES_PRIMARY_HOST 等
+docker compose --env-file .env.ha -f deploy/prod/docker-compose.ha.yml up -d --build
+docker compose --env-file .env.ha -f deploy/prod/docker-compose.ha.yml ps
+```
+
+1. 查看 `ps`：`aether-api-1/2`、`celery-worker-1/2`、`scheduler-1/2`、`pg-primary/pg-replica`、`redis-master/redis-replica`、三个 Sentinel、`redis-router` 均为 healthy（或至少两个 Sentinel healthy，quorum=2）。
+2. 验证数据库复制：在主库 `psql -U $POSTGRES_USER -d $POSTGRES_DB -c "SELECT client_addr,state,sync_state,replay_lag FROM pg_stat_replication;"` 应出现 `pg-replica`；在备库 `SELECT pg_is_in_recovery();` 返回 `t`。
+3. 验证 Redis 主从与 Sentinel：`docker compose ... exec redis-master redis-cli -a "$REDIS_PASSWORD" info replication` 应有 `role:master` 且 connected_slaves≥1；`... exec redis-sentinel-1 redis-cli -p 26379 sentinel get-master-addr-by-name aether-master` 应返回当前主库地址；`... exec redis-router redis-cli -a "$REDIS_PASSWORD" info replication` 应返回 `role:master`。
+4. 验证选主：`GET aether:scheduler:leader` 只有一个 owner，`scheduler-1/2` 中仅一个日志出现“获得分布式 leader 租约”，另一个出现“本副本处于热备”；通过在 API 触发一条 simulation 流水线并查 `/api/v1/pipelines/runs/{id}` 确认任务由 Celery 执行且步骤日志逐条落库。
+
+### 17.6 故障切换手册
+
+- **API 副本故障**：负载均衡/上游摘除不健康实例即可；另一副本共享 PostgreSQL/Redis/上传卷继续服务。重启 API 后流水线不会因其重启被标记 interrupted（`USE_CELERY + 共享 Redis`）。HTTP 层会话票据/限流/吊销与 Celery 队列共用 Redis db（状态 db 2、Broker db 0、Result db 1），全走 `redis-router`。
+- **Scheduler leader 故障**：
+  1. `docker kill scheduler-1`（或观察其健康检查失败）；不要同时杀两个副本，否则没有活跃采集者。
+  2. 等待 `SCHEDULER_LEADER_TTL_SECONDS + 轮询间隔`（默认约 30–35s）；`scheduler-2` 日志出现获得租约，Redis `aether:scheduler:leader` 的 owner 变更。
+  3. 检查告警/指标/审计只出现一份：对同一规则/同一分钟核对 `alert_events`/通知去重键；若原 leader 被恢复，它应停留在热备并持续刷新心跳。
+  4. 原 leader 恢复后若 `OPS_REDIS_URL` 的共享客户端已降级，重启该副本以重新加入；不要通过把备副本 `OPS_RUN_COLLECTOR` 改回 false 来掩盖选主问题。
+- **Celery Worker 故障**：消息若未被确认或 Worker 中断，Scheduler 在租约 TTL 过期后调用 `recover_expired_pipeline_runs()` 重新派发；确认 `run:{id}` 租约只有一个 owner、已完成步骤在数据库中保持 `succeeded`。若 Broker 长时间不可用，Worker 数减少但 API 仍可读；恢复 Workers 后观察队列排空。**不要手工把 running 改成 succeeded**。
+- **Redis 主库故障**：等待 Sentinel（`down-after=5s`、`failover-timeout=60s`，quorum 2）完成 `+switch-master`；`redis-sentinel-*` 日志与 `sentinel get-master-addr-by-name aether-master` 应指向新主；`redis-router` 在健康检查（约 4–6s）后把新主标为 active，旧主降为 replica 后作为备用。人工演练可执行 `docker compose ... exec redis-sentinel-1 redis-cli -p 26379 sentinel failover aether-master`，然后重新执行第 3 步信息核对。期间若有请求失败，API 需重试或由负载均衡重放只读请求；登录会话/票据是临时状态，Redis 故障后用户可能需重新登录。
+- **PostgreSQL 主库故障**（参考 Compose 为异步流复制，RPO 为尚未复制到备库的最后事务，可能是 0 到秒级；不能宣称零数据丢失）：
+  1. 停止或隔离旧主，避免双写：`docker compose ... stop aether-api-1 aether-api-2 celery-worker-1 celery-worker-2 scheduler-1 scheduler-2`（或摘除入口流量）。
+  2. 在备库提升：`docker compose ... exec pg-replica gosu postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pg_promote();"`，确认 `SELECT pg_is_in_recovery();` 变为 `f`。若备库未追上且数据不可接受，应从备份恢复而不是强推。
+  3. 修改 `.env.ha` 的 `POSTGRES_PRIMARY_HOST=pg-replica`（`POSTGRES_UPSTREAM_HOST` 仍为初始化上游 `pg-primary`，不要指向备库自身），重新创建应用容器：`docker compose --env-file .env.ha -f deploy/prod/docker-compose.ha.yml up -d --force-recreate aether-api-1 aether-api-2 celery-worker-1 celery-worker-2 scheduler-1 scheduler-2`。
+  4. 旧主恢复后**不得直接接回写入**：按 PostgreSQL 官方流程用 `pg_rewind` 或清空 `ha_pg_primary` 数据卷后以新主为上游重建为备库，核对 `pg_stat_replication` 与 `pg_is_in_recovery()=t`，再把拓扑切回。Compose 命名卷的“删除/重建”与 `pg_rewind` 会清空旧主本地数据，操作前确认已备份/确认切换点。
+  5. 备份：HA 下数据库仍必须 `pg_dump`/WAL 归档到独立存储（本参考 Compose 不包含归档到对象存储，RPO/RTO 由外部备份方案补齐）；`ha_uploads` 与数据库须同一维护窗口成对备份。跨主机部署时 Compose 命名卷不共享，需要先把 `/app/data/uploads` 换成企业 RWX/NFS 或对象存储，否则多 API/Worker 读不到彼此产物。
+- **Redis 与 PostgreSQL 连接池容量**：每进程最多持有 `OPS_DB_POOL_SIZE + OPS_DB_MAX_OVERFLOW` 个数据库连接。基础容量估算 = `(API 进程数 + Scheduler 实例数 + Celery Worker 实例数 × 每实例 prefork 子进程数) × (POOL_SIZE + MAX_OVERFLOW)`；例如 2 API + 2 Scheduler + 2 Worker × concurrency 4 = 12 个应用进程/子进程，默认 30 上限即 360，应调高 `POSTGRES_MAX_CONNECTIONS` 或降低池/Worker 并发，并为复制、监控、运维保留余量。HA 示例使用 `POSTGRES_MAX_CONNECTIONS=300`；超限时取连接会等待 `OPS_DB_POOL_TIMEOUT` 后报错。生产建议在前面加 PgBouncer 并单独核算池上限；`OPS_DB_STATEMENT_TIMEOUT_MS` 默认 30000 抑制失控查询。
+
+### 17.7 D-34 回归清单
+
+- `tests/test_round3_d34_ha.py`：Celery 任务注册与 JSON 参数、`USE_CELERY` 派发/槽位释放、Broker 失败明确告警并回退线程池、继承租约续租/过期拒绝、REST 触发→QA→Ops 全链路经 Celery 任务运行、共享 Redis 下 API 启动不误伤 running 运行、Scheduler 选主互斥/续租/主失联接管/旧主 fencing、无 Redis 单实例降级告警与“已配置 Redis 不可用 fail closed”、D-34 配置与基础/HA Compose 契约。
+- 仍保留 `tests/test_pipeline_async_runs.py`（线程池执行、逐步可见、取消、重启 interrupted、队列上限）与 `tests/test_celery_config.py`、`tests/test_scheduler_healthcheck.py`、`tests/test_deploy_config.py`、`tests/test_config_settings.py` 作为回归基线。

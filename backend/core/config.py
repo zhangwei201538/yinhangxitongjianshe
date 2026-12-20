@@ -134,6 +134,15 @@ class Settings:
         "OPS_DATABASE_URL",
         f"sqlite:///{(DATA_DIR / 'ops_center.db').as_posix()}",
     )
+    # PostgreSQL/MySQL pool and per-connection safety limits (ignored for SQLite).
+    DB_POOL_SIZE: int = _env_int("OPS_DB_POOL_SIZE", 10)
+    DB_MAX_OVERFLOW: int = _env_int("OPS_DB_MAX_OVERFLOW", 20, minimum=0)
+    DB_POOL_RECYCLE: int = _env_int("OPS_DB_POOL_RECYCLE", 1800)
+    DB_POOL_TIMEOUT: int = _env_int("OPS_DB_POOL_TIMEOUT", 30)
+    DB_STATEMENT_TIMEOUT_MS: int = _env_int("OPS_DB_STATEMENT_TIMEOUT_MS", 30000)
+    # PBKDF2-SHA256 work factor for new password hashes; legacy 100k hashes remain verifiable.
+    PASSWORD_HASH_ITERATIONS: int = _env_int("OPS_PASSWORD_HASH_ITERATIONS", 600_000)
+    PASSWORD_HASH_LEGACY_ITERATIONS: int = _env_int("OPS_PASSWORD_HASH_LEGACY_ITERATIONS", 100_000)
 
     # Security / Auth. There is deliberately no built-in signing/encryption key.
     ENVIRONMENT: str = os.getenv("OPS_ENV", "production").strip().lower() or "production"
@@ -263,6 +272,11 @@ class Settings:
     DATA_KEY_PREVIOUS: str = os.getenv("OPS_DATA_KEY_PREVIOUS", "").strip()
     DATA_KEYS: str = os.getenv("OPS_DATA_KEYS", "").strip()
     WS_TICKET_SECONDS: int = int(os.getenv("OPS_WS_TICKET_SECONDS", "30"))
+    # One-time opaque tickets for native browser downloads (compliance/package artifacts).
+    DOWNLOAD_TICKET_SECONDS: int = _env_int("OPS_DOWNLOAD_TICKET_SECONDS", 60)
+    MAX_BUNDLE_BYTES: int = _env_int("OPS_MAX_BUNDLE_BYTES", 512 * 1024 * 1024)
+    # D-41 SFTP upload guard: reject oversized transfers before streaming to disk.
+    SFTP_MAX_BYTES: int = _env_int("OPS_SFTP_MAX_BYTES", 50 * 1024 * 1024)
     # PAM: asciicast v2 Web SSH recordings (redacted before disk) and JIT grants.
     SSH_RECORDING_DIR: Path = Path(
         os.getenv("OPS_SSH_RECORDING_DIR", "").strip() or str(DATA_DIR / "recordings" / "ssh")
@@ -283,6 +297,19 @@ class Settings:
     QA_MAX_HIGH_VULNERABILITIES: int = int(os.getenv("OPS_QA_MAX_HIGH_VULNERABILITIES", "0"))
     # Background pipeline execution leases: Redis when configured, local fallback otherwise.
     PIPELINE_LEASE_TTL_SECONDS: int = _env_int("OPS_PIPELINE_LEASE_TTL_SECONDS", 30)
+    # D-34: pipeline queue/executor sizing and Celery durability knobs. The thread-pool
+    # fallback uses these when Celery/Redis is not available; Celery workers ignore the
+    # per-process slot counter and rely on the Redis lease instead.
+    PIPELINE_MAX_QUEUED_RUNS: int = _env_int("OPS_PIPELINE_MAX_QUEUED_RUNS", 20)
+    PIPELINE_MAX_CONCURRENT_RUNS: int = _env_int("OPS_PIPELINE_MAX_CONCURRENT_RUNS", 4)
+    # D-34: scheduler leader election (Redis lease with fencing token). Replicas that do
+    # not hold the lease stay hot standby and keep their liveness heartbeat fresh.
+    SCHEDULER_LEADER_NAMESPACE: str = "aether:scheduler"
+    SCHEDULER_LEADER_NAME: str = os.getenv("OPS_SCHEDULER_LEADER_NAME", "leader").strip() or "leader"
+    SCHEDULER_LEADER_TTL_SECONDS: int = _env_int("OPS_SCHEDULER_LEADER_TTL_SECONDS", 30)
+    SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS: int = _env_int(
+        "OPS_SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS", 10
+    )
     # Enterprise secret providers (stubs report unconfigured until a real client is injected).
     VAULT_ADDR: str = os.getenv("OPS_VAULT_ADDR", "").strip().rstrip("/")
     VAULT_TOKEN: str = os.getenv("OPS_VAULT_TOKEN", "").strip()

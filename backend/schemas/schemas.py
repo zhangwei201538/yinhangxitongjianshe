@@ -38,6 +38,8 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserOut
+    password_change_required: bool = False
+    password_change_reason: Optional[str] = None
 
 
 # ---------- CMDB ----------

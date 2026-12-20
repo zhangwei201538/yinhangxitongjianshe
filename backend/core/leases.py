@@ -24,6 +24,15 @@ _RENEW_LUA = (
     "redis.call('set',KEYS[1],cjson.encode(obj)); redis.call('pexpire',KEYS[1],ARGV[5]); return 1 end end end; "
     "return 0"
 )
+_REDEEM_LUA = (
+    "local v=redis.call('get',KEYS[1]); "
+    "if v then local ok,obj=pcall(cjson.decode,v); "
+    "if ok and obj.token==ARGV[1] and obj.owner==ARGV[2] then "
+    "obj.token=ARGV[3]; obj.acquired_at=tonumber(ARGV[4]); obj.heartbeat_at=tonumber(ARGV[4]); "
+    "obj.expires_at=tonumber(ARGV[5]); "
+    "redis.call('set',KEYS[1],cjson.encode(obj)); redis.call('pexpire',KEYS[1],ARGV[6]); return 1 end end end; "
+    "return 0"
+)
 _RELEASE_LUA = (
     "local v=redis.call('get',KEYS[1]); "
     "if v then local ok,obj=pcall(cjson.decode,v); "
@@ -196,6 +205,75 @@ class LeaseManager:
             current["expires_at"] = now + ttl
             current["heartbeat_at"] = now
             return True
+
+    def redeem(
+        self,
+        name: str,
+        *,
+        owner: Optional[str] = None,
+        fencing_token: str,
+        new_fencing_token: str,
+        ttl_seconds: float = 30.0,
+    ) -> Optional[Lease]:
+        """Rotate a still-owned lease to a fresh fencing token, atomically.
+
+        Used when a lease travels with a queued job (or before a worker starts executing):
+        only the first consumer of the old token can redeem it. Duplicate messages carrying the
+        same token therefore cannot both pass the pre-execution check.
+        """
+        owner_value = owner or self.owner
+        ttl = max(0.05, float(ttl_seconds))
+        now = float(self._clock())
+        client = self._redis()
+        if client is not None:
+            try:
+                result = client.eval(
+                    _REDEEM_LUA,
+                    1,
+                    self._key(name),
+                    fencing_token,
+                    owner_value,
+                    new_fencing_token,
+                    str(now),
+                    str(now + ttl),
+                    str(max(50, int(ttl * 1000))),
+                )
+                if not result:
+                    return None
+                return Lease(
+                    name=name,
+                    owner=owner_value,
+                    fencing_token=new_fencing_token,
+                    expires_at=now + ttl,
+                    acquired_at=now,
+                    backend="redis",
+                )
+            except Exception as exc:  # noqa: BLE001
+                if not self._redis_errors(exc):
+                    raise
+                self._degrade("redeem", exc)
+        key = self._key(name)
+        with _LOCAL_LOCK:
+            current = _LOCAL_LEASES.get(key)
+            if (
+                current is None
+                or float(current["expires_at"]) <= now
+                or current.get("owner") != owner_value
+                or current.get("token") != fencing_token
+            ):
+                return None
+            current["token"] = new_fencing_token
+            current["acquired_at"] = now
+            current["heartbeat_at"] = now
+            current["expires_at"] = now + ttl
+            return Lease(
+                name=name,
+                owner=owner_value,
+                fencing_token=new_fencing_token,
+                expires_at=now + ttl,
+                acquired_at=now,
+                backend="memory",
+            )
 
     def release(self, name: str, *, owner: Optional[str] = None, fencing_token: str) -> bool:
         owner_value = owner or self.owner

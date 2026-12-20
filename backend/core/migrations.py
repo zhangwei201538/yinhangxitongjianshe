@@ -550,6 +550,57 @@ def _m028_oncall_manager_and_escalation(conn: Connection) -> None:
     ObsAlertEscalationEvent.__table__.create(bind=conn, checkfirst=True)
 
 
+def _m029_inbox_read_receipts(conn: Connection) -> None:
+    """Persist unified-inbox read receipts per user/item (idempotent on old databases)."""
+    from backend.itsm_hub.models import InboxReadReceipt
+
+    InboxReadReceipt.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m030_dr_bcm_tables(conn: Connection) -> None:
+    """Business continuity / chaos DR center tables (targets, runbooks, executions)."""
+    from backend.dr_bcm.models import DrDrillExecution, DrRunbook, DrSystemTarget
+
+    DrSystemTarget.__table__.create(bind=conn, checkfirst=True)
+    DrRunbook.__table__.create(bind=conn, checkfirst=True)
+    DrDrillExecution.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m031_service_portal_and_handover_tables(conn: Connection) -> None:
+    """Service portal catalog/maintenance and on-call shift handover tables."""
+    from backend.obs_collab.handover import ShiftHandover, ShiftHandoverAuditEvent
+    from backend.service_portal.models import (
+        MaintenanceWindow,
+        ServiceCatalogAuditEvent,
+        ServiceCatalogProgressNode,
+        ServiceCatalogRequest,
+    )
+
+    MaintenanceWindow.__table__.create(bind=conn, checkfirst=True)
+    ServiceCatalogRequest.__table__.create(bind=conn, checkfirst=True)
+    ServiceCatalogProgressNode.__table__.create(bind=conn, checkfirst=True)
+    ServiceCatalogAuditEvent.__table__.create(bind=conn, checkfirst=True)
+    ShiftHandover.__table__.create(bind=conn, checkfirst=True)
+    ShiftHandoverAuditEvent.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m032_aam_governance_and_dual_control_tables(conn: Connection) -> None:
+    """Create AAM governance, dual-control, profile and password-policy tables if absent."""
+    from backend.aam_portal.models import (
+        AamApprovalDelegation,
+        AamDualControlChallenge,
+        AamGovernancePolicy,
+        AamPasswordPolicyState,
+        AamUserProfile,
+    )
+
+    AamDualControlChallenge.__table__.create(bind=conn, checkfirst=True)
+    AamPasswordPolicyState.__table__.create(bind=conn, checkfirst=True)
+    AamUserProfile.__table__.create(bind=conn, checkfirst=True)
+    AamApprovalDelegation.__table__.create(bind=conn, checkfirst=True)
+    AamGovernancePolicy.__table__.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -579,6 +630,10 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (26, "change_control_tables", _m026_change_control_tables),
     (27, "audit_correlation_id", _m027_audit_correlation_id),
     (28, "oncall_manager_and_escalation", _m028_oncall_manager_and_escalation),
+    (29, "inbox_read_receipts", _m029_inbox_read_receipts),
+    (30, "dr_bcm_tables", _m030_dr_bcm_tables),
+    (31, "service_portal_and_handover_tables", _m031_service_portal_and_handover_tables),
+    (32, "aam_governance_and_dual_control_tables", _m032_aam_governance_and_dual_control_tables),
 ]
 
 

@@ -339,3 +339,12 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 - 权威边界已收口：dev-release 只读镜像 wiki/collaborations/release-audit；release-audit 的 users 只读；AAM 继续唯一负责账号写。旧/新告警规则与协同单/事件增加统一只读视图及幂等投影服务，不删除历史表。
 - 执行面：流水线后台任务持有带 fencing token 的 Redis/本地心跳租约，失活可接管；scheduler 额外负责 JIT 到期回收、失活流水线接管、告警超时升级。所有后台/请求审计共享 `X-Correlation-ID` 并进入防篡改哈希链。
 - 企业边界：Vault/KMS/国密/ LDAP 都是显式契约与可注入适配器，未配置或缺少可选库保持 `unconfigured`/显式错误，不回退伪成功；WORM 归档采用只读 zip + manifest SHA-256 签名与离线校验器。
+
+## 13. 三轮底座落点（D-32..D-37）
+
+- **安全与审计隔离**：`users.role` 新增独立 `auditor`（兼容 `sec_admin` / `sys_admin` / 存量 `admin`）；`viewer` 与审计只读角色不再能读取 PAM 录像，拒绝写入 `RECORDING_ACCESS_DENIED` 审计。审计日志、WORM 归档列表/导出与监管快报使用审计角色边界。PBKDF2-SHA256 新建口令 600,000 次，登录成功后透明升级旧 100k 哈希；非 SQLite 引擎使用有界连接池、回收/等待超时与连接级 statement timeout。
+- **合规归档**：导出同步写 `.meta.json` 侧车（bundle_id、archive_sha256、size_bytes、range、valid），列表只读侧车不再全量重哈希；下载走 `FileResponse` 流式，兼容一次性、60 秒、绑定用户与精确路径的原生下载票据；上传校验分块落盘并强制大小上限（413），zip 成员逐块校验，避免整包读入内存。
+- **生产变更硬门禁**：`backend/services/prod_gate.py` 对生产环境资产或 `OPS_REQUIRE_CHANGE_TICKET=true` 下的 Web SSH、批量任务、Live 流水线统一校验 ITSM 已批准且在窗口内的变更单、封网期紧急豁免批复号、逐目标 PAM JIT 有效授权；放行/拦截均入审计链。SSH 双人复核令牌可绑定一次性 WS 票据或首帧 `auth` 握手，查询串令牌仅过渡告警；在线 SSH 会话可被 `admin/sec_admin` 强踢并关闭码 4410。堡垒机新增 base64 管道执行、下载管道执行、解释器内联与子 shell 绕过规则及审计标记。
+- **高可用与持久执行**：`OPS_USE_CELERY=true` 时流水线由 Celery Worker 执行，租约随任务原子兑换 fencing token，步骤状态持久化并可从已完成步骤续跑；Broker 不可用明确日志并降级线程池。Scheduler 以 Redis 租约选主，仅 leader 采集/告警/回收；`deploy/prod/docker-compose.ha.yml` 提供 PostgreSQL 流复制、Redis 主从 + 3 Sentinel、HAProxy 主路由及 API/Worker/Scheduler 多副本参考拓扑。
+- **业务连续性与服务门户**：新增 `backend/dr_bcm`（目标/Runbook/演练状态机、RTO/RPO 达标、故障注入、归档证据并进入 WORM 包 `data/dr_bcm_drills.json`）；`backend/service_portal`（状态页、维护窗口、自助目录进度与哈希链）；CMDB 递归业务影响面与可插拔 K8s/Prometheus 发现（未配置明确 `unconfigured`、人工资产不覆盖）；`obs_collab` 值班交接快照/签收、AIOps 两小时前变更/发布关联 + Wiki/Runbook 本地检索。
+- **FinOps 与监管快报**：`backend/finops` 基于资产与历史指标做离线趋势/高水位预测、峰值扩容评估、低负载资产复核清单与按部门/应用成本估算；缺样本/缺费率显式 `insufficient_*`，不伪造账单。监管快报由 `MajorIncidentReport` + 可选证据生成 30 分钟快报 JSON/Markdown 与等保自评证据清单，缺失项 `pending`、自评结论保持待人工复核。

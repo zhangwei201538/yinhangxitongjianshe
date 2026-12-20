@@ -4,16 +4,31 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.aam_portal import sso
+from backend.aam_portal.governance import (
+    HIGH_RISK_LOGIN_ROLES,
+    TRIAD_EXCLUSIVE_ROLES,
+    TRIAD_ROLE_LABELS,
+    assign_triad_role,
+    create_delegation,
+    get_governance_policy,
+    get_user_identity_claims,
+    list_delegations,
+    map_legacy_to_triad_role,
+    revoke_delegation,
+    update_governance_policy,
+)
 from backend.aam_portal.models import (
     AamAuditLog,
     AamAuthCode,
@@ -24,6 +39,7 @@ from backend.aam_portal.models import (
     AamRbacMatrix,
     AamSession,
     AamSigningKey,
+    AamUserProfile,
 )
 from backend.aam_portal.service import (
     change_user_password,
@@ -102,7 +118,19 @@ def openid_configuration(request: Request, db: Session = Depends(get_db)):
         "scopes_supported": ["openid", "profile", "email", "roles"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
         "code_challenge_methods_supported": ["S256"],
-        "claims_supported": ["sub", "preferred_username", "name", "email", "groups", "role", "mfa_verified", "sid"],
+        "claims_supported": [
+            "sub",
+            "preferred_username",
+            "name",
+            "email",
+            "groups",
+            "role",
+            "triad_role",
+            "department",
+            "business_line",
+            "mfa_verified",
+            "sid",
+        ],
     }
 
 
@@ -477,7 +505,47 @@ def authorize_post(
         return HTMLResponse(page, status_code=403, headers={"Cache-Control": "no-store"})
 
     mfa_verified = False
-    if require_mfa and user_has_totp:
+    gov_policy = get_governance_policy(db)
+    user_claims = get_user_identity_claims(db, user.username, user.role)
+    is_high_risk_user = (
+        (user.role or "").strip().lower() in HIGH_RISK_LOGIN_ROLES
+        or user_claims["triad_role"] in HIGH_RISK_LOGIN_ROLES
+    )
+    must_verify_mfa = (require_mfa and user_has_totp) or (
+        bool(gov_policy.mfa_enforce_high_risk_login) and is_high_risk_user
+    )
+    if must_verify_mfa:
+        if not user_has_totp:
+            login_limiter.record_failure(limiter_key)
+            record_aam_audit(
+                db,
+                event_type="SSO_MFA_REQUIRED_BLOCKED",
+                actor=user.username,
+                subject=f"aam-{hashlib.sha256(user.username.encode('utf-8')).hexdigest()[:12]}",
+                client_id=client.client_id,
+                ip_address=ip,
+                status="blocked",
+                detail="高危登录策略强制要求 TOTP MFA，用户尚未完成绑定",
+            )
+            db.commit()
+            page = sso.render_login_page(
+                _login_page_fields(
+                    client_id=client.client_id,
+                    redirect_uri=redirect_uri,
+                    response_type=response_type,
+                    scope=scope,
+                    state=state,
+                    nonce=nonce,
+                    code_challenge=code_challenge,
+                    code_challenge_method=code_challenge_method,
+                    prompt=prompt,
+                ),
+                client_name=client.client_name,
+                error="高危角色登录策略已开启，请先完成 TOTP MFA 绑定后再登录",
+                username=actor,
+                show_otp=True,
+            )
+            return HTMLResponse(page, status_code=403, headers={"Cache-Control": "no-store"})
         if not otp or verify_user_totp(db, user.username, otp) is None:
             login_limiter.record_failure(limiter_key)
             login_ip_limiter.record_failure(ip)
@@ -828,6 +896,7 @@ def token_endpoint(
     db.add(session_row)
 
     issuer = _issuer_base(request)
+    identity_claims = get_user_identity_claims(db, auth_code.username, auth_code.role)
     claims = {
         "iss": issuer,
         "sub": auth_code.subject,
@@ -837,6 +906,9 @@ def token_endpoint(
         "name": auth_code.display_name,
         "email": auth_code.email,
         "role": auth_code.role,
+        "triad_role": identity_claims["triad_role"],
+        "department": identity_claims["department"],
+        "business_line": identity_claims["business_line"],
         "groups": auth_code.groups or [f"bank-{auth_code.role}"],
         "mfa_verified": mfa_verified,
     }
@@ -901,6 +973,9 @@ def userinfo_endpoint(authorization: Optional[str] = Header(None), db: Session =
         "name": claims.get("name"),
         "email": claims.get("email"),
         "role": claims.get("role"),
+        "triad_role": claims.get("triad_role") or map_legacy_to_triad_role(claims.get("role")),
+        "department": claims.get("department", ""),
+        "business_line": claims.get("business_line", ""),
         "groups": claims.get("groups", []),
         "mfa_verified": bool(claims.get("mfa_verified", False)),
     }
@@ -971,6 +1046,10 @@ class DualControlVerifyIn(BaseModel):
     resource_id: Optional[str] = Field(None, max_length=192)
     requester: Optional[str] = Field(None, max_length=64)
     executor: Optional[str] = Field(None, max_length=64)
+    # Aliases used by the cross-subsystem hard-gate verifier (backend.services.dual_control).
+    operation: Optional[str] = Field(None, max_length=96)
+    target: Optional[str] = Field(None, max_length=192)
+    username: Optional[str] = Field(None, max_length=64)
 
 
 class RbacMatrixItemIn(BaseModel):
@@ -994,6 +1073,24 @@ class PolicyUpdateIn(BaseModel):
     idle_lock_minutes: int = Field(15, ge=1, le=240)
     max_concurrent_sessions: int = Field(3, ge=1, le=20)
     password_rotation_days: int = Field(90, ge=15, le=365)
+    mfa_enforce_dual_control: Optional[bool] = None
+    mfa_enforce_high_risk_login: Optional[bool] = None
+
+
+class TriadRoleAssignIn(BaseModel):
+    triad_role: str = Field(..., min_length=2, max_length=32)
+    department: str = Field("", max_length=128)
+    business_line: str = Field("", max_length=128)
+    held_roles: Optional[List[str]] = None
+
+
+class DelegationCreateIn(BaseModel):
+    delegator: Optional[str] = Field(None, max_length=64)
+    delegatee: str = Field(..., min_length=1, max_length=64)
+    scopes: List[str] = Field(default_factory=lambda: ["change_approval"])
+    starts_at: datetime
+    ends_at: datetime
+    reason: str = Field("", max_length=500)
 
 
 class MfaVerifyIn(BaseModel):
@@ -1422,7 +1519,25 @@ def approve_dual_control_endpoint(
         raise HTTPException(status_code=403, detail="当前复核人角色无权执行双人复核")
 
     mfa_verified = False
-    if has_confirmed_totp(db, approver_user.username):
+    gov_policy = get_governance_policy(db)
+    approver_has_totp = has_confirmed_totp(db, approver_user.username)
+    if approver_has_totp or bool(gov_policy.mfa_enforce_dual_control):
+        if not approver_has_totp:
+            record_aam_audit(
+                db,
+                event_type="DUAL_CONTROL_MFA_REQUIRED_BLOCKED",
+                actor=approver_user.username,
+                subject=challenge.requester,
+                client_id=challenge.challenge_id,
+                ip_address=ip,
+                status="blocked",
+                detail="策略强制要求双人复核校验 TOTP MFA，但复核人尚未绑定",
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=403,
+                detail="策略强制要求双人复核通过 TOTP MFA 二次校验，请复核人先完成 MFA 绑定",
+            )
         if not body.otp or verify_user_totp(db, approver_user.username, body.otp) is None:
             login_limiter.record_failure(limiter_key)
             record_aam_audit(
@@ -1499,19 +1614,38 @@ def verify_dual_control_endpoint(
     request: Request,
     body: DualControlVerifyIn,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
 ):
-    """Verify and atomically consume a single-use dual-control approval token."""
+    """Verify and atomically consume a single-use dual-control approval token.
+
+    Accepts either a logged-in user bearer token (console/browser callers) or the
+    one-time ``aam_dc_`` approval token itself as bearer (server-to-server hard-gate
+    verifiers such as SSH/batch, which hold no user session).
+    """
     _ensure_seeded(db)
+    authorization = request.headers.get("authorization", "")
+    bearer = (
+        authorization.split(" ", 1)[1].strip()
+        if authorization.lower().startswith("bearer ") and " " in authorization
+        else ""
+    )
+    action = body.action or body.operation
+    resource_id = body.resource_id or body.target
+    executor = body.executor or body.username
+    if bearer and bearer == body.approval_token and bearer.startswith("aam_dc_"):
+        consumer = (executor or body.requester or "service").strip() or "service"
+    else:
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=bearer) if bearer else None
+        current_user = get_current_user(request, credentials, db)
+        consumer = current_user.username
     ip = request.client.host if request.client else "127.0.0.1"
     status_code, payload = verify_and_consume_dual_control_token(
         db,
         approval_token=body.approval_token,
-        action=body.action,
-        resource_id=body.resource_id,
+        action=action,
+        resource_id=resource_id,
         requester=body.requester,
-        executor=body.executor,
-        consumer=current_user.username,
+        executor=executor,
+        consumer=consumer,
         ip_address=ip,
     )
     if status_code == 200:
@@ -1594,6 +1728,7 @@ def save_rbac_matrix(
 def get_policies(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
     _ensure_seeded(db)
     p = db.query(AamPolicyConfig).filter(AamPolicyConfig.policy_key == "default").first()
+    gov = get_governance_policy(db)
     return {
         "mfa_required": p.mfa_required,
         "mfa_methods": p.mfa_methods or [],
@@ -1604,6 +1739,8 @@ def get_policies(db: Session = Depends(get_db), _user: User = Depends(get_curren
         "max_concurrent_sessions": p.max_concurrent_sessions,
         "password_rotation_days": p.password_rotation_days,
         "password_rotation_enforced": True,
+        "mfa_enforce_dual_control": bool(gov.mfa_enforce_dual_control),
+        "mfa_enforce_high_risk_login": bool(gov.mfa_enforce_high_risk_login),
         "updated_by": p.updated_by,
         "updated_at": utc_iso_z(p.updated_at),
     }
@@ -1634,11 +1771,21 @@ def update_policies(
     ):
         setattr(p, field, getattr(body, field))
     p.updated_by = current_user.username
+    if body.mfa_enforce_dual_control is not None or body.mfa_enforce_high_risk_login is not None:
+        update_governance_policy(
+            db,
+            mfa_enforce_dual_control=body.mfa_enforce_dual_control,
+            mfa_enforce_high_risk_login=body.mfa_enforce_high_risk_login,
+            actor=current_user.username,
+        )
     record_aam_audit(
         db,
         event_type="POLICY_UPDATED",
         actor=current_user.username,
-        detail=f"更新 MFA 与会话策略（MFA={body.mfa_required}, 超时={body.session_timeout_minutes}m）",
+        detail=(
+            f"更新 MFA 与会话策略（MFA={body.mfa_required}, 超时={body.session_timeout_minutes}m, "
+            f"双人复核强制MFA={body.mfa_enforce_dual_control}, 高危登录强制MFA={body.mfa_enforce_high_risk_login}）"
+        ),
     )
     db.commit()
     return get_policies(db=db, _user=current_user)
@@ -1910,7 +2057,7 @@ def list_aam_audit(
 @aam_api_router.get("/audit/verify")
 def verify_audit_chain_endpoint(
     db: Session = Depends(get_db),
-    _current_user: User = Depends(require_role("admin")),
+    _current_user: User = Depends(require_role("auditor")),
 ):
     return verify_aam_audit_chain(db)
 
@@ -2053,3 +2200,178 @@ def purge_demo_data(
         "deleted_sessions": deleted_sessions,
         "deleted_audits": deleted_audits,
     }
+
+
+# ---------------------------------------------------------------------------
+# Triad Roles (Three-Powers Separation) & Approval Delegation (A-25)
+# ---------------------------------------------------------------------------
+
+
+@aam_api_router.get("/triad-roles")
+def list_triad_roles(
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    _ensure_seeded(db)
+    users = db.query(User).order_by(User.id.asc()).all()
+    profiles = {p.username: p for p in db.query(AamUserProfile).all()}
+    items = []
+    for u in users:
+        prof = profiles.get(u.username)
+        triad_role = prof.triad_role if prof else map_legacy_to_triad_role(u.role)
+        items.append(
+            {
+                "username": u.username,
+                "full_name": u.full_name,
+                "legacy_role": u.role,
+                "triad_role": triad_role,
+                "triad_role_label": TRIAD_ROLE_LABELS.get(triad_role, triad_role),
+                "department": prof.department if prof else "",
+                "business_line": prof.business_line if prof else "",
+                "is_active": bool(u.is_active),
+                "assigned_by": prof.assigned_by if prof else "legacy-map",
+                "updated_at": utc_iso_z(prof.updated_at) if prof else None,
+            }
+        )
+    return {
+        "exclusive_roles": sorted(TRIAD_EXCLUSIVE_ROLES),
+        "role_labels": TRIAD_ROLE_LABELS,
+        "items": items,
+    }
+
+
+@aam_api_router.put("/triad-roles/{username}")
+def update_triad_role_endpoint(
+    username: str,
+    request: Request,
+    body: TriadRoleAssignIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    _ensure_seeded(db)
+    target = db.query(User).filter(User.username == username.strip()).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    ip = request.client.host if request.client else "127.0.0.1"
+    status_code, payload = assign_triad_role(
+        db,
+        username=target.username,
+        triad_role=body.triad_role,
+        department=body.department,
+        business_line=body.business_line,
+        held_roles=body.held_roles,
+        actor=current_user.username,
+        ip_address=ip,
+    )
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+@aam_api_router.get("/delegations")
+def get_delegations_endpoint(
+    username: Optional[str] = Query(None),
+    include_inactive: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _ensure_seeded(db)
+    filter_user = username.strip() if username else None
+    if current_user.role != "admin" and filter_user and filter_user.lower() != current_user.username.lower():
+        raise HTTPException(status_code=403, detail="仅管理员可查询他人的审批代理记录")
+    effective_user = filter_user if current_user.role == "admin" else current_user.username
+    return {
+        "items": list_delegations(
+            db,
+            username=effective_user,
+            include_inactive=include_inactive,
+        )
+    }
+
+
+@aam_api_router.post("/delegations", status_code=status.HTTP_201_CREATED)
+def create_delegation_endpoint(
+    request: Request,
+    body: DelegationCreateIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("operator")),
+):
+    _ensure_seeded(db)
+    delegator = (body.delegator or current_user.username).strip()
+    if delegator.lower() != current_user.username.lower() and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可代他人设置审批代理")
+    if db.query(User).filter(User.username == body.delegatee.strip()).first() is None:
+        raise HTTPException(status_code=404, detail="指定的代理人账号不存在")
+    ip = request.client.host if request.client else "127.0.0.1"
+    status_code, payload = create_delegation(
+        db,
+        delegator=delegator,
+        delegatee=body.delegatee,
+        scopes=body.scopes,
+        starts_at=body.starts_at,
+        ends_at=body.ends_at,
+        reason=body.reason,
+        actor=current_user.username,
+        ip_address=ip,
+    )
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+@aam_api_router.delete("/delegations/{delegation_id}")
+def delete_delegation_endpoint(
+    delegation_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("operator")),
+):
+    _ensure_seeded(db)
+    ip = request.client.host if request.client else "127.0.0.1"
+    status_code, payload = revoke_delegation(
+        db,
+        delegation_id=delegation_id,
+        actor=current_user.username,
+        is_admin=current_user.role == "admin",
+        ip_address=ip,
+    )
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+# Endpoints other standalone hosts mount so their browsers call same-origin:
+# dual-control review (SSH/ITSM) and AAM audit-chain verification (audit workbench).
+# Management/governance routes stay AAM-only.
+_AAM_SHARED_ROUTES = {
+    ("POST", "/api/v1/aam/dual-control/challenge"),
+    ("POST", "/api/v1/aam/dual-control/approve"),
+    ("POST", "/api/v1/aam/dual-control/verify"),
+    ("GET", "/api/v1/aam/audit/verify"),
+}
+
+
+def _build_aam_shared_router() -> APIRouter:
+    shared = APIRouter(tags=["AAM 跨子系统共享接口"])
+    for route in aam_api_router.routes:
+        if not isinstance(route, APIRoute) or not route.methods:
+            continue
+        methods = sorted(method for method in route.methods if (method, route.path) in _AAM_SHARED_ROUTES)
+        if not methods:
+            continue
+        shared.add_api_route(
+            route.path,
+            route.endpoint,
+            methods=methods,
+            response_model=route.response_model,
+            status_code=route.status_code,
+            dependencies=list(route.dependencies or []),
+            summary=route.summary,
+            description=route.description,
+            responses=dict(route.responses or {}),
+            name=route.name,
+            response_model_by_alias=route.response_model_by_alias,
+            response_model_exclude_unset=route.response_model_exclude_unset,
+            response_model_exclude_defaults=route.response_model_exclude_defaults,
+            response_model_exclude_none=route.response_model_exclude_none,
+            include_in_schema=route.include_in_schema,
+            response_class=route.response_class,
+        )
+    return shared
+
+
+aam_shared_router = _build_aam_shared_router()

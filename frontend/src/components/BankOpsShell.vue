@@ -10,6 +10,7 @@ import {
   resolveSubsystemKey,
   type SubsystemKey,
 } from '@/config/subsystems'
+import { useInboxUnread } from '@/composables/useInboxUnread'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 
@@ -54,7 +55,12 @@ const appContext = useAppContextStore()
 const menuOpen = ref(false)
 const switcherOpen = ref(false)
 const inboxOpen = ref(false)
-const inboxUnread = ref(0)
+const {
+  unreadCount: inboxUnread,
+  p1UnclaimedCount: inboxP1Unclaimed,
+  setUnreadCount: setInboxUnread,
+  setP1UnclaimedCount: setInboxP1Unclaimed,
+} = useInboxUnread()
 const paletteOpen = ref(false)
 const accountWrap = ref<HTMLElement | null>(null)
 const switcherWrap = ref<HTMLElement | null>(null)
@@ -143,11 +149,20 @@ async function handleLogout() {
         <button
           type="button"
           class="bank-switcher-btn"
+          :class="{ 'is-p1-alert': inboxP1Unclaimed > 0 }"
           aria-label="打开统一待办中心"
           data-testid="my-inbox-btn"
           @click="inboxOpen = true"
         >
           <span>待办</span>
+          <span
+            v-if="inboxP1Unclaimed > 0"
+            class="bank-p1-pill"
+            data-testid="my-inbox-p1-alert"
+            :title="`有 ${inboxP1Unclaimed} 个 P1 故障待认领`"
+          >
+            P1×{{ inboxP1Unclaimed }}
+          </span>
           <span v-if="inboxUnread > 0" class="bank-tab-count" data-testid="my-inbox-badge">{{
             inboxUnread > 99 ? '99+' : inboxUnread
           }}</span>
@@ -250,7 +265,12 @@ async function handleLogout() {
       <slot />
     </main>
 
-    <MyInboxDrawer :open="inboxOpen" @close="inboxOpen = false" @unread-change="(c) => (inboxUnread = c)" />
+    <MyInboxDrawer
+      :open="inboxOpen"
+      @close="inboxOpen = false"
+      @unread-change="setInboxUnread"
+      @p1-unclaimed-change="setInboxP1Unclaimed"
+    />
     <GlobalCommandPalette v-model:open="paletteOpen" />
   </div>
 </template>
@@ -289,6 +309,22 @@ async function handleLogout() {
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+}
+
+.bank-switcher-btn.is-p1-alert {
+  border-color: #b91c1c;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.bank-p1-pill {
+  background: #b91c1c;
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
 }
 
 .bank-switcher-popover {

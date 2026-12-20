@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from backend.api.permissions import assert_app_role, get_user_role_env_grants
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, wants_paging
-from backend.core.security import get_current_user
+from backend.core.security import VALID_ROLES, get_current_user, resolve_download_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import Application, ImagePromotion, ImageRecord, ReleaseBundle
 from backend.models.models import User
@@ -397,10 +397,11 @@ def get_release_bundle_detail(
 def export_release_bundle(
     bundle_id: int,
     request: Request,
+    ticket: Optional[str] = Query(None, max_length=512),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
 ):
     """Download a frozen bundle as a JSON attachment (needs preprod access on the application)."""
+    current_user = resolve_download_user(request, ticket, db, allowed_roles=VALID_ROLES)
     bundle = db.query(ReleaseBundle).filter(ReleaseBundle.id == bundle_id).first()
     if bundle is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="冻结发布包不存在")

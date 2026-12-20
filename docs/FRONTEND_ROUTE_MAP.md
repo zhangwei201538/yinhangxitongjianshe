@@ -19,6 +19,24 @@
 | QA 质量门禁与测试环境锁 | `qa_gate`（dsh D-22） | `QualityGatePanel.vue`、`TestEnvBoard.vue` | `GET /api/v1/qa/gates`、`POST /api/v1/qa/gates/{id}/uat-signoff`、`GET /api/v1/qa/envs` |
 | 管理层度量与端到端发布全景 | 聚合/度量（待后端接入） | `ExecutiveMetricsPanel.vue`、`ReleaseJourneyTimeline.vue` | `GET /api/v1/metrics/executive`、`GET /api/v1/metrics/release-journey`（缺口时降级为诚实“未采集/待校验”并局部复用 `/infra/overview`、`/aam/audit/verify`、`/audit/verify`、`/release/freeze/status`） |
 
+## 三轮新增路由契约与遗留清理（A-24..A-29）
+
+| 能力 | 归属后端 | 前端消费入口 | 接口契约 |
+| --- | --- | --- | --- |
+| 待办已读持久化与实时未读角标 | `itsm_hub`（dsh D-33） | `MyInboxDrawer.vue`、`BankOpsShell.vue`、`BankSubsystemShell.vue` | `GET /api/v1/itsm/inbox/unread-count`、`POST /api/v1/itsm/inbox/{id}/read`（404 降级为用户隔离 `localStorage`） |
+| 大文件一次性票据流式下载 | `auth`（dsh 待接） | `api/client.ts` (`api.download`) | `POST /api/v1/auth/download-ticket`（404/405/501 回退 blob） |
+| 三权分立角色、严格 MFA 与审批代理 | `bank-aam-portal`（反重力已实现） | `AamTriadRolesTab.vue`、`AamMfaWizardModal.vue`、`AamDelegationsTab.vue` | `GET/PUT /api/v1/aam/triad-roles`、`GET/POST/DELETE /api/v1/aam/delegations` |
+| Web SSH 多标签、SFTP 与 PAM JIT | `infra_ops` / `ssh` / `pam`（dsh 待接） | `SshView.vue`、`SshSftpDrawer.vue`、`SshJitModal.vue` | `GET/POST /api/v1/ssh/{asset_id}/sftp/{list,upload,download}`、`POST /api/v1/pam/jit/request`、WS 首帧 `auth_handshake` |
+| 业务服务门户与状态页 | `service_portal`（dsh D-36） | `ServicePortalView.vue` | `GET /api/v1/portal/{status,maintenance,requests}`、`POST /api/v1/portal/requests` |
+| 灾备 BCM 工作台 | `dr_bcm`（dsh D-35） | `DrBcmPanel.vue` | `GET /api/v1/dr-bcm/overview`、`POST /api/v1/dr-bcm/steps/{id}/execute`、`POST /api/v1/dr-bcm/failback`、`GET /api/v1/dr-bcm/report/download` |
+| 安全审计员专域（严格按角色显隐） | `release_audit` / `ssh` / `aam` | `ComplianceAuditWorkbench.vue` | `GET /api/v1/ssh/recordings`、`/api/v1/ssh/sessions/active`、`POST /api/v1/ssh/sessions/{id}/kill`、`POST /api/v1/compliance/worm/verify`、`GET /api/v1/compliance/regulatory-report/preview` |
+| 交接班、业务拓扑、AIOps 与 FinOps | `obs_collab` / `cmdb` / `finops`（dsh D-36/D-37） | `ShiftHandoverPanel.vue`、`TopologyImpactPanel.vue`、`AiopsContextSidebar.vue`、`FinOpsDashboardPanel.vue` | `GET/POST /api/v1/obs-collab/handovers`、`POST /api/v1/obs-collab/handovers/{id}/ack`、`GET /api/v1/cmdb/topology/impact`、`GET /api/v1/obs-collab/aiops-context`、`GET /api/v1/finops/overview` |
+
+**已清理遗留项（A-29）**：
+- 移除 `InfraOpsView.vue` 重复的 `legacy-cmdb` Tab（`/cmdb` 统一指向 `cmdb`）；
+- 移除 `ObservabilityCollabView.vue` 重复的 `legacy-wiki` Tab（`/wiki` 统一指向 `wiki`）；
+- 移除空目录 `frontend/src/router/` 与废弃文件 `frontend/src/navigation.ts`（`AppLayout.vue` 内联保留兼容常量）。
+
 ## 收敛优先级建议
 
 1. **P0**：明确 `users` / `permissions` 唯一写权威为 `bank-aam-portal`；其他子系统不得再暴露管理员改密/建号/提权写路由。

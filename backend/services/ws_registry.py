@@ -7,7 +7,8 @@ closure of connections they can see.
 import asyncio
 import logging
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Dict, Optional, Set
 
 from fastapi import WebSocket
@@ -39,6 +40,7 @@ class WSConnection:
     close_sent: bool = False
     revocation_detail: Optional[str] = None
     revoke_event: Optional[asyncio.Event] = None
+    connected_at: float = field(default_factory=time.time)
 
 
 class ConnectionRegistry:
@@ -82,6 +84,29 @@ class ConnectionRegistry:
     def active_count(self) -> int:
         with self._lock:
             return sum(len(group) for group in self._by_sid.values())
+
+    def list_active(self, *, ssh_only: bool = False) -> list[dict]:
+        """Snapshot live, non-closing connections for operator monitoring."""
+        with self._lock:
+            records = [record for group in self._by_sid.values() for record in group]
+        rows: list[dict] = []
+        for record in records:
+            if record.closing:
+                continue
+            if ssh_only and record.asset_id is None:
+                continue
+            rows.append(
+                {
+                    "session_id": record.sid,
+                    "username": record.username,
+                    "role": record.role,
+                    "asset_id": record.asset_id,
+                    "asset_auth_type": record.asset_auth_type,
+                    "required_role": record.required_role,
+                    "connected_at": record.connected_at,
+                }
+            )
+        return sorted(rows, key=lambda row: (row["connected_at"], row["session_id"]))
 
     def _request_close(self, records: list, detail: str) -> int:
         closed = 0

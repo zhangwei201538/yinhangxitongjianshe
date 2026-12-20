@@ -1,46 +1,73 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import '@xterm/xterm/css/xterm.css'
-import { api } from '@/api/client'
+import DualControlModal, { type DualControlConfirmPayload } from '@/components/DualControlModal.vue'
+import SshJitModal from '@/components/ssh/SshJitModal.vue'
+import SshSftpDrawer from '@/components/ssh/SshSftpDrawer.vue'
+import SshSnippetPanel from '@/components/ssh/SshSnippetPanel.vue'
+import SshTerminalPane, { type SshPaneStatus } from '@/components/ssh/SshTerminalPane.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
 import { useUiStore } from '@/stores/ui'
 import { canExecOn } from '@/utils/display'
-import { parseWsSessionRevoked, shouldReconnectWs, WS_SESSION_REVOKED_CODE, wsCloseMessage } from '@/utils/wsSession'
+import { isProdAsset } from '@/utils/prodEnv'
+import type { Asset } from '@/api/types'
+
+interface SshTabSession {
+  id: string
+  assetId: number | null
+  selectedAssetId: number | null
+  hostname: string
+  connected: boolean
+  connecting: boolean
+  reconnecting: boolean
+  sessionRevoked: boolean
+  statusText: string
+  approvalToken?: string
+  changeTicket: string
+}
 
 const route = useRoute()
 const auth = useAuthStore()
 const cmdb = useCmdbStore()
 const ui = useUiStore()
 
+let tabSeq = 1
+const tabs = ref<SshTabSession[]>([
+  {
+    id: `tab-${tabSeq}`,
+    assetId: null,
+    selectedAssetId: null,
+    hostname: '',
+    connected: false,
+    connecting: false,
+    reconnecting: false,
+    sessionRevoked: false,
+    statusText: '未连接',
+    changeTicket: '',
+  },
+])
+const activeTabId = ref(tabs.value[0].id)
+const splitMode = ref(false)
 const hostSearch = ref('')
-const selectedAssetId = ref<number | null>(null)
-/** Asset id of the currently open SSH session (distinct from mere selection). */
-const connectedAssetId = ref<number | null>(null)
-/** Asset id of the connection currently being established, if any. */
-const connectingAssetId = ref<number | null>(null)
-const connected = ref(false)
-const connecting = ref(false)
-const sessionRevoked = ref(false)
-const statusText = ref('未连接')
-const container = ref<HTMLDivElement | null>(null)
-// 连接归属校验：每次 connect() 递增，慢打开的旧连接回调据此放弃写入。
-let connectEpoch = 0
+const snippetOpen = ref(false)
+const sftpOpen = ref(false)
+const jitOpen = ref(false)
+const jitExpiresAt = ref<number | null>(null)
+const nowTs = ref(Date.now())
+let jitTimer: number | null = null
 
-let terminal: Terminal | null = null
-let fitAddon: FitAddon | null = null
-let socket: WebSocket | null = null
-let resizeObserver: ResizeObserver | null = null
-let resizeTimer: number | null = null
-let disposed = false
+const dualControlState = reactive({
+  open: false,
+  targetAssetId: null as number | null,
+  targetTabId: '',
+  targetHostname: '',
+})
 
+const paneRefs = new Map<string, InstanceType<typeof SshTerminalPane>>()
 const quickCommands = ['help', 'uptime', 'uname -a', 'df -h', 'free -m', 'ip a', 'ls -la']
 
 const execAssets = computed(() => cmdb.allAssets.filter((asset) => canExecOn(asset, auth.isOperator, auth.isAdmin)))
-
 const visibleAssets = computed(() => {
   const keyword = hostSearch.value.trim().toLowerCase()
   if (!keyword) return execAssets.value
@@ -52,6 +79,34 @@ const visibleAssets = computed(() => {
   )
 })
 
+const activeTab = computed(() => tabs.value.find((t) => t.id === activeTabId.value) ?? tabs.value[0])
+const secondaryTab = computed(() => {
+  if (!splitMode.value || tabs.value.length < 2) return null
+  return tabs.value.find((t) => t.id !== activeTab.value?.id) ?? null
+})
+const renderedTabs = computed(() =>
+  secondaryTab.value ? [activeTab.value, secondaryTab.value].filter(Boolean) : [activeTab.value].filter(Boolean),
+)
+const jitRemainingText = computed(() => {
+  if (!jitExpiresAt.value) return ''
+  const sec = Math.max(0, Math.floor((jitExpiresAt.value - nowTs.value) / 1000))
+  if (sec <= 0) return '已到期'
+  return `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, '0')}秒`
+})
+
+function setPaneRef(tabId: string, el: unknown): void {
+  if (el) paneRefs.set(tabId, el as InstanceType<typeof SshTerminalPane>)
+  else paneRefs.delete(tabId)
+}
+
+function requiresDualControl(asset: Asset): boolean {
+  return isProdAsset(asset)
+}
+
+function isAssetConnected(assetId: number): boolean {
+  return tabs.value.some((t) => t.assetId === assetId && t.connected)
+}
+
 function statusDotClass(status: string): string {
   if (status === 'online') return 'bg-status-success'
   if (status === 'warning') return 'bg-status-warning'
@@ -59,306 +114,195 @@ function statusDotClass(status: string): string {
   return 'bg-ink-subtle'
 }
 
-function fit(): void {
-  if (!fitAddon || !terminal) return
-  try {
-    fitAddon.fit()
-  } catch {
-    // Container may be detached during route transitions.
-  }
+function onPaneStatus(status: SshPaneStatus): void {
+  const tab = tabs.value.find((t) => t.id === status.tabId)
+  if (!tab) return
+  tab.connected = status.connected
+  tab.connecting = status.connecting
+  tab.reconnecting = status.reconnecting
+  tab.sessionRevoked = status.sessionRevoked
+  tab.statusText = status.statusText
 }
 
-function scheduleFit(): void {
-  if (resizeTimer !== null) window.clearTimeout(resizeTimer)
-  resizeTimer = window.setTimeout(() => {
-    resizeTimer = null
-    fit()
-  }, 150)
+function activePane() {
+  return paneRefs.get(activeTab.value.id)
 }
 
-function sendFrame(payload: Record<string, unknown>): void {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return
-  socket.send(JSON.stringify(payload))
-}
-
-function sendResize(): void {
-  if (!terminal) return
-  sendFrame({ type: 'resize', cols: terminal.cols, rows: terminal.rows })
-}
-
-function writeSystem(message: string, color = '\x1b[1;36m'): void {
-  terminal?.write(`\r\n${color}[${message}]\x1b[0m\r\n`)
-}
-
-function disconnect(silent = true): void {
-  connectEpoch += 1
-  if (socket) {
-    socket.onclose = null
-    socket.onmessage = null
-    socket.onerror = null
-    socket.onopen = null
-    socket.close()
-    socket = null
-  }
-  connecting.value = false
-  connected.value = false
-  connectedAssetId.value = null
-  connectingAssetId.value = null
-  if (!silent) statusText.value = '未连接'
-}
-
-/** 当前活跃连接（已连接或建立中）的目标资产 id。 */
-function activeConnectionAssetId(): number | null {
-  return connectedAssetId.value ?? (connecting.value ? connectingAssetId.value : null)
-}
-
-/** 已有活跃/建立中连接时，切换目标前需要用户显式确认，避免误杀会话。 */
-async function confirmSwitch(targetAssetId?: number): Promise<boolean> {
-  // During the WS-ticket request `connecting` is true but `socket` is not assigned
-  // yet; a fast switch in that window must still ask for confirmation.
-  if (!socket && !connecting.value) return true
-  const target = cmdb.allAssets.find((item) => item.id === (targetAssetId ?? selectedAssetId.value))
-  const targetName = target?.hostname ?? '目标节点'
-  const ok = await ui.confirmDialog({
+async function confirmSwitchIfBusy(tab: SshTabSession, targetAssetId: number): Promise<boolean> {
+  if (!tab.connected && !tab.connecting) return true
+  if (tab.assetId === targetAssetId) return true
+  const target = cmdb.allAssets.find((item) => item.id === targetAssetId)
+  return ui.confirmDialog({
     title: '切换 SSH 连接',
-    message: connected.value
-      ? `当前仍连接在另一台主机上。确认断开现有会话并连接到「${targetName}」吗？`
-      : `正在建立连接，确认中止当前连接并连接到「${targetName}」吗？`,
+    message: tab.connected
+      ? `当前标签仍连接在另一台主机上。确认断开现有会话并连接到「${target?.hostname ?? '目标节点'}」吗？`
+      : `正在建立连接，确认中止当前连接并连接到「${target?.hostname ?? '目标节点'}」吗？`,
     confirmText: '断开并切换',
     danger: true,
   })
-  return ok
 }
 
-async function connect(switchConfirmed = false): Promise<void> {
-  if (!selectedAssetId.value) return
-  const asset = cmdb.allAssets.find((item) => item.id === selectedAssetId.value)
+async function startConnect(tab: SshTabSession, asset: Asset, approvalToken?: string): Promise<void> {
+  tab.assetId = asset.id
+  tab.selectedAssetId = asset.id
+  tab.hostname = asset.hostname
+  tab.approvalToken = approvalToken
+  await nextTick()
+  await paneRefs.get(tab.id)?.connect(asset.id, approvalToken, false, tab.changeTicket)
+}
+
+async function connect(
+  switchConfirmed = false,
+  tab = activeTab.value,
+  targetAssetId = tab.selectedAssetId ?? tab.assetId,
+): Promise<void> {
+  if (!targetAssetId) return
+  const asset = cmdb.allAssets.find((item) => item.id === targetAssetId)
   if (!asset || !canExecOn(asset, auth.isOperator, auth.isAdmin)) {
     ui.notify('当前角色无权连接该节点终端', 'error')
     return
   }
-  const activeTarget = activeConnectionAssetId()
-  // Already establishing this exact target: ignore duplicate clicks.
-  if (connecting.value && activeTarget === asset.id) return
-  // Switching away from a live/connecting target requires explicit confirmation
-  // (covers the toolbar "连接 / 重连" button, not only the per-host buttons).
-  if (!switchConfirmed && activeTarget !== null && activeTarget !== asset.id) {
-    if (!(await confirmSwitch(asset.id))) return
+  if (tab.connecting && tab.assetId === asset.id) return
+  if (!switchConfirmed && !(await confirmSwitchIfBusy(tab, asset.id))) return
+  if (requiresDualControl(asset) && !tab.approvalToken) {
+    dualControlState.open = true
+    dualControlState.targetAssetId = asset.id
+    dualControlState.targetTabId = tab.id
+    dualControlState.targetHostname = asset.hostname
+    return
   }
-  // 先释放旧连接（disconnect 会推进 epoch），再领取本次连接自己的 epoch；
-  // 若顺序颠倒，本次连接会被 disconnect 的递增立刻作废，守卫会当场关闭新 socket。
-  disconnect()
-  const epoch = ++connectEpoch
-  connecting.value = true
-  connectingAssetId.value = asset.id
-  sessionRevoked.value = false
-  statusText.value = '正在建立 SSH 双向通道...'
-  terminal?.reset()
-  terminal?.write('\x1b[1;36m[正在申请一次性 WS 票据并连接目标节点...]\x1b[0m\r\n')
-  try {
-    const ws = await api.openWs(`/ws/ssh/${asset.id}`)
-    if (disposed || epoch !== connectEpoch) {
-      // Unmounted or superseded while awaiting the WS ticket: release the socket.
-      ws.close()
-      return
-    }
-    socket = ws
-    ws.onopen = () => {
-      if (disposed || epoch !== connectEpoch) {
-        ws.close()
-        return
-      }
-      connected.value = true
-      connectedAssetId.value = asset.id
-      connecting.value = false
-      connectingAssetId.value = null
-      statusText.value = `SSH 双向实时通道已建立 · ${asset.hostname}`
-      fit()
-      sendResize()
-      terminal?.focus()
-    }
-    ws.onmessage = (event) => {
-      const revoked = parseWsSessionRevoked(event.data)
-      if (revoked) {
-        sessionRevoked.value = true
-        connected.value = false
-        connectedAssetId.value = null
-        statusText.value = '会话已失效（已登出/权限变更）'
-        writeSystem(revoked, '\x1b[1;31m')
-        terminal?.write('\x1b[2m[连接已关闭，请重新选择节点或点击重连]\x1b[0m\r\n')
-        ui.notify(revoked, 'error')
-        return
-      }
-      terminal?.write(String(event.data))
-    }
-    ws.onclose = (event) => {
-      if (epoch !== connectEpoch) return
-      socket = null
-      connected.value = false
-      connectedAssetId.value = null
-      connecting.value = false
-      connectingAssetId.value = null
-      if (sessionRevoked.value) return
-      const message = wsCloseMessage(event.code)
-      if (message) {
-        writeSystem(message, '\x1b[1;31m')
-        statusText.value = event.code === WS_SESSION_REVOKED_CODE ? '会话已失效（已登出/权限变更）' : message
-        if (event.code === WS_SESSION_REVOKED_CODE) {
-          // Also surface as a global toast: a concurrent REST 401 may redirect away from
-          // this page immediately after the server closes the terminal.
-          ui.notify(message, 'error')
-        }
-        if (!shouldReconnectWs(event.code)) {
-          // SSH never auto-reconnects; make the terminal state explicit.
-          terminal?.write('\x1b[2m[连接已关闭，请重新选择节点或点击重连]\x1b[0m\r\n')
-        }
-      } else {
-        writeSystem('会话已断开', '\x1b[1;33m')
-        statusText.value = '会话已断开'
-      }
-    }
-    ws.onerror = () => {
-      if (epoch !== connectEpoch) return
-      socket = null
-      connected.value = false
-      connectedAssetId.value = null
-      connecting.value = false
-      connectingAssetId.value = null
-      statusText.value = '连接错误'
-    }
-  } catch (error) {
-    if (epoch !== connectEpoch) return
-    socket = null
-    connecting.value = false
-    connectingAssetId.value = null
-    connected.value = false
-    connectedAssetId.value = null
-    statusText.value = '连接失败'
-    ui.notify((error as Error).message, 'error')
-  }
+  await startConnect(tab, asset, tab.approvalToken)
 }
 
-/** 用户主动点击主机/连接按钮：活跃连接目标不同时先确认。 */
 async function connectManual(assetId: number): Promise<void> {
-  if (!assetId) return
-  if (selectedAssetId.value !== assetId && !canConnectTo(assetId)) {
+  const asset = cmdb.allAssets.find((item) => item.id === assetId)
+  if (!asset || !canExecOn(asset, auth.isOperator, auth.isAdmin)) {
     ui.notify('当前角色无权连接该节点终端', 'error')
     return
   }
-  // Switching is decided by the active connection target, not by mere selection:
-  // selecting another row without connecting must not trigger a dialog later.
-  const activeTarget = activeConnectionAssetId()
-  const switching = activeTarget !== null && activeTarget !== assetId
-  // Confirm before mutating the selection: cancelling keeps the current host
-  // selected and its live session untouched.
-  if (switching && !(await confirmSwitch(assetId))) return
-  selectedAssetId.value = assetId
-  await connect(true)
+  const tab = activeTab.value
+  const switching = (tab.connected || tab.connecting) && tab.assetId !== null && tab.assetId !== assetId
+  if (switching && !(await confirmSwitchIfBusy(tab, assetId))) return
+  tab.approvalToken = undefined
+  await connect(true, tab, assetId)
 }
 
-function canConnectTo(assetId: number): boolean {
+async function openInNewTab(assetId: number): Promise<void> {
   const asset = cmdb.allAssets.find((item) => item.id === assetId)
-  return Boolean(asset && canExecOn(asset, auth.isOperator, auth.isAdmin))
+  if (!asset || !canExecOn(asset, auth.isOperator, auth.isAdmin)) {
+    ui.notify('当前角色无权连接该节点终端', 'error')
+    return
+  }
+  tabSeq += 1
+  const newTab: SshTabSession = {
+    id: `tab-${tabSeq}`,
+    assetId: asset.id,
+    selectedAssetId: asset.id,
+    hostname: asset.hostname,
+    connected: false,
+    connecting: false,
+    reconnecting: false,
+    sessionRevoked: false,
+    statusText: '未连接',
+    changeTicket: '',
+  }
+  tabs.value.push(newTab)
+  activeTabId.value = newTab.id
+  await nextTick()
+  await connect(true, newTab, asset.id)
+}
+
+function closeTab(tabId: string): void {
+  if (tabs.value.length <= 1) return
+  paneRefs.get(tabId)?.disconnect(false)
+  const idx = tabs.value.findIndex((t) => t.id === tabId)
+  tabs.value = tabs.value.filter((t) => t.id !== tabId)
+  if (activeTabId.value === tabId) {
+    activeTabId.value = tabs.value[Math.max(0, idx - 1)].id
+  }
+  if (tabs.value.length < 2) splitMode.value = false
 }
 
 function selectOnly(assetId: number): void {
-  selectedAssetId.value = assetId
+  const tab = activeTab.value
+  tab.selectedAssetId = assetId
+  if (!tab.connected && !tab.connecting) {
+    tab.assetId = assetId
+    tab.hostname = cmdb.allAssets.find((a) => a.id === assetId)?.hostname || ''
+  }
+}
+
+async function onDualControlConfirmed(payload: DualControlConfirmPayload): Promise<void> {
+  dualControlState.open = false
+  const tab = tabs.value.find((t) => t.id === dualControlState.targetTabId)
+  const asset = cmdb.allAssets.find((a) => a.id === dualControlState.targetAssetId)
+  if (!tab || !asset) return
+  await startConnect(tab, asset, payload.approvalToken)
+}
+
+function disconnect(silent = false): void {
+  activePane()?.disconnect(silent)
 }
 
 function sendQuickCommand(command: string): void {
-  if (!connected.value) return
-  sendFrame({ type: 'input', data: `${command}\r` })
+  activePane()?.sendInput(`${command}\r`)
+}
+
+function insertSnippet(command: string): void {
+  // Intentionally omit trailing \r so operators can inspect before executing.
+  activePane()?.sendInput(command)
 }
 
 function sendCtrlC(): void {
-  if (!connected.value) return
-  sendFrame({ type: 'input', data: '\x03' })
+  activePane()?.sendInput('\x03')
 }
 
 function clearTerminal(): void {
-  terminal?.clear()
+  activePane()?.clearTerminal()
 }
 
-function assetIdFromRoute(): number | null {
-  const raw = Array.isArray(route.query.asset_id) ? route.query.asset_id[0] : route.query.asset_id
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+function onJitGranted(payload: { expiresAt: number }): void {
+  jitExpiresAt.value = payload.expiresAt
+  nowTs.value = Date.now()
+  if (jitTimer !== null) window.clearInterval(jitTimer)
+  jitTimer = window.setInterval(() => {
+    nowTs.value = Date.now()
+  }, 1000)
 }
 
-/** 进入页面只选中，不再自动连接首台主机；URL 带 asset_id 时也仅预选中并提示点击连接。 */
 async function initializeSelection(): Promise<void> {
-  const wanted = assetIdFromRoute()
-  if (
-    wanted &&
-    cmdb.allAssets.some((asset) => asset.id === wanted && canExecOn(asset, auth.isOperator, auth.isAdmin))
-  ) {
-    selectedAssetId.value = wanted
-    ui.notify(`已选中目标节点，点击「连接」建立 SSH 会话`, 'info')
-  } else if (!selectedAssetId.value) {
-    const first = execAssets.value.find((asset) => asset.status !== 'offline') ?? execAssets.value[0]
-    selectedAssetId.value = first ? first.id : null
+  const raw = Array.isArray(route.query.asset_id) ? route.query.asset_id[0] : route.query.asset_id
+  const wanted = Number(raw)
+  const validWanted = Number.isFinite(wanted) && wanted > 0 ? wanted : null
+  if (validWanted && execAssets.value.some((a) => a.id === validWanted)) {
+    selectOnly(validWanted)
+    ui.notify('已选中目标节点，点击「连接」建立 SSH 会话', 'info')
+  } else if (!activeTab.value.selectedAssetId) {
+    const first = execAssets.value.find((a) => a.status !== 'offline') ?? execAssets.value[0]
+    if (first) selectOnly(first.id)
   }
-  await nextTick()
-  fit()
 }
 
 watch(
   () => route.query.asset_id,
-  async () => {
-    if (disposed) return
-    await initializeSelection()
-  },
+  () => void initializeSelection(),
 )
-
 onMounted(async () => {
-  if (!container.value) return
-  terminal = new Terminal({
-    cursorBlink: true,
-    fontSize: 13,
-    fontFamily: "'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace",
-    theme: {
-      background: '#030706',
-      foreground: '#00ff66',
-      cursor: '#00ff66',
-      black: '#000000',
-      brightGreen: '#00ff66',
-      green: '#00b34a',
-    },
-    scrollback: 5000,
-    convertEol: false,
-  })
-  fitAddon = new FitAddon()
-  terminal.loadAddon(fitAddon)
-  terminal.open(container.value)
-  terminal.onData((data) => {
-    if (connected.value) sendFrame({ type: 'input', data })
-  })
-  terminal.onResize(() => sendResize())
-  resizeObserver = new ResizeObserver(scheduleFit)
-  resizeObserver.observe(container.value)
-  fit()
-
   await cmdb.loadAllAssets()
-  if (disposed) return
   await initializeSelection()
 })
-
 onBeforeUnmount(() => {
-  disposed = true
-  if (resizeTimer !== null) window.clearTimeout(resizeTimer)
-  resizeObserver?.disconnect()
-  resizeObserver = null
-  disconnect()
-  terminal?.dispose()
-  terminal = null
-  fitAddon = null
+  if (jitTimer !== null) window.clearInterval(jitTimer)
 })
 </script>
 
 <template>
   <section class="grid grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-12 lg:gap-5">
     <div class="surface-card space-y-2 rounded-card p-4 min-w-0 lg:col-span-4">
-      <h3 class="mb-1 text-xs font-semibold uppercase text-ink-strong">选择目标节点</h3>
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-xs font-semibold uppercase text-ink-strong">选择目标节点</h3>
+        <button type="button" class="btn btn-secondary btn-sm" @click="jitOpen = true">PAM JIT 提权</button>
+      </div>
       <input
         v-model="hostSearch"
         class="cyber-input w-full rounded-control px-3 py-1.5 text-xs"
@@ -372,9 +316,9 @@ onBeforeUnmount(() => {
             type="button"
             class="min-w-0 flex-1 rounded-control border p-2.5 text-left text-xs transition"
             :class="
-              connectedAssetId === asset.id
+              isAssetConnected(asset.id)
                 ? 'border-status-success bg-emerald-500/10'
-                : selectedAssetId === asset.id
+                : activeTab.selectedAssetId === asset.id
                   ? 'border-brand-600 bg-brand-600/10'
                   : 'border-line hover:bg-surface-hover'
             "
@@ -387,9 +331,12 @@ onBeforeUnmount(() => {
             <div class="mt-0.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-ink-muted">
               <span class="truncate">{{ asset.ip }}:{{ asset.port }} · {{ asset.auth_type }}</span>
               <span class="flex shrink-0 items-center gap-1">
-                <span v-if="connectedAssetId === asset.id" class="status-badge status-badge-success">已连接</span>
-                <span v-else-if="selectedAssetId === asset.id" class="status-badge status-badge-info">当前选中</span>
-                <span v-if="asset.auth_type === 'local'" class="text-status-warning">仅Admin</span>
+                <span v-if="isAssetConnected(asset.id)" class="status-badge status-badge-success">已连接</span>
+                <span v-else-if="activeTab.selectedAssetId === asset.id" class="status-badge status-badge-info"
+                  >当前选中</span
+                >
+                <span v-if="requiresDualControl(asset)" class="text-status-danger">双人复核</span>
+                <span v-else-if="asset.auth_type === 'local'" class="text-status-warning">仅Admin</span>
               </span>
             </div>
           </button>
@@ -401,34 +348,89 @@ onBeforeUnmount(() => {
           >
             连接
           </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm shrink-0"
+            :aria-label="`新标签打开 ${asset.hostname}`"
+            :data-testid="`ssh-new-tab-${asset.id}`"
+            @click="openInNewTab(asset.id)"
+          >
+            +标签
+          </button>
         </div>
       </div>
     </div>
 
     <div class="flex flex-col gap-3 min-w-0 lg:col-span-8">
+      <div
+        v-if="jitExpiresAt"
+        class="rounded-card border border-status-warning bg-amber-500/10 px-3 py-1.5 text-xs text-ink-strong"
+        data-testid="ssh-jit-countdown"
+      >
+        PAM JIT 临时授权生效中 · 剩余有效期：<span class="font-mono font-bold">{{ jitRemainingText }}</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="SSH 会话标签页">
+        <div
+          v-for="tab in tabs"
+          :key="tab.id"
+          class="flex items-center gap-1 rounded-control border px-2 py-1 text-xs"
+          :class="
+            tab.id === activeTabId ? 'border-brand-600 bg-brand-600/10 text-ink-strong' : 'border-line text-ink-muted'
+          "
+        >
+          <button type="button" class="font-mono" :data-testid="`ssh-tab-${tab.id}`" @click="activeTabId = tab.id">
+            {{ tab.hostname || '未选主机' }}{{ tab.connected ? ' ●' : '' }}
+          </button>
+          <button v-if="tabs.length > 1" type="button" class="px-1" aria-label="关闭标签" @click="closeTab(tab.id)">
+            ×
+          </button>
+        </div>
+        <button
+          v-if="tabs.length > 1"
+          type="button"
+          class="btn btn-secondary btn-sm"
+          data-testid="ssh-split-toggle"
+          @click="splitMode = !splitMode"
+        >
+          {{ splitMode ? '取消分屏' : '分屏对比' }}
+        </button>
+      </div>
+
       <div class="surface-card flex flex-wrap items-center justify-between gap-2 rounded-card px-4 py-2.5">
         <div class="flex items-center gap-2 text-xs">
           <span
             class="pulse-dot"
-            :class="connected ? 'bg-emerald-600 text-emerald-600' : 'bg-rose-600 text-rose-600'"
+            :class="activeTab.connected ? 'bg-emerald-600 text-emerald-600' : 'bg-rose-600 text-rose-600'"
           ></span>
-          <span class="font-mono text-ink-strong">{{ statusText }}</span>
+          <span class="font-mono text-ink-strong">{{ activeTab.statusText }}</span>
         </div>
-        <div class="flex flex-wrap gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <input
+            v-model="activeTab.changeTicket"
+            type="text"
+            maxlength="64"
+            class="cyber-input w-36 rounded-control px-2 py-1 font-mono text-xs"
+            placeholder="变更单号（可选）"
+            aria-label="ITSM 变更单号"
+            data-testid="ssh-change-ticket-input"
+          />
           <button
             v-for="command in quickCommands"
             :key="command"
             type="button"
             class="btn btn-secondary btn-sm font-mono disabled:opacity-40"
-            :disabled="!connected"
+            :disabled="!activeTab.connected"
             @click="sendQuickCommand(command)"
           >
             {{ command }}
           </button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="snippetOpen = !snippetOpen">片段库</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="sftpOpen = true">SFTP</button>
           <button
             type="button"
             class="btn btn-secondary btn-sm disabled:opacity-40"
-            :disabled="!connected"
+            :disabled="!activeTab.connected"
             @click="sendCtrlC"
           >
             Ctrl+C
@@ -437,7 +439,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn-primary btn-sm disabled:opacity-40"
-            :disabled="!selectedAssetId"
+            :disabled="!activeTab.selectedAssetId && !activeTab.assetId"
             @click="connect()"
           >
             连接 / 重连
@@ -445,7 +447,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn-danger btn-sm disabled:opacity-40"
-            :disabled="!connected && !connecting"
+            :disabled="!activeTab.connected && !activeTab.connecting"
             @click="disconnect(false)"
           >
             断开连接
@@ -453,19 +455,54 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="ssh-terminal-box ssh-terminal-height min-h-[400px] rounded-card">
-        <div ref="container" class="ssh-xterm"></div>
+      <SshSnippetPanel
+        :open="snippetOpen"
+        :connected="activeTab.connected"
+        @close="snippetOpen = false"
+        @insert="insertSnippet"
+      />
+
+      <div class="grid gap-3" :class="splitMode && secondaryTab ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'">
+        <SshTerminalPane
+          v-for="tab in tabs"
+          v-show="renderedTabs.some((t) => t.id === tab.id)"
+          :key="tab.id"
+          :ref="(el) => setPaneRef(tab.id, el)"
+          :tab-id="tab.id"
+          :asset-id="tab.assetId"
+          :hostname="tab.hostname"
+          :dual-control-token="tab.approvalToken"
+          :change-ticket="tab.changeTicket"
+          @status-change="onPaneStatus"
+        />
       </div>
       <div class="text-[10px] text-ink-subtle">
-        xterm.js 真终端 · 输入/resize 使用带类型 WebSocket 帧 · 全部指令写入审计日志
+        多标签 / 双终端分屏堡垒机 · 生产节点自动触发双人复核（首帧握手，绝不拼入 URL）· 4410 吊销自动阻断重连
       </div>
     </div>
+
+    <SshSftpDrawer
+      :open="sftpOpen"
+      :asset-id="activeTab.assetId"
+      :hostname="activeTab.hostname"
+      @close="sftpOpen = false"
+    />
+    <SshJitModal
+      :open="jitOpen"
+      :asset-id="activeTab.assetId"
+      :hostname="activeTab.hostname"
+      @close="jitOpen = false"
+      @granted="onJitGranted"
+    />
+    <DualControlModal
+      :open="dualControlState.open"
+      title="生产主机 SSH 双人复核"
+      :description="`节点 ${dualControlState.targetHostname} 属于生产受控节点，需第二复核人核验通过后通过首帧安全握手建连。`"
+      :applicant="auth.user?.username || ''"
+      action="ssh:prod_login"
+      :resource-id="dualControlState.targetHostname"
+      @cancel="dualControlState.open = false"
+      @confirm="onDualControlConfirmed"
+    />
   </section>
 </template>
-
-<style scoped>
-.ssh-terminal-height {
-  height: calc(100vh - 14rem);
-  height: calc(100dvh - 14rem);
-}
-</style>

@@ -10,14 +10,14 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from backend.aam_portal.models import AamDualControlChallenge
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
 from backend.core.time_utils import utc_iso_z, utc_now
-from backend.itsm_hub.models import ChangeApproval, ChangeRequest, MajorIncidentReport
+from backend.itsm_hub.models import ChangeApproval, ChangeRequest, InboxReadReceipt, MajorIncidentReport
 from backend.models.bank_platform import Application, PermissionRequest
 from backend.models.infra_ops import ChangeWindow
 from backend.models.models import AlertEvent, User
@@ -25,6 +25,7 @@ from backend.models.obs_collab import ObsIncident
 from backend.models.release_audit import ReleaseProductionApproval
 from backend.release_audit.freeze import ChangeFreezeWindow
 from backend.services.audit_service import record_audit
+from backend.services.dual_control import DualControlError, verify_dual_control
 
 router = APIRouter(prefix="/itsm", tags=["ITSM 变更与重大故障"])
 logger = logging.getLogger(__name__)
@@ -638,10 +639,32 @@ def approve_change(
         )
         _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", row.change_no, detail)
         raise HTTPException(status_code=409 if existing is not None else 403, detail=detail)
+    try:
+        decision = verify_dual_control(
+            payload.approval_token,
+            username=user.username,
+            operation="ticket:ops_approve",
+            target=row.change_no,
+            required=True,
+        )
+    except DualControlError as exc:
+        _audit_failure(
+            db,
+            user,
+            request,
+            "CHANGE_APPROVE_DENIED",
+            row.change_no,
+            f"{exc.code}: {exc}",
+        )
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
     now = utc_now()
     approval.decision = "approved"
     approval.comment = payload.comment.strip()
     approval.decided_at = now
+    approval.aam_verified = True
     if payload.approval_token:
         # Only a non-reversible reference is retained; a raw reusable token never enters audit/DB.
         approval.approval_token = "sha256:" + hashlib.sha256(payload.approval_token.encode("utf-8")).hexdigest()
@@ -655,7 +678,10 @@ def approve_change(
         request=request,
         action="CHANGE_CAB_APPROVE",
         target=row.change_no,
-        detail=f"CAB 会签通过 ({approved_count}/{row.required_approvals})；意见={approval.comment}",
+        detail=(
+            f"CAB 会签通过 ({approved_count}/{row.required_approvals})；意见={approval.comment}"
+            f"；dual_ticket={decision.get('ticket_id', '')}"
+        ),
         app_id=row.application_id,
     )
     db.refresh(row)
@@ -1155,6 +1181,17 @@ def unified_inbox(
             }
         )
     items.extend(_dual_control_items(db, user, now))
+    try:
+        receipt_ids = {
+            row.item_id
+            for row in db.query(InboxReadReceipt.item_id).filter(InboxReadReceipt.username == user.username).all()
+        }
+    except (OperationalError, ProgrammingError):
+        db.rollback()
+        logger.warning("Inbox read-receipt table unavailable; /itsm/inbox returns read=false")
+        receipt_ids = set()
+    for item in items:
+        item["read"] = item["id"] in receipt_ids
     items.sort(key=lambda item: (str(item.get("created_at") or ""), item["id"]), reverse=True)
     counts = {
         "changes": sum(1 for i in items if i["type"] == "change_approval"),
@@ -1166,3 +1203,62 @@ def unified_inbox(
     }
     counts["total"] = len(items)
     return {"generated_at": utc_iso_z(now), "user": user.username, "counts": counts, "items": items}
+
+
+@router.get("/inbox/unread-count")
+def inbox_unread_count(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    body = unified_inbox(db=db, user=user)
+    unread = [item for item in body["items"] if not item.get("read")]
+    return {
+        "unread_count": len(unread),
+        "p1_count": sum(1 for item in unread if item.get("priority") == "P1"),
+    }
+
+
+@router.post("/inbox/{item_id}/read")
+def mark_inbox_item_read(
+    item_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    clean_id = item_id.strip()
+    if not clean_id or len(clean_id) > 191:
+        raise HTTPException(status_code=400, detail="待办事项标识不合法")
+    now = utc_now()
+    receipt = (
+        db.query(InboxReadReceipt)
+        .filter(InboxReadReceipt.username == user.username, InboxReadReceipt.item_id == clean_id)
+        .first()
+    )
+    if receipt is None:
+        receipt = InboxReadReceipt(username=user.username, item_id=clean_id, read_at=now)
+        db.add(receipt)
+        try:
+            db.flush()
+            record_audit(
+                db,
+                username=user.username,
+                module="ITSM",
+                action="INBOX_ITEM_READ",
+                target=clean_id,
+                detail="统一待办事项标记为已读",
+                client_ip=_client_ip(request),
+                commit=False,
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            receipt = (
+                db.query(InboxReadReceipt)
+                .filter(InboxReadReceipt.username == user.username, InboxReadReceipt.item_id == clean_id)
+                .one()
+            )
+        except Exception:
+            db.rollback()
+            raise
+    db.refresh(receipt)
+    return {"item_id": clean_id, "read": True, "read_at": utc_iso_z(receipt.read_at)}

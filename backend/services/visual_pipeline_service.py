@@ -8,6 +8,7 @@ from copy import deepcopy
 import json
 import logging
 import os
+import secrets
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from backend.core.config import settings
 from backend.core.database import SessionLocal
 from backend.core.leases import Lease, LeaseManager
+from backend.core.state_store import state_backend_is_shared
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import (
     AppPermission,
@@ -136,8 +138,37 @@ def get_pipeline_lease_manager() -> LeaseManager:
         return _PIPELINE_LEASE_MANAGER
 
 
+def _pipeline_lease_manager_for_owner(owner: Optional[str] = None) -> LeaseManager:
+    """Lease manager for this process, or for an owner inherited from a queued Celery task.
+
+    Renew/release compare the stored owner string, so a worker that receives a lease acquired
+    by the scheduler must use that same owner value while heartbeating.
+    """
+    default = get_pipeline_lease_manager()
+    if owner is None or owner == default.owner:
+        return default
+    return LeaseManager(namespace="aether:pipeline", owner=owner)
+
+
 def pipeline_lease_name(run_id: int) -> str:
     return f"run:{run_id}"
+
+
+def _lease_from_payload(payload: Optional[dict]) -> Optional[Lease]:
+    """Rebuild a lease handed over through the Celery message (plain JSON only)."""
+    if not isinstance(payload, dict):
+        return None
+    try:
+        return Lease(
+            name=str(payload["name"]),
+            owner=str(payload["owner"]),
+            fencing_token=str(payload["fencing_token"]),
+            expires_at=float(payload["expires_at"]),
+            acquired_at=float(payload["acquired_at"]),
+            backend=str(payload.get("backend") or "redis"),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 class PipelineLeaseGuard:
@@ -146,7 +177,7 @@ class PipelineLeaseGuard:
     def __init__(self, run_id: int, lease: Optional[Lease] = None) -> None:
         self.run_id = run_id
         self.name = pipeline_lease_name(run_id)
-        self.manager = get_pipeline_lease_manager()
+        self.manager = _pipeline_lease_manager_for_owner(lease.owner if lease is not None else None)
         self.ttl_seconds = max(1, int(getattr(settings, "PIPELINE_LEASE_TTL_SECONDS", 30)))
         self.lease = lease or self.manager.acquire(self.name, ttl_seconds=self.ttl_seconds)
         self._valid = self.lease is not None
@@ -166,6 +197,27 @@ class PipelineLeaseGuard:
     def start(self) -> None:
         if not self._valid or self.lease is None or self._thread is not None:
             return
+        # Confirm ownership before the first side effect by rotating to a fresh fencing token.
+        # This matters for a lease inherited from a scheduler: the message may have waited in
+        # the broker longer than the TTL, and two duplicate messages carry the same old token.
+        # Only the first consumer can redeem that token; the loser must not execute anything.
+        rotated_token = secrets.token_hex(16)
+        try:
+            confirmed = self.manager.redeem(
+                self.name,
+                owner=self.lease.owner,
+                fencing_token=self.lease.fencing_token,
+                new_fencing_token=rotated_token,
+                ttl_seconds=self.ttl_seconds,
+            )
+        except Exception:  # noqa: BLE001 - a failed probe must not let the run proceed
+            confirmed = None
+        if not confirmed:
+            with self._state_lock:
+                self._valid = False
+            logger.error("[PIPELINE] 租约预检接管失败（已过期/已被接管/重复消息），拒绝执行 run_id=%s", self.run_id)
+            return
+        self.lease = confirmed
         interval = max(0.05, self.ttl_seconds / 3.0)
 
         def _heartbeat() -> None:
@@ -197,6 +249,20 @@ class PipelineLeaseGuard:
             self.lease = None
         with self._state_lock:
             self._valid = False
+
+    def export_lease(self) -> Optional[dict]:
+        """JSON-safe description of the held lease for handoff to a Celery worker."""
+        lease = self.lease
+        if lease is None:
+            return None
+        return {
+            "name": lease.name,
+            "owner": lease.owner,
+            "fencing_token": lease.fencing_token,
+            "expires_at": lease.expires_at,
+            "acquired_at": lease.acquired_at,
+            "backend": lease.backend,
+        }
 
 
 def run_queue_limit() -> int:
@@ -254,13 +320,44 @@ def dispatch_pipeline_run(
     *,
     slot_reserved: bool = False,
     lease_guard: Optional[PipelineLeaseGuard] = None,
-) -> None:
+) -> str:
     """Hand the rest of a run to the background executor.
 
     The caller must have committed the run (status ``running``) before calling this. A reserved
     queue slot, if any, is released when the run stops executing.
+
+    With ``settings.USE_CELERY`` the run is published to the Celery worker queue. A lease
+    already acquired by the recovering scheduler travels with the message, so the queued task
+    stays fenced and is not enqueued again on every recovery tick. When Redis/Celery is
+    unavailable the local thread pool takes over and the degradation is logged explicitly.
     """
+    if bool(getattr(settings, "USE_CELERY", False)):
+        try:
+            from backend.tasks.celery_app import run_pipeline_run_task
+
+            lease_payload = lease_guard.export_lease() if lease_guard is not None else None
+            if lease_payload is None:
+                run_pipeline_run_task.delay(run_id, actor_id, ctx)
+            else:
+                run_pipeline_run_task.delay(run_id, actor_id, ctx, lease_payload)
+        except Exception as exc:  # noqa: BLE001 - broker/dependency failure degrades to local pool
+            logger.warning(
+                "[PIPELINE] Celery/Redis 派发失败 (%s)，降级为本地线程池执行 run_id=%s",
+                type(exc).__name__,
+                run_id,
+            )
+        else:
+            if slot_reserved:
+                # The slot belongs to this process's local queue; the worker is bounded separately.
+                release_run_slot()
+            logger.info(
+                "[PIPELINE] 已交由 Celery Worker 执行 run_id=%s（租约随任务交接=%s）",
+                run_id,
+                "是" if lease_payload else "否，由 Worker 自行获取",
+            )
+            return "celery"
     _get_run_executor().submit(_run_in_background, run_id, actor_id, ctx, slot_reserved, lease_guard)
+    return "threadpool"
 
 
 def _run_in_background(
@@ -269,14 +366,21 @@ def _run_in_background(
     ctx: Optional[dict],
     slot_reserved: bool,
     lease_guard: Optional[PipelineLeaseGuard] = None,
+    lease_payload: Optional[dict] = None,
 ) -> None:
-    guard = lease_guard or PipelineLeaseGuard(run_id)
+    guard = lease_guard or PipelineLeaseGuard(run_id, lease=_lease_from_payload(lease_payload))
     if not guard.acquired:
         logger.info("[PIPELINE] 运行租约由其他 Worker 持有，跳过重复执行 run_id=%s", run_id)
         if slot_reserved:
             release_run_slot()
         return
     guard.start()
+    if not guard.is_valid:
+        logger.warning("[PIPELINE] 运行租约已失效或无法续期，放弃执行 run_id=%s", run_id)
+        guard.stop()
+        if slot_reserved:
+            release_run_slot()
+        return
     db: Session = SessionLocal()
     try:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
@@ -329,7 +433,17 @@ def _fail_run_in_fresh_session(run_id: int, actor_id: int, error: object) -> Non
 
 
 def mark_interrupted_runs(db: Session) -> int:
-    """Fail orphaned runs; runs with a live lease in another worker are left untouched for takeover."""
+    """Fail orphaned runs; runs with a live lease in another worker are left untouched for takeover.
+
+    When Celery is enabled on top of shared Redis, startup must not fail runs merely because
+    nobody holds the lease at that instant: the task may still be queued in the broker, and the
+    scheduler's recovery loop is the component that re-dispatches runs whose owner lease expired.
+    """
+    if bool(getattr(settings, "USE_CELERY", False)) and state_backend_is_shared():
+        logger.info(
+            "[PIPELINE] USE_CELERY + 共享 Redis：API 启动不回收 running 运行，交由 Celery Worker / Scheduler 租约接管恢复"
+        )
+        return 0
     now = utc_now()
     lease_manager = get_pipeline_lease_manager()
     runs = [
@@ -1125,6 +1239,9 @@ def _advance_pipeline_steps(
             db.refresh(run)
             return run
 
+        if lease_guard is not None and not lease_guard.is_valid:
+            logger.warning("[PIPELINE] 租约在步骤执行前失效，当前 Worker 停止推进 run_id=%s", run.id)
+            return run
         step_cfg = cfg_map.get((step.stage_index, step.step_index), {})
         try:
             _execute_single_step(

@@ -198,3 +198,53 @@ class AamDualControlChallenge(Base):
     consumed_by = Column(String(64), nullable=True)
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, nullable=False, default=utc_now)
+
+
+class AamUserProfile(Base):
+    """AAM-side triad role (three-powers separation) and org-scope claim binding."""
+
+    __tablename__ = "aam_user_profiles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), unique=True, nullable=False, index=True)
+    # sys_admin | sec_admin | auditor | operator | viewer
+    triad_role = Column(String(32), nullable=False, default="viewer", index=True)
+    department = Column(String(128), nullable=False, default="")
+    business_line = Column(String(128), nullable=False, default="")
+    assigned_by = Column(String(64), nullable=False, default="system")
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class AamApprovalDelegation(Base):
+    """Time-bounded approval delegation between staff accounts with anti-cycle enforcement."""
+
+    __tablename__ = "aam_approval_delegations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    delegation_id = Column(String(64), unique=True, nullable=False, index=True)
+    delegator = Column(String(64), nullable=False, index=True)
+    delegatee = Column(String(64), nullable=False, index=True)
+    scopes = Column(JSON, nullable=False, default=lambda: ["change_approval"])
+    reason = Column(Text, nullable=False, default="")
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime, nullable=False)
+    # active | revoked | expired
+    status = Column(String(24), nullable=False, default="active", index=True)
+    created_by = Column(String(64), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(String(64), nullable=True)
+
+
+class AamGovernancePolicy(Base):
+    """Extended AAM enforcement flags kept in a dedicated table to avoid altering legacy tables."""
+
+    __tablename__ = "aam_governance_policies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    policy_key = Column(String(64), unique=True, nullable=False, default="default")
+    mfa_enforce_dual_control = Column(Boolean, nullable=False, default=False)
+    mfa_enforce_high_risk_login = Column(Boolean, nullable=False, default=False)
+    updated_by = Column(String(64), nullable=False, default="sec_admin")
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)

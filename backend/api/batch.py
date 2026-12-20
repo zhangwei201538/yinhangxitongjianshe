@@ -23,6 +23,7 @@ from backend.services.batch_service import (
 )
 from backend.services.command_guard import assess_command
 from backend.services.dual_control import DualControlError, verify_dual_control
+from backend.services.prod_gate import ProdGateError, evaluate_prod_gate
 
 router = APIRouter(prefix="/batch", tags=["批量运维与自动化 (Batch Ops)"])
 
@@ -171,19 +172,36 @@ def create_and_run_job(
 
     ip = request.client.host if request.client else "127.0.0.1"
     try:
-        used_ticket = enforce_change_control(
+        gate = evaluate_prod_gate(
             db,
             username=current_user.username,
-            client_ip=ip,
             operation="batch.execute",
-            scope="batch",
-            ticket_no=req.change_ticket,
+            change_ticket=req.change_ticket,
+            asset_ids=[asset.id for asset in assets],
+            target_label=f"batch:{req.name[:80]}:{len(assets)} targets",
+            client_ip=ip,
         )
-    except ChangeControlError as exc:
+    except ProdGateError as exc:
         raise HTTPException(
             status_code=exc.http_status,
-            detail={"code": exc.code, "message": exc.message},
+            detail={"code": exc.code, "message": exc.message, **exc.details},
         ) from exc
+    used_ticket: Optional[str] = gate.change_no if gate.evaluated else None
+    if not gate.evaluated:
+        try:
+            used_ticket = enforce_change_control(
+                db,
+                username=current_user.username,
+                client_ip=ip,
+                operation="batch.execute",
+                scope="batch",
+                ticket_no=req.change_ticket,
+            )
+        except ChangeControlError as exc:
+            raise HTTPException(
+                status_code=exc.http_status,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
 
     if level == "confirm" and not req.confirm:
         raise HTTPException(status_code=409, detail=f"需要二次确认：{why}")

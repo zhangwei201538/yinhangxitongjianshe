@@ -8,12 +8,14 @@ const props = withDefaults(
     widthClass?: string
     danger?: boolean
     closeOnOverlay?: boolean
+    closable?: boolean
     focusSelector?: string
   }>(),
   {
     widthClass: 'max-w-md',
     danger: false,
     closeOnOverlay: true,
+    closable: true,
     focusSelector: '',
   },
 )
@@ -42,7 +44,7 @@ function handleKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     // Do not let Escape also close the alert drawer / sidebar behind the modal.
     event.stopPropagation()
-    emit('close')
+    if (props.closable) emit('close')
     return
   }
   if (event.key !== 'Tab') return
@@ -71,7 +73,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 function onOverlayClick(): void {
-  if (props.closeOnOverlay) emit('close')
+  if (props.closable && props.closeOnOverlay) emit('close')
 }
 
 /* Body scroll lock shared through the modal stack so nested modals never
@@ -130,6 +132,7 @@ onBeforeUnmount(() => {
             {{ title }}
           </h3>
           <button
+            v-if="closable"
             type="button"
             class="rounded-control px-1.5 py-0.5 text-ink-subtle hover:bg-surface-hover hover:text-ink-strong"
             aria-label="关闭对话框"

@@ -3,7 +3,7 @@ import io
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from backend.core.database import SessionLocal, get_db
 from backend.core.time_utils import utc_iso_z
 from backend.core.pagination import paged_envelope, paginate_query, sort_expression, wants_paging
-from backend.core.security import require_admin
+from backend.core.security import AUDITOR_ROLES, require_auditor, resolve_download_user
 from backend.models.models import AuditLog, User
 
 router = APIRouter(prefix="/audit", tags=["安全与日志审计 (Audit Logging)"])
@@ -102,7 +102,7 @@ def query_audit_logs(
     sort_order: str = Query("desc"),
     limit: int = Query(150, ge=1, le=1000),
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    _: User = Depends(require_auditor),
 ):
     q = _apply_filters(db.query(AuditLog), username, module, status, keyword, start_time, end_time, app_id)
     q = q.order_by(sort_expression(AuditLog, sort_by, sort_order, AUDIT_SORT_FIELDS, "created_at"))
@@ -119,7 +119,7 @@ def query_audit_logs(
 
 
 @router.get("/stats")
-def audit_stats(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def audit_stats(db: Session = Depends(get_db), _: User = Depends(require_auditor)):
     by_module = db.query(AuditLog.module, func.count(AuditLog.id)).group_by(AuditLog.module).all()
     by_user = db.query(AuditLog.username, func.count(AuditLog.id)).group_by(AuditLog.username).all()
     total = db.query(AuditLog).count()
@@ -133,7 +133,7 @@ def audit_stats(db: Session = Depends(get_db), _: User = Depends(require_admin))
 
 
 @router.get("/verify")
-def verify_chain(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def verify_chain(db: Session = Depends(get_db), _: User = Depends(require_auditor)):
     """Admin-only tamper-evident audit hash-chain verification."""
     from backend.services.audit_service import verify_audit_chain
 
@@ -202,6 +202,7 @@ def _audit_csv_stream(
 
 @router.get("/export")
 def export_audit_csv(
+    request: Request,
     username: Optional[str] = Query(None),
     module: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
@@ -209,8 +210,10 @@ def export_audit_csv(
     start_time: Optional[str] = Query(None),
     end_time: Optional[str] = Query(None),
     app_id: Optional[int] = Query(None, ge=1),
-    _: User = Depends(require_admin),
+    ticket: Optional[str] = Query(None, max_length=512),
+    db: Session = Depends(get_db),
 ):
+    resolve_download_user(request, ticket, db, allowed_roles=AUDITOR_ROLES)
     # Validate before the streaming response starts (otherwise a 400 would be
     # emitted mid-stream after headers/status 200 were already sent).
     if start_time:

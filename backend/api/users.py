@@ -6,10 +6,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.aam_portal.service import change_user_password
 from backend.core.config import KNOWN_WEAK_PASSWORDS, password_is_strong, settings
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, wants_paging
-from backend.core.security import get_current_user, hash_password, require_admin, verify_password
+from backend.core.security import (
+    VALID_ROLES as _VALID_ROLES,
+)
+from backend.core.security import (
+    get_current_user,
+    hash_password,
+    require_admin,
+    verify_password,
+)
 from backend.models.models import User
 from backend.schemas.schemas import UserOut
 from backend.services.audit_service import record_audit
@@ -17,7 +26,7 @@ from backend.services.session_control import invalidate_user_sessions
 
 router = APIRouter(prefix="/users", tags=["用户与权限管理"])
 
-VALID_ROLES = ("viewer", "operator", "admin")
+VALID_ROLES = tuple(sorted(_VALID_ROLES))
 MIN_PASSWORD_LEN = 8
 
 
@@ -226,9 +235,25 @@ def change_own_password(
             status="failed",
         )
         raise HTTPException(status_code=400, detail="原密码错误")
-    _check_password_policy(req.new_password, current.username)
-    current.password_hash = hash_password(req.new_password)
-    current.token_version = int(current.token_version or 0) + 1
+    changed, error = change_user_password(
+        db,
+        current,
+        req.new_password,
+        actor=current.username,
+        ip_address=_ip(request),
+    )
+    if not changed:
+        record_audit(
+            db,
+            username=current.username,
+            module="AUTH",
+            action="CHANGE_PASSWORD_FAILED",
+            target=current.username,
+            detail=f"新口令校验失败: {error}",
+            client_ip=_ip(request),
+            status="failed",
+        )
+        raise HTTPException(status_code=400, detail=error or "新口令不符合口令策略")
     db.commit()
     record_audit(
         db,

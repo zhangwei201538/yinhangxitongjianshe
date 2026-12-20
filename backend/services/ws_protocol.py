@@ -3,6 +3,7 @@
 Accepted client frames (JSON text):
   {"type": "input",  "data": "<keystrokes>"}
   {"type": "resize", "cols": <int>, "rows": <int>}
+  {"type": "auth",   "dual_control_token": "<opaque token>"}
 
 Any other text frame is treated as literal terminal input for backwards compatibility
 with clients that still send raw keystrokes.
@@ -48,4 +49,7 @@ def parse_client_frame(raw: str) -> Tuple[str, Dict[str, Any]]:
         }
     if msg_type == "input" and isinstance(msg.get("data"), str):
         return "input", {"data": msg["data"][:MAX_FRAME_CHARS]}
+    if msg_type == "auth":
+        token = msg.get("dual_control_token")
+        return "auth", {"dual_control_token": token[:512] if isinstance(token, str) else ""}
     return "input", {"data": raw}

@@ -9,6 +9,9 @@ const ChangeRequestPanel = defineAsyncComponent(() => import('@/components/itsm/
 const MajorIncidentCard = defineAsyncComponent(() => import('@/components/itsm/MajorIncidentCard.vue'))
 const QualityGatePanel = defineAsyncComponent(() => import('@/components/qa/QualityGatePanel.vue'))
 const ReleaseJourneyTimeline = defineAsyncComponent(() => import('@/components/metrics/ReleaseJourneyTimeline.vue'))
+const ComplianceAuditWorkbench = defineAsyncComponent(
+  () => import('@/components/compliance/ComplianceAuditWorkbench.vue'),
+)
 import {
   freezeReleaseBundle,
   listPipelineRuns,
@@ -22,6 +25,7 @@ import {
 } from '@/api/bankPlatform'
 import { api } from '@/api/client'
 import { useAppContextStore } from '@/stores/appContext'
+import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { fmtTime } from '@/utils/time'
 
@@ -36,6 +40,7 @@ type AuditTab =
   | 'bundles'
   | 'knowledge'
   | 'audit-logs'
+  | 'auditor-workbench'
   | 'settings'
 
 interface AuditLogEntry {
@@ -67,13 +72,16 @@ interface DiffReport {
 
 const route = useRoute()
 const appContext = useAppContextStore()
+const auth = useAuthStore()
 const ui = useUiStore()
+const canAccessAuditorWorkbench = computed(() => Boolean(auth.canAccessAuditWorkbench))
 
 function resolveInitialTab(): AuditTab {
   const path = route?.path || ''
   if (path === '/audit') return 'audit-logs'
   if (path === '/settings') return 'settings'
   const q = route?.query?.tab
+  if (q === 'auditor-workbench' && canAccessAuditorWorkbench.value) return 'auditor-workbench'
   if (
     q === 'overview' ||
     q === 'tickets' ||
@@ -122,6 +130,7 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'journey', label: '发布全景' },
   { id: 'knowledge', label: '规范知识库与审计' },
   { id: 'audit-logs', label: '全局审计日志' },
+  ...(canAccessAuditorWorkbench.value ? [{ id: 'auditor-workbench', label: '安全审计员专域' }] : []),
   { id: 'settings', label: '发布审核设置' },
 ])
 
@@ -518,6 +527,10 @@ watch(
     </section>
 
     <!-- 8. 发布审核设置 -->
+    <section v-else-if="activeTab === 'auditor-workbench'" class="bank-section">
+      <ComplianceAuditWorkbench />
+    </section>
+
     <section v-else-if="activeTab === 'settings'" class="bank-section">
       <ReleaseSettingsView />
     </section>

@@ -17,6 +17,7 @@ from backend.core.time_utils import utc_now
 from backend.models.bank_platform import Application, PipelineRun, VisualPipeline
 from backend.models.models import User
 from backend.services.audit_service import record_audit
+from backend.services.prod_gate import ProdGateError, evaluate_prod_gate
 from backend.services.visual_pipeline_service import (
     ROLLBACKABLE_RUN_STATUSES,
     VALID_EXECUTION_MODES,
@@ -78,6 +79,9 @@ class PipelineTriggerBody(BaseModel):
     package_media: Optional[List[dict]] = None
     # For pipelines that neither build nor promote an image: the preprod image to release.
     preprod_image_id: Optional[int] = Field(None, ge=1)
+    # Production-change hard gate inputs (used for live execution on prod / when globally enabled).
+    change_ticket: Optional[str] = Field(None, max_length=64)
+    asset_ids: Optional[List[int]] = None
 
 
 class QASignoffBody(BaseModel):
@@ -197,6 +201,32 @@ def _deploy_commands(stages: Optional[List[dict]]) -> List[str]:
                 if isinstance(command, str) and command.strip():
                     commands.append(command.strip())
     return commands
+
+
+def _collect_stage_asset_ids(value: object) -> set[int]:
+    found: set[int] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in {"asset_id", "target_asset_id"}:
+                try:
+                    parsed = int(item)
+                except (TypeError, ValueError):
+                    parsed = 0
+                if parsed > 0:
+                    found.add(parsed)
+            elif key in {"asset_ids", "target_asset_ids"} and isinstance(item, (list, tuple)):
+                for entry in item:
+                    try:
+                        parsed_entry = int(entry)
+                    except (TypeError, ValueError):
+                        parsed_entry = 0
+                    if parsed_entry > 0:
+                        found.add(parsed_entry)
+            found.update(_collect_stage_asset_ids(item))
+    elif isinstance(value, (list, tuple)):
+        for entry in value:
+            found.update(_collect_stage_asset_ids(entry))
+    return found
 
 
 def _guard_deploy_commands(
@@ -830,6 +860,35 @@ def trigger_pipeline_run_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="平台未开启真实执行模式（PIPELINE_LIVE_ENABLED=false），真实执行流水线不可触发",
         )
+
+    # Production-change hard gate: enforced on explicitly prod assets or when
+    # OPS_REQUIRE_CHANGE_TICKET is enabled; simulation pipelines are untouched.
+    if (pipeline.execution_mode or "simulation") == "live":
+        try:
+            stages_obj = json.loads(pipeline.stages_json or "[]")
+        except (TypeError, ValueError):
+            stages_obj = []
+        target_ids = _collect_stage_asset_ids(stages_obj)
+        if payload.asset_ids:
+            target_ids.update(int(aid) for aid in payload.asset_ids if int(aid) > 0)
+        app_obj = db.get(Application, pipeline.app_id)
+        try:
+            evaluate_prod_gate(
+                db,
+                username=current_user.username,
+                operation="pipeline.live",
+                change_ticket=payload.change_ticket,
+                asset_ids=target_ids,
+                application=app_obj.code if app_obj is not None else "",
+                target_label=f"app:{pipeline.app_id}/pipeline:{pipeline.id}",
+                client_ip=_client_ip(request),
+                require_any_grant=not target_ids,
+            )
+        except ProdGateError as exc:
+            raise HTTPException(
+                status_code=exc.http_status,
+                detail={"code": exc.code, "message": exc.message, **exc.details},
+            ) from exc
 
     # Queue bound: refuse before creating anything that would wait.
     if not reserve_run_slot():

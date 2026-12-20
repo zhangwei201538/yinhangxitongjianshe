@@ -23,6 +23,8 @@ def test_migrations_apply_once_and_are_idempotent():
     _prepare(eng)
     first = run_migrations(eng)
     assert first == [v for v, _, _ in migrations.MIGRATIONS]
+    assert first[-1] == 32
+    assert len(first) == 32
     assert run_migrations(eng) == []  # nothing pending the second time
     with eng.connect() as c:
         idx = {r[0] for r in c.execute(text("SELECT name FROM sqlite_master WHERE type='index'"))}
@@ -74,6 +76,53 @@ def test_release_audit_scope_migrations_copy_legacy_rows():
         assert c.execute(text("SELECT COUNT(*) FROM release_audit_env_history")).scalar() == 1
         assert column_exists(c, "release_audit_pipelines", "release_date")
         assert column_exists(c, "release_audit_runs", "release_date")
+
+
+def test_v32_aam_governance_tables_are_created_when_missing():
+    eng = _engine()
+    with eng.begin() as c:
+        c.execute(
+            text(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, name VARCHAR(128) NOT NULL, applied_at VARCHAR(40) NOT NULL)"
+            )
+        )
+        for version in range(1, 32):
+            c.execute(
+                text("INSERT INTO schema_migrations (version, name, applied_at) VALUES (:v, :n, :t)"),
+                {"v": version, "n": f"preexisting_{version}", "t": "2026-01-01T00:00:00+00:00"},
+            )
+
+    expected_tables = {
+        "aam_dual_control_challenges",
+        "aam_password_policy_states",
+        "aam_user_profiles",
+        "aam_approval_delegations",
+        "aam_governance_policies",
+    }
+    with eng.connect() as c:
+        inspector = migrations.inspect(c)
+        assert all(not inspector.has_table(table) for table in expected_tables)
+
+    applied = run_migrations(eng)
+    assert applied == [32]
+
+    with eng.connect() as c:
+        inspector = migrations.inspect(c)
+        assert all(inspector.has_table(table) for table in expected_tables)
+        assert c.execute(text("SELECT COUNT(*) FROM schema_migrations WHERE version=32")).scalar() == 1
+        # The step creates missing tables only; it does not seed demo/business data.
+        assert c.execute(text("SELECT COUNT(*) FROM aam_governance_policies")).scalar() == 0
+    assert run_migrations(eng) == []  # re-running on a fully populated database is a no-op
+
+
+def test_v32_aam_governance_tables_are_idempotent_when_tables_exist():
+    eng = _engine()
+    _prepare(eng)
+    run_migrations(eng)
+    with eng.begin() as c:
+        migrations._m032_aam_governance_and_dual_control_tables(c)
+        migrations._m032_aam_governance_and_dual_control_tables(c)
 
 
 def test_failed_migration_is_not_recorded_and_is_retried(monkeypatch):

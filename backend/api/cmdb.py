@@ -16,6 +16,12 @@ from backend.infra_ops.ledger_sync import sync_infra_host_fingerprint
 from backend.models.infra_ops import CmdbDependency
 from backend.models.models import ServerAsset, User
 from backend.schemas.schemas import ServerAssetCreate, ServerAssetOut, ServerAssetUpdate
+from backend.service_portal.service import (
+    build_topology_impact_graph,
+    list_discovery_providers,
+    query_topology_impact,
+    sync_discovered_assets,
+)
 from backend.services.audit_service import record_audit
 from backend.services.cmdb_topology import normalize_node_type, query_impact, resolve_node, serialize_dependency
 from backend.services.monitor_service import probe_assets_concurrently, probe_single_asset
@@ -651,3 +657,91 @@ def get_cmdb_impact_path(
         return query_impact(db, node_type=node_type, node_id=node_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# D-36: enriched recursive topology impact and pluggable asset discovery
+# ---------------------------------------------------------------------------
+
+
+@router.get("/topology/impact")
+def get_cmdb_topology_impact(
+    asset_id: Optional[int] = Query(None, ge=1),
+    node_id: Optional[str] = Query(None, max_length=160),
+    generic_id: Optional[str] = Query(None, alias="id", max_length=160),
+    node_type: Optional[str] = Query(None, max_length=24),
+    mode: Optional[str] = Query(None, max_length=24),
+    focus: Optional[str] = Query(None, max_length=160),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """Return the recursive upstream financial product lines/apps affected by a node.
+
+    Exactly one of ``asset_id``, ``node_id`` or ``id`` is required. ``asset_id`` resolves
+    a ServerAsset primary key; ``node_id``/``id`` resolve host assets by id/hostname/IP or
+    middleware nodes referenced by CMDB dependencies. ``node_type`` disambiguates numeric
+    collisions (for example ``node_type=middleware&node_id=42``).
+
+    ``mode=graph`` returns the C2 graph payload for the topology tab and uses ``focus``
+    as the reverse-BFS starting node. All other modes keep the legacy payload.
+    """
+    if mode == "graph":
+        return build_topology_impact_graph(db, focus=focus)
+    try:
+        return query_topology_impact(
+            db,
+            asset_id=asset_id,
+            node_id=node_id,
+            generic_id=generic_id,
+            node_type=node_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/discovery/providers")
+def get_cmdb_discovery_providers(
+    _: User = Depends(get_current_user),
+):
+    providers = list_discovery_providers()
+    return {"providers": providers, "total": len(providers)}
+
+
+class DiscoverySyncIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    provider: str = Field("", max_length=32)
+    dry_run: bool = False
+
+
+@router.post("/discovery/sync")
+def sync_cmdb_discovery(
+    payload: DiscoverySyncIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    return sync_discovered_assets(
+        db,
+        provider_name=payload.provider,
+        actor=user,
+        dry_run=payload.dry_run,
+        client_ip=request.client.host if request.client else "127.0.0.1",
+    )
+
+
+@router.post("/discovery/{provider}/sync")
+def sync_cmdb_discovery_by_provider(
+    provider: str,
+    request: Request,
+    dry_run: bool = Query(False),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    return sync_discovered_assets(
+        db,
+        provider_name=provider,
+        actor=user,
+        dry_run=dry_run,
+        client_ip=request.client.host if request.client else "127.0.0.1",
+    )

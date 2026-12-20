@@ -9,12 +9,28 @@ export interface ToastItem {
   type: ToastType
 }
 
+export interface ErrorFallbackState {
+  visible: boolean
+  traceId: string
+  isBackendId: boolean
+  source: string
+  message: string
+  path: string
+}
 interface ConfirmOptions {
   title: string
   message: string
   code?: string
   confirmText?: string
   danger?: boolean
+}
+
+export interface ErrorFallbackOptions {
+  traceId: string
+  isBackendId: boolean
+  source: string
+  message: string
+  path: string
 }
 
 export const useUiStore = defineStore('ui', () => {
@@ -79,5 +95,37 @@ export const useUiStore = defineStore('ui', () => {
     resolver?.(value)
   }
 
-  return { toasts, notify, dismissToast, confirmState, confirmDialog, resolveConfirm }
+  const errorFallback = reactive<ErrorFallbackState>({
+    visible: false,
+    traceId: '',
+    isBackendId: false,
+    source: '',
+    message: '',
+    path: '',
+  })
+
+  function showErrorFallback(options: ErrorFallbackOptions): void {
+    errorFallback.visible = true
+    errorFallback.traceId = options.traceId
+    errorFallback.isBackendId = options.isBackendId
+    errorFallback.source = options.source
+    errorFallback.message = options.message
+    errorFallback.path = options.path
+  }
+
+  function dismissErrorFallback(): void {
+    errorFallback.visible = false
+  }
+
+  return {
+    toasts,
+    notify,
+    dismissToast,
+    confirmState,
+    confirmDialog,
+    resolveConfirm,
+    errorFallback,
+    showErrorFallback,
+    dismissErrorFallback,
+  }
 })

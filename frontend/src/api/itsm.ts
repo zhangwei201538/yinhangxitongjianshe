@@ -23,10 +23,17 @@ export interface InboxItem {
 
 export interface InboxResponse {
   unread_count: number
+  p1_unclaimed_count?: number
   items: InboxItem[]
   source?: DataSourceStatus
   message?: string
   counts?: Record<string, number>
+}
+
+export interface InboxUnreadSummary {
+  unread_count: number
+  p1_unclaimed_count: number
+  source: DataSourceStatus
 }
 
 export type ChangeLevel = 'standard' | 'major' | 'emergency'
@@ -383,12 +390,54 @@ export function mapBackendInboxItem(raw: BackendInboxItem): InboxItem {
   }
 }
 
-export async function fetchUnifiedInbox(): Promise<InboxResponse> {
+function inboxReadStorageKey(username?: string): string {
+  const safeUser = (username || 'anonymous')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '_')
+  return `aether-ops-inbox-read:${safeUser || 'anonymous'}`
+}
+
+export function loadLocalInboxReadIds(username?: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(inboxReadStorageKey(username))
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((v): v is string => typeof v === 'string'))
+  } catch {
+    return new Set()
+  }
+}
+
+export function saveLocalInboxReadId(id: string, username?: string): Set<string> {
+  const set = loadLocalInboxReadIds(username)
+  set.add(id)
+  // Keep bounded so localStorage never grows unbounded.
+  const entries = Array.from(set).slice(-500)
+  try {
+    window.localStorage.setItem(inboxReadStorageKey(username), JSON.stringify(entries))
+  } catch {
+    // Storage may be full or disabled in restricted browser modes.
+  }
+  return new Set(entries)
+}
+
+export async function fetchUnifiedInbox(username?: string): Promise<InboxResponse> {
   try {
     const res = await api.get<BackendInboxResponse>('/itsm/inbox', { timeoutMs: 6000 })
-    const items = Array.isArray(res.items) ? res.items.map(mapBackendInboxItem) : []
+    const localRead = loadLocalInboxReadIds(username)
+    const items = Array.isArray(res.items)
+      ? res.items.map((raw) => {
+          const mapped = mapBackendInboxItem(raw)
+          const backendRead = Boolean((raw as BackendInboxItem & { read?: boolean }).read)
+          return { ...mapped, read: backendRead || localRead.has(mapped.id) }
+        })
+      : []
+    const p1Unclaimed = items.filter((i) => !i.read && i.category === 'incident' && i.priority === 'P1').length
     return {
       unread_count: items.filter((i) => !i.read).length,
+      p1_unclaimed_count: p1Unclaimed,
       items,
       counts: res.counts,
       source: 'live',
@@ -396,10 +445,56 @@ export async function fetchUnifiedInbox(): Promise<InboxResponse> {
   } catch (err) {
     return {
       unread_count: 0,
+      p1_unclaimed_count: 0,
       items: [],
       source: 'unavailable',
       message: errorText(err, '未接入：/api/v1/itsm/inbox 暂不可用'),
     }
+  }
+}
+
+interface BackendUnreadCountResponse {
+  unread_count?: number
+  p1_unclaimed_count?: number
+  p1_unclaimed?: number
+  p1_count?: number
+  counts?: Record<string, number>
+}
+
+export async function fetchInboxUnreadCount(username?: string): Promise<InboxUnreadSummary> {
+  try {
+    const res = await api.get<BackendUnreadCountResponse>('/itsm/inbox/unread-count', { timeoutMs: 5000 })
+    const unread = typeof res?.unread_count === 'number' ? Math.max(0, res.unread_count) : 0
+    const p1 =
+      typeof res?.p1_unclaimed_count === 'number'
+        ? Math.max(0, res.p1_unclaimed_count)
+        : typeof res?.p1_unclaimed === 'number'
+          ? Math.max(0, res.p1_unclaimed)
+          : typeof res?.p1_count === 'number'
+            ? Math.max(0, res.p1_count)
+            : typeof res?.counts?.p1_unclaimed === 'number'
+              ? Math.max(0, res.counts.p1_unclaimed)
+              : 0
+    return { unread_count: unread, p1_unclaimed_count: p1, source: 'live' }
+  } catch {
+    // Graceful degradation when D-33 unread-count endpoint is not mounted yet.
+    const fallback = await fetchUnifiedInbox(username)
+    return {
+      unread_count: fallback.unread_count,
+      p1_unclaimed_count: fallback.p1_unclaimed_count ?? 0,
+      source: fallback.source ?? 'unavailable',
+    }
+  }
+}
+
+export async function markInboxItemRead(id: string, username?: string): Promise<{ persisted: 'backend' | 'local' }> {
+  saveLocalInboxReadId(id, username)
+  try {
+    await api.post(`/itsm/inbox/${encodeURIComponent(id)}/read`, {}, { timeoutMs: 5000 })
+    return { persisted: 'backend' }
+  } catch {
+    // Endpoint not ready (404/network): already persisted in user-scoped localStorage.
+    return { persisted: 'local' }
   }
 }
 

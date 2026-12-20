@@ -6,6 +6,19 @@ import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { validatePassword } from '@/utils/validation'
 
+const props = withDefaults(
+  defineProps<{
+    closable?: boolean
+    force?: boolean
+    reason?: string | null
+  }>(),
+  {
+    closable: true,
+    force: false,
+    reason: null,
+  },
+)
+
 const emit = defineEmits<{ (event: 'close'): void; (event: 'saved'): void }>()
 
 const auth = useAuthStore()
@@ -43,8 +56,21 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal title="修改当前账号密码" :close-on-overlay="false" focus-selector="input" @close="emit('close')">
+  <BaseModal
+    :title="props.force || !props.closable ? '首次登录 / 到期强制修改密码' : '修改当前账号密码'"
+    :close-on-overlay="false"
+    :closable="!props.force && props.closable"
+    focus-selector="input"
+    @close="emit('close')"
+  >
     <form class="space-y-3" @submit.prevent="submit">
+      <div
+        v-if="props.reason"
+        class="rounded-control border border-status-warning bg-amber-500/10 px-3 py-2 text-xs text-ink-strong"
+        data-testid="forced-password-reason"
+      >
+        {{ props.reason }}
+      </div>
       <p class="text-ink-muted">修改成功后将自动退出，请使用新密码重新登录。</p>
       <div
         v-if="serverError"
@@ -99,7 +125,9 @@ async function submit(): Promise<void> {
         </p>
       </div>
       <div class="flex justify-end gap-2 pt-1">
-        <button type="button" class="btn btn-secondary" @click="emit('close')">取消</button>
+        <button v-if="!props.force && props.closable" type="button" class="btn btn-secondary" @click="emit('close')">
+          取消
+        </button>
         <button type="submit" class="btn btn-primary" :disabled="saving">
           {{ saving ? '提交中...' : '确认修改' }}
         </button>

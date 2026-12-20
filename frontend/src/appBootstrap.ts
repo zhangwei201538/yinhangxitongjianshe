@@ -1,7 +1,7 @@
 import { createApp, type Component } from 'vue'
 import { createPinia } from 'pinia'
 import type { Router } from 'vue-router'
-import { setAuthExpiredHandler } from '@/api/client'
+import { ApiError, setAuthExpiredHandler } from '@/api/client'
 import type { Role } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -56,9 +56,30 @@ export interface MountSubsystemAppOptions {
   mountTarget?: string
 }
 
+const BENIGN_ERROR_PATTERNS = [
+  /ResizeObserver loop limit exceeded/i,
+  /ResizeObserver loop completed with undelivered notifications/i,
+  /ResizeObserver loop/i,
+]
+
+export function isBenignBrowserError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+  if (!message) return false
+  return BENIGN_ERROR_PATTERNS.some((pattern) => pattern.test(message))
+}
+
 export function generateErrorTraceId(): string {
-  const raw = Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0')
-  return `ERR-${raw}`
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `LOC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`
+  }
+  const bytes = new Uint8Array(4)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+    return `LOC-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase()}`
+  }
+  return `LOC-${Date.now().toString(36).slice(-6).toUpperCase()}`
 }
 
 export function installGlobalErrorHandlers(
@@ -67,79 +88,32 @@ export function installGlobalErrorHandlers(
 ): () => void {
   let lastErrorKey = ''
   let lastErrorAt = 0
-  let fallbackEl: HTMLDivElement | null = null
-
-  const removeFallback = () => {
-    if (fallbackEl && fallbackEl.parentNode) {
-      fallbackEl.parentNode.removeChild(fallbackEl)
-    }
-    fallbackEl = null
-  }
-
-  const renderFallback = (traceId: string, source: string, message: string) => {
-    if (typeof document === 'undefined' || !document.body) return
-    removeFallback()
-    const box = document.createElement('div')
-    box.setAttribute('role', 'alert')
-    box.setAttribute('data-testid', 'global-error-fallback')
-    box.className = 'global-error-fallback'
-
-    const title = document.createElement('div')
-    title.className = 'global-error-title'
-    title.textContent = `页面异常（追踪号：${traceId}）`
-
-    const desc = document.createElement('div')
-    desc.className = 'global-error-desc'
-    desc.textContent = message || '发生未知错误，请复制排障信息或返回首页。'
-
-    const actions = document.createElement('div')
-    actions.className = 'global-error-actions'
-
-    const copyBtn = document.createElement('button')
-    copyBtn.type = 'button'
-    copyBtn.textContent = '复制排障信息'
-    copyBtn.className = 'global-error-btn'
-    copyBtn.addEventListener('click', () => {
-      const payload = `[${traceId}] source=${source} path=${window.location.pathname} message=${message}`
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(payload).catch(() => {})
-      }
-      ui.notify(`已复制排障信息（${traceId}）`, 'info')
-    })
-
-    const homeBtn = document.createElement('button')
-    homeBtn.type = 'button'
-    homeBtn.textContent = '返回首页'
-    homeBtn.className = 'global-error-btn is-primary'
-    homeBtn.addEventListener('click', () => {
-      window.location.assign('/')
-    })
-
-    const closeBtn = document.createElement('button')
-    closeBtn.type = 'button'
-    closeBtn.textContent = '关闭'
-    closeBtn.className = 'global-error-btn is-close'
-    closeBtn.addEventListener('click', removeFallback)
-
-    actions.append(copyBtn, homeBtn, closeBtn)
-    box.append(title, desc, actions)
-    document.body.appendChild(box)
-    fallbackEl = box
-  }
 
   const reportError = (source: string, err: unknown) => {
+    if (isBenignBrowserError(err)) {
+      return
+    }
     const message = err instanceof Error ? err.message : String(err ?? '未知错误')
-    const key = message || 'unknown'
+    const backendCorrelationId = err instanceof ApiError && err.correlationId ? err.correlationId : ''
+    const isBackendId = Boolean(backendCorrelationId)
+    const key = `${message || 'unknown'}:${backendCorrelationId}`
     const now = Date.now()
-    const traceId = generateErrorTraceId()
-    console.error(`[${source}] [${traceId}]`, err)
     if (key === lastErrorKey && now - lastErrorAt < 2000) {
       return
     }
+    const traceId = backendCorrelationId || generateErrorTraceId()
+    console.error(`[${source}] [${traceId}]`, err)
     lastErrorKey = key
     lastErrorAt = now
-    ui.notify(`页面发生错误（${traceId}）：${message || '请刷新重试'}`, 'error')
-    renderFallback(traceId, source, message)
+    const idLabel = isBackendId ? `追踪号：${traceId}` : `本地追踪号：${traceId}`
+    ui.notify(`页面发生错误（${idLabel}）：${message || '请刷新重试'}`, 'error')
+    ui.showErrorFallback({
+      traceId,
+      isBackendId,
+      source,
+      message,
+      path: typeof window !== 'undefined' ? window.location.pathname : '/',
+    })
   }
 
   app.config.errorHandler = (err, _instance, info) => {
@@ -147,10 +121,17 @@ export function installGlobalErrorHandlers(
   }
 
   const onWindowError = (event: ErrorEvent) => {
-    reportError('window:error', event.error ?? event.message)
+    const candidate = event.error ?? event.message
+    if (isBenignBrowserError(candidate) || isBenignBrowserError(event.message)) {
+      return
+    }
+    reportError('window:error', candidate)
   }
 
   const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+    if (isBenignBrowserError(event.reason)) {
+      return
+    }
     reportError('window:unhandledrejection', event.reason)
   }
 
@@ -160,7 +141,7 @@ export function installGlobalErrorHandlers(
   return () => {
     window.removeEventListener('error', onWindowError)
     window.removeEventListener('unhandledrejection', onUnhandledRejection)
-    removeFallback()
+    ui.dismissErrorFallback()
   }
 }
 

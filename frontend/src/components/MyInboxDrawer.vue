@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ExternalLink, RefreshCw, X } from '@lucide/vue'
-import { fetchUnifiedInbox, type DataSourceStatus, type InboxCategory, type InboxItem } from '@/api/itsm'
+import {
+  fetchUnifiedInbox,
+  loadLocalInboxReadIds,
+  markInboxItemRead,
+  type DataSourceStatus,
+  type InboxCategory,
+  type InboxItem,
+} from '@/api/itsm'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
 import { buildSubsystemUrlWithContext } from '@/config/subsystems'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
   open: boolean
@@ -12,17 +20,21 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'unread-change', count: number): void
+  (e: 'p1-unclaimed-change', count: number): void
 }>()
 
 type FilterTab = 'all' | InboxCategory
 
+const auth = useAuthStore()
 const loading = ref(false)
 const activeTab = ref<FilterTab>('all')
 const items = ref<InboxItem[]>([])
 const source = ref<DataSourceStatus>('live')
 const statusMessage = ref('')
 const selectedId = ref<string>('')
-const readIds = new Set<string>()
+const readIds = ref<Set<string>>(new Set())
+
+const currentUsername = computed(() => auth.user?.username || 'anonymous')
 
 const tabOptions: Array<{ id: FilterTab; label: string }> = [
   { id: 'all', label: '全部' },
@@ -38,6 +50,9 @@ const categoryLabel: Record<InboxCategory, string> = {
 }
 
 const unreadCount = computed(() => items.value.filter((i) => !i.read).length)
+const p1UnclaimedCount = computed(
+  () => items.value.filter((i) => !i.read && i.category === 'incident' && i.priority === 'P1').length,
+)
 const filteredItems = computed(() =>
   activeTab.value === 'all' ? items.value : items.value.filter((i) => i.category === activeTab.value),
 )
@@ -70,15 +85,21 @@ function buildItemHref(item: InboxItem): string {
   })
 }
 
+function emitCounts(): void {
+  emit('unread-change', unreadCount.value)
+  emit('p1-unclaimed-change', p1UnclaimedCount.value)
+}
+
 async function loadInbox(): Promise<void> {
   loading.value = true
   try {
-    const res = await fetchUnifiedInbox()
-    items.value = res.items.map((item) => ({ ...item, read: Boolean(item.read || readIds.has(item.id)) }))
+    readIds.value = loadLocalInboxReadIds(currentUsername.value)
+    const res = await fetchUnifiedInbox(currentUsername.value)
+    items.value = res.items.map((item) => ({ ...item, read: Boolean(item.read || readIds.value.has(item.id)) }))
     source.value = res.source ?? 'live'
     statusMessage.value = res.message || ''
     if (!selectedId.value && items.value.length > 0) selectedId.value = items.value[0].id
-    emit('unread-change', unreadCount.value)
+    emitCounts()
   } finally {
     loading.value = false
   }
@@ -86,9 +107,10 @@ async function loadInbox(): Promise<void> {
 
 function markItemRead(item: InboxItem): void {
   if (item.read) return
-  readIds.add(item.id)
+  readIds.value = new Set(readIds.value).add(item.id)
   item.read = true
-  emit('unread-change', unreadCount.value)
+  emitCounts()
+  void markInboxItemRead(item.id, currentUsername.value)
 }
 
 function handleNavigate(item: InboxItem): void {
@@ -207,15 +229,26 @@ onBeforeUnmount(() => {
             <div class="inbox-item-sub">{{ item.subtitle }}</div>
             <div class="inbox-item-foot">
               <span class="bank-mono">{{ item.created_at }}</span>
-              <a
-                :href="buildItemHref(item)"
-                class="inbox-jump-link"
-                :data-testid="`inbox-jump-${item.id}`"
-                @click.prevent="handleNavigate(item)"
-              >
-                <span>{{ item.category === 'incident' ? '立即认领' : '前往处理' }}</span>
-                <ExternalLink :size="12" />
-              </a>
+              <div class="inbox-item-actions">
+                <button
+                  v-if="!item.read"
+                  type="button"
+                  class="inbox-mark-read-btn"
+                  :data-testid="`inbox-read-${item.id}`"
+                  @click.stop="markItemRead(item)"
+                >
+                  标为已读
+                </button>
+                <a
+                  :href="buildItemHref(item)"
+                  class="inbox-jump-link"
+                  :data-testid="`inbox-jump-${item.id}`"
+                  @click.prevent="handleNavigate(item)"
+                >
+                  <span>{{ item.category === 'incident' ? '立即认领' : '前往处理' }}</span>
+                  <ExternalLink :size="12" />
+                </a>
+              </div>
             </div>
           </li>
         </ul>
@@ -405,6 +438,28 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-size: 11px;
   color: #6b7280;
+}
+
+.inbox-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inbox-mark-read-btn {
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #374151;
+  border-radius: 3px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inbox-mark-read-btn:hover {
+  border-color: #111111;
+  color: #111111;
 }
 
 .inbox-jump-link {

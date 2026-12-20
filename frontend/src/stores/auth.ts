@@ -29,6 +29,8 @@ function clearSessionHint(): void {
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
+  const passwordChangeRequired = ref(false)
+  const passwordChangeReason = ref<string | null>(null)
   const demoMode = ref(false)
   const aamEnabled = ref(false)
   const aamRequired = ref(false)
@@ -40,6 +42,16 @@ export const useAuthStore = defineStore('auth', () => {
   const roleLevel = computed(() => (user.value ? (ROLE_LEVEL[user.value.role] ?? 0) : 0))
   const isOperator = computed(() => roleLevel.value >= ROLE_LEVEL.operator)
   const isAdmin = computed(() => roleLevel.value >= ROLE_LEVEL.admin)
+  const triadRole = computed(() => {
+    const explicit = user.value?.triad_role
+    if (explicit) return explicit
+    if (user.value?.role === 'admin') return 'sys_admin'
+    if (user.value?.role === 'operator') return 'operator'
+    return 'viewer'
+  })
+  const isAuditor = computed(() => triadRole.value === 'auditor')
+  const isSecAdmin = computed(() => triadRole.value === 'sec_admin')
+  const canAccessAuditWorkbench = computed(() => isAdmin.value || isAuditor.value || isSecAdmin.value)
 
   function can(minimum: Role): boolean {
     return roleLevel.value >= (ROLE_LEVEL[minimum] ?? 99)
@@ -48,6 +60,8 @@ export const useAuthStore = defineStore('auth', () => {
   function applySession(data: LoginResponse): void {
     setAccessToken(data.access_token)
     user.value = data.user
+    passwordChangeRequired.value = Boolean(data.password_change_required)
+    passwordChangeReason.value = data.password_change_reason ?? null
     try {
       sessionStorage.setItem(SESSION_HINT_KEY, '1')
     } catch {
@@ -106,6 +120,8 @@ export const useAuthStore = defineStore('auth', () => {
   function clearSession(): void {
     setAccessToken('')
     user.value = null
+    passwordChangeRequired.value = false
+    passwordChangeReason.value = null
     clearSessionHint()
     // Drop per-user caches so switching accounts cannot leak the previous user's data.
     useAppContextStore().reset()
@@ -127,6 +143,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   return {
     user,
+    passwordChangeRequired,
+    passwordChangeReason,
     demoMode,
     aamEnabled,
     aamRequired,
@@ -137,6 +155,10 @@ export const useAuthStore = defineStore('auth', () => {
     roleLevel,
     isOperator,
     isAdmin,
+    triadRole,
+    isAuditor,
+    isSecAdmin,
+    canAccessAuditWorkbench,
     can,
     fetchDemoConfig,
     login,

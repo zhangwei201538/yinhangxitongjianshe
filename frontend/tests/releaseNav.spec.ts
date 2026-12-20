@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { GOVERNANCE_NAV, INFRA_SUBTABS, TOP_DOMAINS } from '@/navigation'
+import { SUBSYSTEM_DEFINITIONS } from '@/config/subsystems'
 import { safeNextPath } from '@/utils/auth'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
@@ -21,23 +21,12 @@ vi.mock('vue-router', async (importOriginal) => {
   }
 })
 
-describe('unified navigation single source of truth & legacy redirects', () => {
-  it('defines all 8 top domains, governance entry, and role-gated infrastructure subtabs', () => {
-    expect(TOP_DOMAINS.map((d) => d.to)).toEqual([
-      '/dashboard',
-      '/apps',
-      '/dev-release',
-      '/registries',
-      '/monitor-collab',
-      '/cmdb',
-      '/wiki',
-      '/packages',
-    ])
-    expect(GOVERNANCE_NAV.to).toBe('/governance')
-    expect(GOVERNANCE_NAV.minRole).toBe('operator')
-    expect(INFRA_SUBTABS.find((t) => t.id === 'ssh')?.minRole).toBe('operator')
-    expect(INFRA_SUBTABS.find((t) => t.id === 'cmdb')?.minRole).toBe('viewer')
-    expect(TOP_DOMAINS.flatMap((d) => d.matchPrefixes)).not.toContain('/collaborations')
+describe('unified standalone subsystem registry & legacy redirects', () => {
+  it('defines all 5 standalone subsystems with unique keys and client IDs', () => {
+    const keys = SUBSYSTEM_DEFINITIONS.map((d) => d.key)
+    expect(keys).toEqual(['aam', 'dev-release', 'release-audit', 'infra', 'obs'])
+    expect(new Set(SUBSYSTEM_DEFINITIONS.map((d) => d.clientId)).size).toBe(5)
+    expect(SUBSYSTEM_DEFINITIONS.every((d) => d.defaultUrl.startsWith('http'))).toBe(true)
   })
 
   it('AppPicker and EnvSwitch share appContext state and DevReleaseHubView exposes folded legacy tools tab', async () => {

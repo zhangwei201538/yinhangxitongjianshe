@@ -717,15 +717,57 @@ def ensure_aam_essentials(db: Session) -> None:
             },
             {
                 "role_code": "sec_admin",
-                "role_name": "安全管理员",
+                "role_name": "安全保密员",
                 "app_code": "global",
-                "permissions": ["aam:clients", "aam:rbac", "aam:keys", "aam:sessions", "aam:audit"],
-                "sod_conflicts": ["dev"],
-                "description": "负责 AAM OIDC 客户端治理、密钥轮换与会话强制下线。",
+                "permissions": ["aam:clients", "aam:rbac", "aam:keys", "aam:sessions", "aam:policies"],
+                "sod_conflicts": ["sys_admin", "auditor", "dev"],
+                "description": "负责 AAM OIDC 客户端治理、安全策略、密钥轮换与会话强制下线，与系统管理员及安全审计员互斥。",
+            },
+            {
+                "role_code": "sys_admin",
+                "role_name": "系统管理员",
+                "app_code": "global",
+                "permissions": ["system:config", "users:manage", "cmdb:manage", "aam:delegations:admin"],
+                "sod_conflicts": ["sec_admin", "auditor"],
+                "description": "负责系统参数、账号生命周期与基础架构运维，禁止兼任安全保密员或安全审计员。",
+            },
+            {
+                "role_code": "auditor",
+                "role_name": "安全审计员",
+                "app_code": "global",
+                "permissions": ["audit:read", "audit:verify", "session:record:read", "worm:export", "aam:audit"],
+                "sod_conflicts": ["sys_admin", "sec_admin"],
+                "description": "负责全平台日志核验、会话录像回放与合规归档导出，严格与系统管理员及安全保密员互斥。",
             },
         ]
         for r in default_roles:
             db.add(AamRbacMatrix(**r))
+    else:
+        existing_codes = {
+            (r.role_code or "").strip().lower()
+            for r in db.query(AamRbacMatrix).all()
+        }
+        triad_defaults = [
+            {
+                "role_code": "sys_admin",
+                "role_name": "系统管理员",
+                "app_code": "global",
+                "permissions": ["system:config", "users:manage", "cmdb:manage", "aam:delegations:admin"],
+                "sod_conflicts": ["sec_admin", "auditor"],
+                "description": "负责系统参数、账号生命周期与基础架构运维，禁止兼任安全保密员或安全审计员。",
+            },
+            {
+                "role_code": "auditor",
+                "role_name": "安全审计员",
+                "app_code": "global",
+                "permissions": ["audit:read", "audit:verify", "session:record:read", "worm:export", "aam:audit"],
+                "sod_conflicts": ["sys_admin", "sec_admin"],
+                "description": "负责全平台日志核验、会话录像回放与合规归档导出，严格与系统管理员及安全保密员互斥。",
+            },
+        ]
+        for r in triad_defaults:
+            if r["role_code"] not in existing_codes:
+                db.add(AamRbacMatrix(**r))
 
     db.commit()
 

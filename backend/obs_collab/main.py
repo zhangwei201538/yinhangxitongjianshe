@@ -32,8 +32,11 @@ from backend.core.spa_static import readiness_response
 from backend.core.state_store import state_backend_is_shared
 from backend.itsm_hub.router import router as itsm_router
 from backend.models.models import User
+from backend.obs_collab.aiops import router as aiops_router
+from backend.obs_collab.handover import router as obs_handover_router
 from backend.obs_collab.router import router as obs_router
 from backend.obs_collab.seed import seed_obs_demo
+from backend.service_portal.router import router as service_portal_router
 from backend.services.log_service import log_relay_loop
 from backend.services.seed_service import seed_initial_data
 from backend.services.subsystem_hosting import (
@@ -98,6 +101,9 @@ def create_obs_collab_app(frontend_dist: Optional[Path] = None) -> FastAPI:
     instance.include_router(auth.router, prefix=settings.API_PREFIX)
     instance.include_router(obs_router, prefix=settings.API_PREFIX)
     instance.include_router(itsm_router, prefix=settings.API_PREFIX)
+    instance.include_router(obs_handover_router, prefix=settings.API_PREFIX)
+    instance.include_router(aiops_router, prefix=settings.API_PREFIX)
+    instance.include_router(service_portal_router, prefix=settings.API_PREFIX)
     # 旧总览 / 监控协同 / 业务 Wiki / 告警与可观测页面所需路由（含 logs WebSocket）。
     for router in (
         dashboard.router,

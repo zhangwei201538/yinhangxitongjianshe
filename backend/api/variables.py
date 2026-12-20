@@ -10,7 +10,7 @@ from backend.api.permissions import _perm_env_set, assert_app_role, get_user_act
 from backend.core.crypto import encrypt_text
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, wants_paging
-from backend.core.security import get_current_user
+from backend.core.security import VALID_ROLES, get_current_user, resolve_download_user
 from backend.core.time_utils import utc_now
 from backend.models.bank_platform import Application, AppVariable
 from backend.models.models import ServerAsset, User
@@ -311,9 +311,11 @@ def get_effective_variables(
 
 @router.get("/excel/template")
 def download_excel_template(
-    current_user: User = Depends(get_current_user),
+    request: Request,
+    ticket: Optional[str] = Query(None, max_length=512),
+    db: Session = Depends(get_db),
 ):
-    _ = current_user
+    resolve_download_user(request, ticket, db, allowed_roles=VALID_ROLES)
     content = build_excel_template()
     return Response(
         content=content,
@@ -324,15 +326,17 @@ def download_excel_template(
 
 @router.get("/excel/export")
 def export_variables_as_excel(
+    request: Request,
     app_id: int = Query(...),
     scope_type: str = Query("env"),
     scope_ref: str = Query(...),
     var_type: Optional[str] = Query(None),
     level: Optional[str] = Query(None),
     target_node_id: Optional[int] = Query(None),
+    ticket: Optional[str] = Query(None, max_length=512),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
 ):
+    current_user = resolve_download_user(request, ticket, db, allowed_roles=VALID_ROLES)
     app_obj = _require_app(db, app_id)
     st, sr = _validate_scope(scope_type, scope_ref)
     assert_app_role(

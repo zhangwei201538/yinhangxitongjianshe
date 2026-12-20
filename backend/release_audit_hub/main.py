@@ -7,11 +7,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.aam_portal.router import aam_shared_router
 from backend.api import (
     apps,
     audit,
     auth,
+    compliance,
     metrics,
+    pam,
     permissions,
     pipelines,
     registries,
@@ -81,8 +84,13 @@ for router in (
     itsm_router,
     qa_gate_router,
     metrics.router,
+    compliance.router,
+    pam.router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
+
+# 跨子系统共享的 AAM 端点（审计员工作台核验哈希链、变更审批双人复核 challenge/approve）。
+app.include_router(aam_shared_router)
 
 # The AAM portal is the sole authority for user mutations. Release-audit only
 # receives GET mappings needed to resolve reviewer names/identities.

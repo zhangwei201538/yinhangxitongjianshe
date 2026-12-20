@@ -4,7 +4,7 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 
 from backend.aam_portal.main import app as aam_app
-from backend.aam_portal.models import AamAuditLog, AamSession
+from backend.aam_portal.models import AamAuditLog, AamMfaCredential, AamSession
 from backend.core.config import settings
 from backend.core.database import SessionLocal
 from backend.core.time_utils import utc_now
@@ -37,11 +37,13 @@ def test_business_subsystem_apps_expose_system_capabilities():
 
 
 def test_aam_overview_data_source_states_and_mfa_counts(monkeypatch):
-    # 0. Clean AAM sessions/audits so seed_aam_demo populates the 3 demo sessions & 2 demo audits
+    # 0. Clean AAM sessions/audits/credentials so seed_aam_demo populates the 3 demo sessions &
+    # 2 demo audits and earlier suites' TOTP enrollments do not leak into the enrollment count.
     db = SessionLocal()
     try:
         db.query(AamSession).delete()
         db.query(AamAuditLog).delete()
+        db.query(AamMfaCredential).delete()
         db.commit()
     finally:
         db.close()

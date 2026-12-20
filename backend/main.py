@@ -20,10 +20,15 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, compliance, dashboard, directory, metrics, observability, paas, packages, pam, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
 from backend.aam_portal.router import aam_api_router, oidc_router
+from backend.dr_bcm.router import router as dr_bcm_router
+from backend.finops.router import router as finops_router
 from backend.infra_ops.router import router as infra_ops_router
 from backend.itsm_hub.router import router as itsm_router
 from backend.qa_gate.router import router as qa_gate_router
+from backend.obs_collab.aiops import router as aiops_router
+from backend.obs_collab.handover import router as obs_handover_router
 from backend.obs_collab.router import router as obs_collab_router
+from backend.service_portal.router import router as service_portal_router
 from backend.core.config import BASE_DIR, settings
 from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
@@ -313,6 +318,11 @@ app.include_router(qa_gate_router, prefix=settings.API_PREFIX)
 app.include_router(metrics.router, prefix=settings.API_PREFIX)
 app.include_router(directory.router, prefix=settings.API_PREFIX)
 app.include_router(compliance.router, prefix=settings.API_PREFIX)
+app.include_router(dr_bcm_router, prefix=settings.API_PREFIX)
+app.include_router(service_portal_router, prefix=settings.API_PREFIX)
+app.include_router(obs_handover_router, prefix=settings.API_PREFIX)
+app.include_router(aiops_router, prefix=settings.API_PREFIX)
+app.include_router(finops_router, prefix=settings.API_PREFIX)
 
 # Register WebSocket Routers
 app.include_router(ssh.router)

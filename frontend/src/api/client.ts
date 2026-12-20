@@ -13,12 +13,14 @@ let authExpiredHandler: (() => void) | null = null
 export class ApiError extends Error {
   status: number
   detail: unknown
+  correlationId?: string
 
-  constructor(message: string, status: number, detail: unknown = null) {
+  constructor(message: string, status: number, detail: unknown = null, correlationId?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
+    this.correlationId = correlationId
   }
 }
 
@@ -51,8 +53,18 @@ function detailToMessage(detail: unknown, fallback: string): string {
       })
       .join('；')
   }
-  if (typeof detail === 'object' && detail && 'msg' in detail) {
-    return String((detail as { msg: unknown }).msg)
+  if (typeof detail === 'object' && detail) {
+    const record = detail as Record<string, unknown>
+    if (typeof record.message === 'string' && record.message.trim()) {
+      const msg = record.message.trim()
+      if (typeof record.code === 'string' && record.code.trim()) {
+        return `${record.code.trim()}: ${msg}`
+      }
+      return msg
+    }
+    if ('msg' in record) {
+      return String(record.msg)
+    }
   }
   return fallback
 }
@@ -138,9 +150,16 @@ function rawRequest(path: string, options: RequestOptions, absolute = false): Pr
   )
 }
 
+function readCorrelationId(response: Response): string | undefined {
+  const raw = response.headers?.get('X-Correlation-ID') ?? response.headers?.get('x-correlation-id')
+  const trimmed = raw?.trim()
+  return trimmed || undefined
+}
+
 async function responseError(response: Response): Promise<ApiError> {
   let message = `请求失败 (${response.status})`
   let detail: unknown = null
+  const correlationId = readCorrelationId(response)
   try {
     const body = (await response.json()) as { detail?: unknown }
     detail = body.detail ?? null
@@ -148,7 +167,7 @@ async function responseError(response: Response): Promise<ApiError> {
   } catch {
     // Non-JSON error body; keep the status-based message.
   }
-  return new ApiError(message, response.status, detail)
+  return new ApiError(message, response.status, detail, correlationId)
 }
 
 async function requestResponse(path: string, options: RequestOptions = {}, absolute = false): Promise<Response> {
@@ -184,6 +203,17 @@ async function request<T>(path: string, options: RequestOptions = {}, absolute =
   return (await response.text()) as T
 }
 
+export interface OpenWsOptions {
+  /** Sent as the first WebSocket control frame after open; never placed in the URL query. */
+  dualControlToken?: string
+  /** ITSM change ticket bound to the SSH ws-ticket POST body (never URL query). */
+  changeTicket?: string
+}
+
+export function buildWsAuthHandshakeFrame(dualControlToken: string): string {
+  return JSON.stringify({ type: 'auth', dual_control_token: dualControlToken })
+}
+
 export const api = {
   get<T>(path: string, options: RequestOptions = {}): Promise<T> {
     return request<T>(path, { ...options, method: 'GET' })
@@ -208,6 +238,46 @@ export const api = {
     return request<string>(path, { method: 'GET' }, true)
   },
   async download(path: string, filename: string): Promise<void> {
+    // Prefer a short-lived one-time download ticket so the browser streams directly to disk
+    // without buffering hundreds of MBs in the JS heap.
+    // The ticket endpoint requires the full /api/v1/... path and no query string; the ticket is
+    // bound to the request path, so keep any query parameters on the final download URL only.
+    const absolutePath = path.startsWith('/api/') ? path : `${API_BASE}${path}`
+    const queryIndex = absolutePath.indexOf('?')
+    const ticketPath = queryIndex >= 0 ? absolutePath.slice(0, queryIndex) : absolutePath
+    const query = queryIndex >= 0 ? absolutePath.slice(queryIndex + 1) : ''
+    try {
+      const ticketRes = await api.post<{ ticket?: string; download_url?: string }>(
+        '/auth/download-ticket',
+        { path: ticketPath, filename },
+        { timeoutMs: 8000 },
+      )
+      const ticketUrl =
+        typeof ticketRes?.download_url === 'string' &&
+        ticketRes.download_url.startsWith('/') &&
+        !ticketRes.download_url.startsWith('//')
+          ? ticketRes.download_url
+          : ticketRes?.ticket
+            ? `${ticketPath}?${query ? `${query}&` : ''}ticket=${encodeURIComponent(ticketRes.ticket)}`
+            : ''
+      if (ticketUrl) {
+        const anchor = document.createElement('a')
+        anchor.href = ticketUrl
+        anchor.download = filename
+        anchor.rel = 'noopener'
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        return
+      }
+    } catch (error) {
+      const status = error instanceof ApiError ? error.status : 0
+      // Only fall back when the ticket endpoint is not yet enabled on the backend.
+      if (status !== 404 && status !== 405 && status !== 501) {
+        throw error
+      }
+    }
+
     const response = await requestResponse(path, { method: 'GET' })
     const blob = await response.blob()
     const url = URL.createObjectURL(blob)
@@ -219,14 +289,34 @@ export const api = {
     anchor.remove()
     URL.revokeObjectURL(url)
   },
-  async openWs(path: string): Promise<WebSocket> {
+  async openWs(path: string, options?: OpenWsOptions): Promise<WebSocket> {
     // The backend ticket endpoint requires an explicit purpose; SSH tickets are also bound
     // to the target asset id (/ws/ssh/{asset_id}). Sending `{}` always failed with 422.
     const sshMatch = /^\/ws\/ssh\/(\d+)(?:[?#]|$)/.exec(path)
-    const ticketRequest = sshMatch ? { purpose: 'ssh', asset_id: Number(sshMatch[1]) } : { purpose: 'logs' }
+    const changeTicket = options?.changeTicket?.trim().slice(0, 64)
+    const ticketRequest: Record<string, unknown> = sshMatch
+      ? {
+          purpose: 'ssh',
+          asset_id: Number(sshMatch[1]),
+          ...(changeTicket ? { change_ticket: changeTicket } : {}),
+        }
+      : { purpose: 'logs' }
     const { ticket } = await api.post<{ ticket: string }>('/auth/ws-ticket', ticketRequest)
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const separator = path.includes('?') ? '&' : '?'
-    return new WebSocket(`${protocol}//${window.location.host}${path}${separator}ticket=${encodeURIComponent(ticket)}`)
+    const ws = new WebSocket(
+      `${protocol}//${window.location.host}${path}${separator}ticket=${encodeURIComponent(ticket)}`,
+    )
+    const dcToken = options?.dualControlToken?.trim()
+    if (dcToken) {
+      ws.addEventListener?.(
+        'open',
+        () => {
+          ws.send(buildWsAuthHandshakeFrame(dcToken))
+        },
+        { once: true },
+      )
+    }
+    return ws
   },
 }

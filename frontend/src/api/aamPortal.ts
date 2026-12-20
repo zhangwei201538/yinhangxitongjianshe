@@ -56,6 +56,8 @@ export interface AamPolicyConfig {
   max_concurrent_sessions: number
   password_rotation_days: number
   password_rotation_enforced?: boolean
+  mfa_enforce_dual_control?: boolean
+  mfa_enforce_high_risk_login?: boolean
   updated_by?: string
   updated_at?: string | null
 }
@@ -309,4 +311,75 @@ export function verifyDualControlToken(payload: {
   executor?: string
 }) {
   return api.post<DualControlVerifyResult>('/aam/dual-control/verify', payload)
+}
+
+export interface AamTriadRoleItem {
+  username: string
+  full_name: string
+  legacy_role: string
+  triad_role: 'sys_admin' | 'sec_admin' | 'auditor' | 'operator' | 'viewer' | string
+  triad_role_label: string
+  department: string
+  business_line: string
+  is_active: boolean
+  assigned_by: string
+  updated_at: string | null
+}
+
+export interface AamDelegationItem {
+  delegation_id: string
+  delegator: string
+  delegatee: string
+  scopes: string[]
+  reason: string
+  starts_at: string | null
+  ends_at: string | null
+  status: 'active' | 'revoked' | 'expired' | string
+  created_by: string
+  created_at: string | null
+  revoked_at: string | null
+  revoked_by: string | null
+}
+
+export function listAamTriadRoles() {
+  return api.get<{
+    exclusive_roles: string[]
+    role_labels: Record<string, string>
+    items: AamTriadRoleItem[]
+  }>('/aam/triad-roles')
+}
+
+export function assignAamTriadRole(
+  username: string,
+  payload: {
+    triad_role: string
+    department: string
+    business_line: string
+    held_roles?: string[]
+  },
+) {
+  return api.put<AamTriadRoleItem>(`/aam/triad-roles/${encodeURIComponent(username)}`, payload)
+}
+
+export function listAamDelegations(params?: { username?: string; include_inactive?: boolean }) {
+  const sp = new URLSearchParams()
+  if (params?.username) sp.set('username', params.username)
+  if (params?.include_inactive === false) sp.set('include_inactive', 'false')
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  return api.get<{ items: AamDelegationItem[] }>(`/aam/delegations${qs}`)
+}
+
+export function createAamDelegation(payload: {
+  delegator?: string
+  delegatee: string
+  scopes: string[]
+  starts_at: string
+  ends_at: string
+  reason: string
+}) {
+  return api.post<AamDelegationItem>('/aam/delegations', payload)
+}
+
+export function revokeAamDelegation(delegationId: string) {
+  return api.del<AamDelegationItem>(`/aam/delegations/${encodeURIComponent(delegationId)}`)
 }

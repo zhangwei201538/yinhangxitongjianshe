@@ -5,12 +5,19 @@ from datetime import UTC, datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
-from backend.core.security import get_current_user, require_admin, require_operator
+from backend.core.security import (
+    AUDITOR_ROLES,
+    get_current_user,
+    require_admin,
+    require_operator,
+    resolve_download_user,
+)
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.models import User
 from backend.models.pam import PrivilegeGrant
@@ -23,6 +30,7 @@ from backend.services.privilege_grants import (
     grant_request_no,
 )
 from backend.services.session_recording import find_recording, load_recording, search_recordings
+from backend.services.ws_registry import registry
 
 router = APIRouter(prefix="/pam", tags=["PAM 堡垒机与 JIT 提权"])
 
@@ -32,18 +40,36 @@ def _client_ip(request: Request) -> str:
 
 
 def _require_auditor(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> User:
-    if user.role not in {"admin", "viewer"}:
+    if user.role not in AUDITOR_ROLES:
         record_audit(
             db,
             username=user.username,
             module="PAM",
             action="RECORDING_ACCESS_DENIED",
             target=request.url.path,
-            detail="SSH 会话录像仅允许管理员/审计员只读查询",
+            detail=f"角色 {user.role} 无权访问 SSH 会话录像（仅独立审计员/安全管理员/系统管理员）",
             client_ip=_client_ip(request),
             status="failed",
         )
-        raise HTTPException(status_code=403, detail="SSH 会话录像仅允许管理员/审计员只读查询")
+        raise HTTPException(status_code=403, detail="SSH 会话录像仅允许审计员、sec_admin、sys_admin 或管理员只读查询")
+    return user
+
+
+def _require_session_kill_operator(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+) -> User:
+    if user.role not in {"admin", "sec_admin"}:
+        record_audit(
+            db,
+            username=user.username,
+            module="PAM",
+            action="SESSION_TERMINATE_DENIED",
+            target=request.url.path,
+            detail=f"角色 {user.role} 无权查看/强踢在线 SSH 会话（仅 admin/sec_admin）",
+            client_ip=_client_ip(request),
+            status="failed",
+        )
+        raise HTTPException(status_code=403, detail="仅 admin 或 sec_admin 可管理在线 SSH 会话")
     return user
 
 
@@ -80,6 +106,48 @@ def list_recordings(
     return {"items": [item.to_dict() for item in rows], "total": len(rows), "read_only": True}
 
 
+@router.get("/sessions/active")
+def list_active_sessions(
+    _: User = Depends(_require_session_kill_operator),
+):
+    """Live Web SSH connections tracked by this worker (logs-only sockets are excluded)."""
+    rows = registry.list_active(ssh_only=True)
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["connected_at"] = utc_iso_z(datetime.fromtimestamp(float(row["connected_at"]), UTC))
+        items.append(item)
+    return {"items": items, "total": len(items), "read_only": True}
+
+
+@router.post("/sessions/{session_id}/terminate")
+def terminate_active_session(
+    session_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_kill_operator),
+):
+    """Force-close live sockets for one SSH session; the handler sends close code 4410."""
+    clean_id = (session_id or "").strip()
+    if not clean_id or len(clean_id) > 128:
+        raise HTTPException(status_code=400, detail="会话标识不合法")
+    detail = f"管理员 {user.username} 强制终止在线 SSH 会话"
+    closed = registry.close_sid(clean_id, detail)
+    if closed == 0:
+        raise HTTPException(status_code=404, detail="在线 SSH 会话不存在或已结束")
+    record_audit(
+        db,
+        username=user.username,
+        module="PAM",
+        action="SSH_SESSION_FORCED_TERMINATE",
+        target=f"session:{clean_id[:64]}",
+        detail=f"强制终止在线 SSH 会话 connections={closed}，关闭码=4410",
+        client_ip=_client_ip(request),
+        status="success",
+    )
+    return {"terminated": True, "session_id": clean_id, "connections": closed, "close_code": 4410}
+
+
 def _recording_info_or_404(session_id: str):
     info = find_recording(session_id)
     if info is None:
@@ -111,17 +179,42 @@ def replay_recording(
     return {"session": info.to_dict(include_header=True), "header": payload["header"], "events": payload["events"]}
 
 
-@router.get("/sessions/{session_id}/download", response_class=PlainTextResponse)
+@router.get("/sessions/{session_id}/download")
 def download_recording(
     session_id: str,
-    _: User = Depends(_require_auditor),
+    request: Request,
+    ticket: Optional[str] = Query(None, max_length=512),
+    db: Session = Depends(get_db),
 ):
+    if ticket:
+        user = resolve_download_user(request, ticket, db, allowed_roles=AUDITOR_ROLES)
+    else:
+        authorization = request.headers.get("authorization", "")
+        bearer = (
+            authorization.split(" ", 1)[1].strip()
+            if authorization.lower().startswith("bearer ") and " " in authorization
+            else ""
+        )
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=bearer) if bearer else None
+        user = _require_auditor(request, db, get_current_user(request, credentials, db))
     info = _recording_info_or_404(session_id)
     try:
-        return PlainTextResponse(
-            info.path.read_text(encoding="utf-8"),
+        if not info.path.is_file():
+            raise HTTPException(status_code=404, detail="SSH 会话录像文件不存在")
+        record_audit(
+            db,
+            username=user.username,
+            module="PAM",
+            action="RECORDING_DOWNLOAD",
+            target=f"session:{session_id[:64]}",
+            detail=f"流式下载 SSH 会话录像：user={info.username}, asset={info.asset_name or info.asset_id}",
+            client_ip=_client_ip(request),
+        )
+        return FileResponse(
+            path=str(info.path),
+            filename=info.path.name,
             media_type="application/x-asciicast",
-            headers={"Content-Disposition": f'attachment; filename="{info.path.name}"'},
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
         )
     except OSError as exc:
         raise HTTPException(status_code=500, detail="录像文件读取失败") from exc

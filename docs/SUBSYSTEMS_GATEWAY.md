@@ -51,7 +51,7 @@
 
 - `cmdb.router`（`/api/v1/cmdb/*`：主机台账、元数据、探活、删除）；
 - `batch.router`（`/api/v1/batch/jobs*`）；
-- `ssh.router`（WebSocket `/ws/ssh/{asset_id}`，不带 `/api/v1` 前缀；票据仍由 `/api/v1/auth/ws-ticket` 签发）；
+- `ssh.router`（WebSocket `/ws/ssh/{asset_id}`，不带 `/api/v1` 前缀；票据仍由 `/api/v1/auth/ws-ticket` 签发；D-41 Web SFTP：`GET /api/v1/ssh/{asset_id}/sftp/list?path=<dir>`、`GET /api/v1/ssh/{asset_id}/sftp/download?path=<file>`（支持一次性 `?ticket=` 下载票据）、`POST /api/v1/ssh/{asset_id}/sftp/upload`（multipart `path`/`file`，单文件上限 `OPS_SFTP_MAX_BYTES`，默认 52428800 字节）；SFTP 仅面向 `password`/`key` SSH 资产，`local` 资产额外要求 `OPS_ALLOW_LOCAL_EXEC=true` 且 admin；成功/拒绝记 `SFTP_LIST`/`SFTP_DOWNLOAD`/`SFTP_UPLOAD`/`SFTP_DENIED` 审计）；
 - `release_audit.router`（旧环境资产面板 `/api/v1/release-audit/assets*`）；
 - `apps.router`（应用列表/环境资产绑定/纳管向导）与 `collaborations.notifications_router`（站内通知）。
 
@@ -137,3 +137,9 @@ pytest tests/test_subsystem_aam_sso.py tests/test_infra_ops.py tests/test_obs_co
 - `bank-dev-release-hub` 不再注册 `wiki`/`collaborations`/`release-audit` 写方法，仅克隆 GET 只读查询（`backend/core/readonly_router.py`）；`bank-release-audit` 的 `users` 同样只读，写操作在 AAM。
 - 主网关和 infra 独立入口挂载 `/api/v1/itsm/*`、`/api/v1/pam/*`、`/api/v1/qa/*`、`/api/v1/directory/*`、`/api/v1/compliance/*`；obs 入口挂载告警升级与 `/api/v1/obs/unified/*` 视图。所有入口接入纯 ASGI 关联 ID 中间件并返回 `X-Correlation-ID`，不改变既有 GZip/静态交付语义。
 - CI 新增 Bandit SAST、覆盖 expanded mypy 纯模块清单、前端覆盖率与 Playwright E2E 冒烟；契约测试读取 `docs/handoff/api-contract.md`（只读，不在本轮改写他方契约）。
+
+## 八、D-32..D-37 三轮路由归属
+
+- 统一入口 `backend.main:app` 额外挂载 `/api/v1/dr-bcm/*`、`/api/v1/portal/*`、`/api/v1/finops/*`、`/api/v1/obs-collab/handovers*`、`/api/v1/obs-collab/incidents/{id}/aiops-context` 及合规条款/监管快报路径。
+- `infra.localhost`（`backend.infra_ops.main`）挂载 DR/BCM、服务门户与 FinOps 路由，以及 CMDB `/topology/impact`、`/discovery/providers|sync`；`obs.localhost`（`backend.obs_collab.main`）挂载值班交接与 AIOps 上下文；`audit.localhost`（`backend.release_audit_hub.main`）挂载 WORM 合规归档、下载票据消费与监管快报接口。
+- 新表由 `init_db()` 注册（迁移版本 m029 收件箱回执、m030 DR/BCM、m031 服务门户与交接班）；无 Redis/K8s/Prometheus/外部扫描器时保持降级或 `unconfigured`，不伪造成功。高可用部署见 `docs/OPERATIONS.md` §17 与 `deploy/prod/docker-compose.ha.yml`。

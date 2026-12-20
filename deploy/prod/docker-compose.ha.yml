@@ -1,0 +1,446 @@
+# AETHER-OPS D-34 高可用参考拓扑（Compose 单宿主机热备/故障切换演练；跨主机生产请将
+# PostgreSQL/Redis/上传卷换成企业托管或带 VIP 的多节点集群，详见 docs/OPERATIONS.md §17）。
+#
+# 用法：
+#   cp .env.example .env.ha   # 替换全部占位值并补齐 *_REPLICATION_PASSWORD 等
+#   docker compose --env-file .env.ha -f deploy/prod/docker-compose.ha.yml up -d --build
+#
+# 组件：
+#   pg-primary + pg-replica        PostgreSQL 16 异步流复制（备库只读热备）
+#   redis-master + redis-replica    Redis 7 AOF + 主从复制
+#   redis-sentinel-1/2/3            Sentinel 多数派（quorum=2）自动选主
+#   redis-router                    HAProxy TCP 健康检查 role:master，给应用稳定主库入口
+#   aether-api-1/2                 无状态 API 多副本（本地回环端口仅用于排障/本机 LB）
+#   celery-worker-1/2              流水线/批量异步执行多副本
+#   scheduler-1/2                  分布式选主：1 个 leader 工作，其余热备
+
+name: aether-ops-ha
+
+x-ha-logging: &ha-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+# 应用容器共享配置。数据库写入走 POSTGRES_PRIMARY_HOST（默认 pg-primary；主库故障提升
+# pg-replica 后改为 pg-replica 并 --force-recreate 应用容器）。Redis 读写走 redis-router，
+# 它只把连接转发给当前 role:master 的节点，Sentinel 提升完成后入口自动跟随。
+x-ha-app-env: &ha-app-env
+  OPS_ENV: ${OPS_ENV:-production}
+  OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.ha}@${POSTGRES_PRIMARY_HOST:-pg-primary}:5432/${POSTGRES_DB:-aether_ops}
+  OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-10}
+  OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-20}
+  OPS_DB_POOL_RECYCLE: ${OPS_DB_POOL_RECYCLE:-1800}
+  OPS_DB_POOL_TIMEOUT: ${OPS_DB_POOL_TIMEOUT:-30}
+  OPS_DB_STATEMENT_TIMEOUT_MS: ${OPS_DB_STATEMENT_TIMEOUT_MS:-30000}
+  OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env.ha}
+  OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env.ha}
+  OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
+  OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
+  OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}@redis-router:6379/2
+  OPS_USE_CELERY: "true"
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}@redis-router:6379/0
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}@redis-router:6379/1
+  OPS_RUN_COLLECTOR: "false"
+  OPS_SEED_DEMO: "false"
+  OPS_ALLOW_LOCAL_EXEC: "false"
+  OPS_ALLOW_INSECURE_WEBHOOK_DEV: "false"
+  OPS_METRICS_TOKEN: ${OPS_METRICS_TOKEN:?set OPS_METRICS_TOKEN in .env.ha}
+  OPS_CORS_ORIGINS: ${OPS_CORS_ORIGINS:-http://127.0.0.1:8000}
+  OPS_FORWARDED_ALLOW_IPS: ${OPS_FORWARDED_ALLOW_IPS:-127.0.0.1}
+  OPS_UPLOAD_DIR: /app/data/uploads
+  OPS_PIPELINE_LIVE_ENABLED: ${OPS_PIPELINE_LIVE_ENABLED:-false}
+  OPS_PIPELINE_LEASE_TTL_SECONDS: ${OPS_PIPELINE_LEASE_TTL_SECONDS:-30}
+  OPS_PIPELINE_MAX_QUEUED_RUNS: ${OPS_PIPELINE_MAX_QUEUED_RUNS:-20}
+  OPS_PIPELINE_MAX_CONCURRENT_RUNS: ${OPS_PIPELINE_MAX_CONCURRENT_RUNS:-4}
+  OPS_REGISTRY_MODE: ${OPS_REGISTRY_MODE:-simulation}
+  OPS_REGISTRY_ALLOWED_HOSTS: ${OPS_REGISTRY_ALLOWED_HOSTS:-}
+  OPS_REGISTRY_CA_FILE: ${OPS_REGISTRY_CA_FILE:-}
+  # D-32/D-36/D-41 runtime overrides shared by API, worker and scheduler replicas.
+  OPS_DOWNLOAD_TICKET_SECONDS: ${OPS_DOWNLOAD_TICKET_SECONDS:-60}
+  OPS_MAX_BUNDLE_BYTES: ${OPS_MAX_BUNDLE_BYTES:-536870912}
+  OPS_PASSWORD_HASH_ITERATIONS: ${OPS_PASSWORD_HASH_ITERATIONS:-600000}
+  OPS_PASSWORD_HASH_LEGACY_ITERATIONS: ${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}
+  OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-}
+  OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-}
+  OPS_K8S_DISCOVERY_URL: ${OPS_K8S_DISCOVERY_URL:-}
+  OPS_K8S_DISCOVERY_TOKEN: ${OPS_K8S_DISCOVERY_TOKEN:-}
+  OPS_K8S_DISCOVERY_CA_FILE: ${OPS_K8S_DISCOVERY_CA_FILE:-}
+  OPS_PROMETHEUS_DISCOVERY_URL: ${OPS_PROMETHEUS_DISCOVERY_URL:-}
+  OPS_PROMETHEUS_DISCOVERY_TOKEN: ${OPS_PROMETHEUS_DISCOVERY_TOKEN:-}
+  OPS_SFTP_MAX_BYTES: ${OPS_SFTP_MAX_BYTES:-52428800}
+  OPS_COLLECT_INTERVAL: ${OPS_COLLECT_INTERVAL:-5}
+  OPS_REMOTE_METRICS_ENABLED: ${OPS_REMOTE_METRICS_ENABLED:-true}
+  OPS_REMOTE_METRICS_TIMEOUT: ${OPS_REMOTE_METRICS_TIMEOUT:-8}
+  OPS_REMOTE_METRICS_CONCURRENCY: ${OPS_REMOTE_METRICS_CONCURRENCY:-16}
+  OPS_SYSLOG_ENABLED: "false"
+  OPS_LDAP_ENABLED: ${OPS_LDAP_ENABLED:-false}
+  OPS_REQUIRE_CHANGE_TICKET: ${OPS_REQUIRE_CHANGE_TICKET:-false}
+  OPS_AAM_ENABLED: ${OPS_AAM_ENABLED:-false}
+  OPS_AAM_REQUIRED: ${OPS_AAM_REQUIRED:-false}
+  OPS_DUAL_CONTROL_REQUIRED: ${OPS_DUAL_CONTROL_REQUIRED:-false}
+  OPS_AAM_DUAL_CONTROL_VERIFY_URL: ${OPS_AAM_DUAL_CONTROL_VERIFY_URL:-http://aam-portal:8000/api/v1/aam/dual-control/verify}
+
+x-ha-api-env: &ha-api-env
+  <<: *ha-app-env
+  OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
+  OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env.ha}
+  OPS_WS_REVALIDATE_SECONDS: ${OPS_WS_REVALIDATE_SECONDS:-2}
+
+x-ha-worker-env: &ha-worker-env
+  <<: *ha-app-env
+  OPS_BATCH_MAX_CONCURRENT_JOBS: ${OPS_BATCH_MAX_CONCURRENT_JOBS:-4}
+  OPS_BATCH_MAX_CONCURRENT_HOSTS: ${OPS_BATCH_MAX_CONCURRENT_HOSTS:-16}
+  OPS_BATCH_MAX_QUEUED_JOBS: ${OPS_BATCH_MAX_QUEUED_JOBS:-100}
+
+x-ha-scheduler-env: &ha-scheduler-env
+  <<: *ha-app-env
+  OPS_RUN_COLLECTOR: "true"
+  OPS_SCHEDULER_LEADER_NAME: ${OPS_SCHEDULER_LEADER_NAME:-leader}
+  OPS_SCHEDULER_LEADER_TTL_SECONDS: ${OPS_SCHEDULER_LEADER_TTL_SECONDS:-30}
+  OPS_SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS: ${OPS_SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS:-10}
+  OPS_MAX_METRIC_POINTS: ${OPS_MAX_METRIC_POINTS:-300}
+  OPS_MAX_LOG_ENTRIES: ${OPS_MAX_LOG_ENTRIES:-2000}
+  OPS_AUDIT_RETENTION_DAYS: ${OPS_AUDIT_RETENTION_DAYS:-180}
+  OPS_ALERT_RETENTION_DAYS: ${OPS_ALERT_RETENTION_DAYS:-90}
+  OPS_BATCH_RETENTION_DAYS: ${OPS_BATCH_RETENTION_DAYS:-90}
+  OPS_RETENTION_EVERY_TICKS: ${OPS_RETENTION_EVERY_TICKS:-60}
+  OPS_BATCH_JOB_TIMEOUT_SECONDS: ${OPS_BATCH_JOB_TIMEOUT_SECONDS:-600}
+
+x-ha-api: &ha-api
+  build:
+    context: ../..
+    dockerfile: deploy/Dockerfile
+  logging: *ha-logging
+  environment: *ha-api-env
+  volumes:
+    - ha_uploads:/app/data/uploads
+  depends_on:
+    pg-primary:
+      condition: service_healthy
+    redis-router:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
+    interval: 15s
+    timeout: 5s
+    start_period: 30s
+    retries: 3
+  restart: unless-stopped
+
+x-ha-worker: &ha-worker
+  build:
+    context: ../..
+    dockerfile: deploy/Dockerfile
+  logging: *ha-logging
+  command: celery -A backend.tasks.celery_app.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-4}
+  environment: *ha-worker-env
+  volumes:
+    - ha_uploads:/app/data/uploads
+  depends_on:
+    pg-primary:
+      condition: service_healthy
+    redis-router:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - celery -A backend.tasks.celery_app.celery_app inspect --timeout 5 --destination celery@$$HOSTNAME ping || exit 1
+    interval: 30s
+    timeout: 10s
+    start_period: 30s
+    retries: 3
+  restart: unless-stopped
+
+x-ha-scheduler: &ha-scheduler
+  build:
+    context: ../..
+    dockerfile: deploy/Dockerfile
+  logging: *ha-logging
+  command: python -m backend.scheduler
+  environment: *ha-scheduler-env
+  volumes:
+    - ha_uploads:/app/data/uploads
+  depends_on:
+    pg-primary:
+      condition: service_healthy
+    redis-router:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - python -c "import runpy; runpy.run_path('/app/deploy/schedule_healthcheck.py', run_name='__main__')"
+    interval: 15s
+    timeout: 5s
+    start_period: 20s
+    retries: 3
+  restart: unless-stopped
+
+services:
+  pg-primary:
+    image: postgres:16-alpine
+    logging: *ha-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aether}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.ha}
+      POSTGRES_DB: ${POSTGRES_DB:-aether_ops}
+      POSTGRES_REPLICATION_USER: ${POSTGRES_REPLICATION_USER:-replicator}
+      POSTGRES_REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:?set POSTGRES_REPLICATION_PASSWORD in .env.ha}
+    # 官方镜像入口脚本负责 initdb/权限；外层 shell 在首次就绪后创建复制账号并放行流复制，
+    # 然后把信号转给 postgres 进程并 wait。
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        docker-entrypoint.sh postgres \
+          -c wal_level=replica \
+          -c max_wal_senders=10 \
+          -c wal_keep_size=256MB \
+          -c hot_standby=on \
+          -c max_connections=${POSTGRES_MAX_CONNECTIONS:-300} \
+          -c listen_addresses='*' &
+        pg_pid=$$!
+        trap 'kill -TERM "$$pg_pid" 2>/dev/null || true' TERM INT
+        until pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+        PGPASSWORD="$$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" <<'SQL'
+        \getenv repl_user POSTGRES_REPLICATION_USER
+        \getenv repl_pass POSTGRES_REPLICATION_PASSWORD
+        SELECT format('CREATE ROLE %I WITH REPLICATION LOGIN PASSWORD %L', :'repl_user', :'repl_pass')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'repl_user') \gexec
+        SQL
+        grep -q "replication $$POSTGRES_REPLICATION_USER" "$$PGDATA/pg_hba.conf" || \
+          echo "host replication $$POSTGRES_REPLICATION_USER 0.0.0.0/0 scram-sha-256" >> "$$PGDATA/pg_hba.conf"
+        PGPASSWORD="$$POSTGRES_PASSWORD" psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "SELECT pg_reload_conf();" >/dev/null
+        wait "$$pg_pid"
+    volumes:
+      - ha_pg_primary:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  pg-replica:
+    image: postgres:16-alpine
+    logging: *ha-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aether}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.ha}
+      POSTGRES_DB: ${POSTGRES_DB:-aether_ops}
+      # Upstream is always the node this replica seeds/clones from; app failover changes
+      # POSTGRES_PRIMARY_HOST without pointing the replica's initialisation at itself.
+      POSTGRES_UPSTREAM_HOST: ${POSTGRES_UPSTREAM_HOST:-pg-primary}
+      POSTGRES_REPLICATION_USER: ${POSTGRES_REPLICATION_USER:-replicator}
+      POSTGRES_REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:?set POSTGRES_REPLICATION_PASSWORD in .env.ha}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p "$$PGDATA"
+        chown -R postgres:postgres "$$PGDATA"
+        until pg_isready -h "$$POSTGRES_UPSTREAM_HOST" -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" >/dev/null 2>&1; do sleep 1; done
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          ok=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if PGPASSWORD="$$POSTGRES_REPLICATION_PASSWORD" gosu postgres pg_basebackup \
+              -h "$$POSTGRES_UPSTREAM_HOST" -p 5432 -U "$$POSTGRES_REPLICATION_USER" \
+              -D "$$PGDATA" -Fp -Xs -P -R; then ok=1; break; fi
+            sleep 3
+          done
+          [ "$$ok" = "1" ] || { echo "pg_basebackup failed after retries" >&2; exit 1; }
+        fi
+        gosu postgres postgres -c hot_standby=on -c listen_addresses='*' &
+        pg_pid=$$!
+        trap 'kill -TERM "$$pg_pid" 2>/dev/null || true' TERM INT
+        wait "$$pg_pid"
+    volumes:
+      - ha_pg_replica:/var/lib/postgresql/data
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" && [ "$$(PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -tAc 'SELECT pg_is_in_recovery()')" = "t" ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  redis-master:
+    image: redis:7-alpine
+    logging: *ha-logging
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}
+    command: ["sh", "-c", "exec redis-server --port 6379 --requirepass \"$$REDIS_PASSWORD\" --masterauth \"$$REDIS_PASSWORD\" --appendonly yes --appendfsync everysec --save 60 1000"]
+    volumes:
+      - ha_redis_master:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis-replica:
+    image: redis:7-alpine
+    logging: *ha-logging
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}
+    command: ["sh", "-c", "exec redis-server --port 6379 --requirepass \"$$REDIS_PASSWORD\" --masterauth \"$$REDIS_PASSWORD\" --replicaof redis-master 6379 --replica-read-only yes --appendonly yes --appendfsync everysec --save 60 1000"]
+    volumes:
+      - ha_redis_replica:/data
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # 三个 Sentinel 独立容器；down-after=5s、failover-timeout=60s、quorum=2。任一 Sentinel
+  # 重启会重新从 /data/sentinel.conf 或初始脚本发现主库；Sentinel 自身配置由 Redis 自动改写。
+  redis-sentinel-1: &ha-sentinel
+    image: redis:7-alpine
+    logging: *ha-logging
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}
+      REDIS_MASTER_HOST: redis-master
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        conf=/data/sentinel.conf
+        if [ ! -f "$$conf" ]; then
+          cat > "$$conf" <<EOF
+        port 26379
+        dir /data
+        bind 0.0.0.0
+        protected-mode no
+        sentinel monitor aether-master $$REDIS_MASTER_HOST 6379 2
+        sentinel auth-pass aether-master "$$REDIS_PASSWORD"
+        sentinel down-after-milliseconds aether-master 5000
+        sentinel failover-timeout aether-master 60000
+        sentinel parallel-syncs aether-master 1
+        EOF
+        fi
+        exec redis-server "$$conf" --sentinel
+    volumes:
+      - ha_sentinel1:/data
+    depends_on:
+      redis-master:
+        condition: service_healthy
+      redis-replica:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 26379 ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis-sentinel-2:
+    <<: *ha-sentinel
+    volumes:
+      - ha_sentinel2:/data
+
+  redis-sentinel-3:
+    <<: *ha-sentinel
+    volumes:
+      - ha_sentinel3:/data
+
+  # TCP 主库路由器：持续对两个 Redis 发 AUTH + INFO，只有返回 role:master 的节点可用；
+  # 原主故障后 Sentinel 提升副本，router 在健康检查周期内自动切到新主，应用 URL 无需改动。
+  redis-router:
+    image: haproxy:2.9-alpine
+    logging: *ha-logging
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.ha}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        cat > /tmp/haproxy.cfg <<EOF
+        global
+          maxconn 4096
+        defaults
+          mode tcp
+          timeout connect 2s
+          timeout client 30m
+          timeout server 30m
+        frontend redis_master
+          bind *:6379
+          default_backend redis_master_nodes
+        backend redis_master_nodes
+          option tcp-check
+          tcp-check connect
+          tcp-check send AUTH $$REDIS_PASSWORD\r\n
+          tcp-check expect string +OK
+          tcp-check send info\r\n
+          tcp-check expect string role:master
+          tcp-check send QUIT\r\n
+          tcp-check expect string +OK
+          server redis-master redis-master:6379 check inter 2s fall 2 rise 1
+          server redis-replica redis-replica:6379 check inter 2s fall 2 rise 1 backup
+        EOF
+        exec haproxy -W -db -f /tmp/haproxy.cfg
+    depends_on:
+      redis-master:
+        condition: service_healthy
+      redis-replica:
+        condition: service_healthy
+      redis-sentinel-1:
+        condition: service_healthy
+      redis-sentinel-2:
+        condition: service_healthy
+      redis-sentinel-3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6379"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  aether-api-1:
+    <<: *ha-api
+    ports:
+      - "127.0.0.1:${HA_API1_PORT:-18001}:8000"
+
+  aether-api-2:
+    <<: *ha-api
+    ports:
+      - "127.0.0.1:${HA_API2_PORT:-18002}:8000"
+
+  celery-worker-1:
+    <<: *ha-worker
+
+  celery-worker-2:
+    <<: *ha-worker
+
+  scheduler-1:
+    <<: *ha-scheduler
+
+  scheduler-2:
+    <<: *ha-scheduler
+
+volumes:
+  ha_pg_primary:
+  ha_pg_replica:
+  ha_redis_master:
+  ha_redis_replica:
+  ha_sentinel1:
+  ha_sentinel2:
+  ha_sentinel3:
+  ha_uploads:
+
+networks:
+  default:
+    name: ${OPS_HA_NETWORK:-aether-ops-ha-net}

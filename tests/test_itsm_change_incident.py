@@ -60,6 +60,18 @@ def _create_change(client: TestClient, headers: dict[str, str], **overrides) -> 
 
 def test_change_crud_submit_cab_sod_and_pvt_close():
     _ensure_user("itsm_reviewer_a")
+    from backend.services import dual_control
+
+    class FakeVerifier:
+        name = "local-test"
+
+        def verify(self, token: str, *, username: str, operation: str, target: str) -> dict:
+            return {"valid": token == "valid-dual-token", "ticket_id": "dc-itsm-001"}
+
+    original_verifier = dual_control.get_dual_control_verifier
+    original_required = dual_control.settings.DUAL_CONTROL_REQUIRED
+    dual_control.settings.DUAL_CONTROL_REQUIRED = True
+    dual_control.set_dual_control_verifier(FakeVerifier())
     with TestClient(app) as client:
         admin = _login(client, "admin", "admin123")
         reviewer = _login(client, "itsm_reviewer_a", "ReviewPass-123!")
@@ -92,7 +104,7 @@ def test_change_crud_submit_cab_sod_and_pvt_close():
         approved = client.post(
             f"/api/v1/itsm/changes/{change_id}/approve",
             headers=reviewer,
-            json={"comment": "CAB 审核通过，窗口与回退方案符合要求"},
+            json={"comment": "CAB 审核通过，窗口与回退方案符合要求", "approval_token": "valid-dual-token"},
         )
         assert approved.status_code == 200, approved.text
         assert approved.json()["item"]["status"] == "approved"
@@ -122,14 +134,28 @@ def test_change_crud_submit_cab_sod_and_pvt_close():
 
         # Closed changes are immutable and cannot be approved again.
         blocked = client.post(
-            f"/api/v1/itsm/changes/{change_id}/approve", headers=reviewer, json={"comment": "late"}
+            f"/api/v1/itsm/changes/{change_id}/approve",
+            headers=reviewer,
+            json={"comment": "late", "approval_token": "valid-dual-token"},
         )
         assert blocked.status_code == 409
+    dual_control.set_dual_control_verifier(None)
+    dual_control.settings.DUAL_CONTROL_REQUIRED = original_required
+    assert dual_control.get_dual_control_verifier is original_verifier
 
 
 def test_major_change_requires_rollback_and_two_distinct_cab_signoffs():
     _ensure_user("itsm_reviewer_b")
     _ensure_user("itsm_reviewer_c")
+    from backend.services import dual_control
+
+    class FakeVerifier:
+        name = "local-test"
+
+        def verify(self, token: str, *, username: str, operation: str, target: str) -> dict:
+            return {"valid": token == "valid-dual-token", "ticket_id": "dc-itsm-002"}
+
+    dual_control.set_dual_control_verifier(FakeVerifier())
     with TestClient(app) as client:
         admin = _login(client, "admin", "admin123")
         reviewer_b = _login(client, "itsm_reviewer_b", "ReviewPass-123!")
@@ -162,7 +188,9 @@ def test_major_change_requires_rollback_and_two_distinct_cab_signoffs():
         )
         assert client.post(f"/api/v1/itsm/changes/{item['id']}/submit", headers=admin, json={}).status_code == 200
         first = client.post(
-            f"/api/v1/itsm/changes/{item['id']}/approve", headers=reviewer_b, json={"comment": "第一签"}
+            f"/api/v1/itsm/changes/{item['id']}/approve",
+            headers=reviewer_b,
+            json={"comment": "第一签", "approval_token": "valid-dual-token"},
         )
         assert first.status_code == 200, first.text
         assert first.json()["item"]["status"] == "pending_cab"
@@ -172,12 +200,124 @@ def test_major_change_requires_rollback_and_two_distinct_cab_signoffs():
         )
         assert again.status_code == 409
         second = client.post(
-            f"/api/v1/itsm/changes/{item['id']}/approve", headers=reviewer_c, json={"comment": "第二签"}
+            f"/api/v1/itsm/changes/{item['id']}/approve",
+            headers=reviewer_c,
+            json={"comment": "第二签", "approval_token": "valid-dual-token"},
         )
         assert second.status_code == 200, second.text
         assert second.json()["item"]["status"] == "approved"
         detail = client.get(f"/api/v1/itsm/changes/{item['id']}", headers=admin).json()["item"]
         assert len([a for a in detail["approvals"] if a["decision"] == "approved"]) == 2
+    dual_control.set_dual_control_verifier(None)
+
+
+def test_cab_approval_requires_valid_dual_control_token():
+    _ensure_user("itsm_reviewer_dual")
+    from backend.models.models import AuditLog
+    from backend.services import dual_control
+
+    calls: list[dict] = []
+
+    class FakeVerifier:
+        name = "local-test"
+
+        def verify(self, token: str, *, username: str, operation: str, target: str) -> dict:
+            calls.append({"token": token, "username": username, "operation": operation, "target": target})
+            if token == "valid-dual-token":
+                return {"valid": True, "ticket_id": "dc-cab-001"}
+            if token == "unavailable-token":
+                from backend.services.dual_control import DualControlUnavailable
+
+                raise DualControlUnavailable("AAM 双人复核服务暂不可达")
+            return {"valid": False, "reason": "令牌无效或已过期"}
+
+    original_required = dual_control.settings.DUAL_CONTROL_REQUIRED
+    dual_control.settings.DUAL_CONTROL_REQUIRED = True
+    dual_control.set_dual_control_verifier(FakeVerifier())
+    try:
+        with TestClient(app) as client:
+            admin = _login(client, "admin", "admin123")
+            reviewer = _login(client, "itsm_reviewer_dual", "ReviewPass-123!")
+            item = _create_change(client, admin, cab_approvers=["itsm_reviewer_dual"])
+            change_id, change_no = item["id"], item["change_no"]
+            assert client.post(f"/api/v1/itsm/changes/{change_id}/submit", headers=admin, json={}).status_code == 200
+
+            missing = client.post(
+                f"/api/v1/itsm/changes/{change_id}/approve", headers=reviewer, json={"comment": "missing token"}
+            )
+            assert missing.status_code == 409
+            assert missing.json()["detail"]["code"] == "DUAL_CONTROL_REQUIRED"
+            assert "valid-dual-token" not in missing.text
+
+            invalid = client.post(
+                f"/api/v1/itsm/changes/{change_id}/approve",
+                headers=reviewer,
+                json={"comment": "bad token", "approval_token": "bad-token"},
+            )
+            assert invalid.status_code == 403
+            assert invalid.json()["detail"]["code"] == "INVALID_DUAL_CONTROL_TOKEN"
+            assert "bad-token" not in invalid.text
+
+            unavailable = client.post(
+                f"/api/v1/itsm/changes/{change_id}/approve",
+                headers=reviewer,
+                json={"comment": "unavailable", "approval_token": "unavailable-token"},
+            )
+            assert unavailable.status_code == 503
+            assert unavailable.json()["detail"]["code"] == "DUAL_CONTROL_UNAVAILABLE"
+
+            db = SessionLocal()
+            try:
+                from backend.itsm_hub.models import ChangeRequest
+
+                assert db.get(ChangeRequest, change_id).status == "pending_cab"
+                assert (
+                    db.query(AuditLog)
+                    .filter(
+                        AuditLog.action == "CHANGE_APPROVE_DENIED",
+                        AuditLog.target == change_no,
+                    )
+                    .count()
+                    >= 3
+                )
+            finally:
+                db.close()
+
+            ok = client.post(
+                f"/api/v1/itsm/changes/{change_id}/approve",
+                headers=reviewer,
+                json={"comment": "valid", "approval_token": "valid-dual-token"},
+            )
+            assert ok.status_code == 200, ok.text
+            assert ok.json()["item"]["status"] == "approved"
+            assert "valid-dual-token" not in ok.text
+            assert calls[-1] == {
+                "token": "valid-dual-token",
+                "username": "itsm_reviewer_dual",
+                "operation": "ticket:ops_approve",
+                "target": change_no,
+            }
+
+            db = SessionLocal()
+            try:
+                from backend.itsm_hub.models import ChangeApproval
+
+                stored = (
+                    db.query(ChangeApproval)
+                    .filter(ChangeApproval.change_id == change_id, ChangeApproval.approver == "itsm_reviewer_dual")
+                    .first()
+                )
+                assert stored.approval_token and stored.approval_token.startswith("sha256:")
+                assert stored.approval_token != "valid-dual-token"
+                assert any(
+                    a.action == "CHANGE_CAB_APPROVE" and "dual_ticket=dc-cab-001" in a.detail
+                    for a in db.query(AuditLog).all()
+                )
+            finally:
+                db.close()
+    finally:
+        dual_control.set_dual_control_verifier(None)
+        dual_control.settings.DUAL_CONTROL_REQUIRED = original_required
 
 
 def test_freeze_allows_only_exempted_emergency_and_inbox_aggregates_work(request):

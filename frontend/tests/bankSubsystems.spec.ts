@@ -196,10 +196,11 @@ describe('BankSubsystemShell and AamPortalView', () => {
     })
     await flushPromises()
 
-    // Switch to apps tab
+    // Switch to apps tab (lazy-loaded via defineAsyncComponent)
     await wrapper.findAll('.bank-topnav-tab')[1].trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="aam-readonly-banner"]').exists()).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="aam-readonly-banner"]').exists()).toBe(true)
+    })
     expect(wrapper.text()).not.toContain('新建 OIDC 客户端')
     expect(wrapper.text()).not.toContain('轮换密钥')
 
@@ -266,9 +267,10 @@ describe('BankSubsystemShell and AamPortalView', () => {
     await wrapper.findAll('.bank-topnav-tab')[1].trigger('click')
     await flushPromises()
     await wrapper.findAll('.bank-sidebar-item')[1].trigger('click')
-    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('编辑客户端：bank-release-audit')
+    })
 
     expect(assignSpy).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('编辑客户端：bank-release-audit')
   })
 })

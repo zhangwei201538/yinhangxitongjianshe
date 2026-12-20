@@ -141,7 +141,7 @@ class AamDualControlVerifier:
         valid = bool(body.get("valid") or body.get("ok") or body.get("verified") or body.get("approved"))
         return {
             "valid": valid,
-            "ticket_id": str(body.get("ticket_id") or body.get("id") or ""),
+            "ticket_id": str(body.get("ticket_id") or body.get("id") or body.get("challenge_id") or ""),
             "approvers": body.get("approvers") if isinstance(body.get("approvers"), list) else [],
             "reason": str(body.get("reason") or body.get("detail") or ""),
         }

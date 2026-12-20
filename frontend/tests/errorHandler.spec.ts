@@ -1,7 +1,10 @@
+import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp, defineComponent, h } from 'vue'
+import { createApp, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { installGlobalErrorHandlers } from '@/appBootstrap'
+import { ApiError } from '@/api/client'
+import { installGlobalErrorHandlers, isBenignBrowserError } from '@/appBootstrap'
+import GlobalErrorFallback from '@/components/GlobalErrorFallback.vue'
 import { useUiStore } from '@/stores/ui'
 
 describe('global frontend error handler', () => {
@@ -22,16 +25,9 @@ describe('global frontend error handler', () => {
     const notifySpy = vi.spyOn(ui, 'notify')
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    const Broken = defineComponent({
-      setup() {
-        throw new Error('render boom')
-      },
-      render() {
-        return h('div')
-      },
+    const app = createApp(() => {
+      throw new Error('render boom')
     })
-
-    const app = createApp(Broken)
     cleanup = installGlobalErrorHandlers(app, ui)
 
     const host = document.createElement('div')
@@ -40,6 +36,8 @@ describe('global frontend error handler', () => {
     expect(notifySpy).toHaveBeenCalledTimes(1)
     expect(notifySpy.mock.calls[0][0]).toContain('render boom')
     expect(notifySpy.mock.calls[0][1]).toBe('error')
+    expect(ui.errorFallback.visible).toBe(true)
+    expect(ui.errorFallback.isBackendId).toBe(false)
 
     // Duplicate error within throttle window must not duplicate toast
     app.config.errorHandler?.(new Error('render boom'), null, 'render')
@@ -53,5 +51,49 @@ describe('global frontend error handler', () => {
     expect(notifySpy).toHaveBeenCalledTimes(2)
     expect(notifySpy.mock.calls[1][0]).toContain('async boom')
     expect(consoleSpy).toHaveBeenCalled()
+  })
+
+  it('filters benign ResizeObserver loop noise without notifying or showing fallback', () => {
+    const ui = useUiStore()
+    const notifySpy = vi.spyOn(ui, 'notify')
+    const app = createApp(() => h('div'))
+    cleanup = installGlobalErrorHandlers(app, ui)
+
+    expect(isBenignBrowserError(new Error('ResizeObserver loop limit exceeded'))).toBe(true)
+    expect(isBenignBrowserError('ResizeObserver loop completed with undelivered notifications.')).toBe(true)
+    expect(isBenignBrowserError(new Error('real crash'))).toBe(false)
+
+    const errEvent = new ErrorEvent('error', {
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+    })
+    window.dispatchEvent(errEvent)
+
+    expect(notifySpy).not.toHaveBeenCalled()
+    expect(ui.errorFallback.visible).toBe(false)
+  })
+
+  it('surfaces backend ApiError correlationId in GlobalErrorFallback component', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ui = useUiStore()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const app = createApp(() => h('div'))
+    cleanup = installGlobalErrorHandlers(app, ui)
+
+    const apiErr = new ApiError('服务端内部错误', 500, null, 'CID-BANK-987654')
+    app.config.errorHandler?.(apiErr, null, 'setup')
+
+    expect(ui.errorFallback.visible).toBe(true)
+    expect(ui.errorFallback.isBackendId).toBe(true)
+    expect(ui.errorFallback.traceId).toBe('CID-BANK-987654')
+
+    const wrapper = mount(GlobalErrorFallback, { global: { plugins: [pinia] } })
+    expect(wrapper.text()).toContain('后端追踪号')
+    expect(wrapper.text()).toContain('CID-BANK-987654')
+    expect(wrapper.text()).toContain('服务端内部错误')
+
+    await wrapper.get('[data-testid="global-error-close"]').trigger('click')
+    expect(ui.errorFallback.visible).toBe(false)
   })
 })

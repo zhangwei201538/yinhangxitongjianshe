@@ -1,10 +1,14 @@
 export type Role = 'viewer' | 'operator' | 'admin'
+export type TriadRole = 'sys_admin' | 'sec_admin' | 'auditor' | 'operator' | 'viewer'
 
 export interface User {
   id: number
   username: string
   full_name: string
   role: Role
+  triad_role?: TriadRole
+  department?: string
+  business_line?: string
   email: string
   is_active: boolean
   last_login_at: string | null
@@ -14,6 +18,8 @@ export interface LoginResponse {
   access_token: string
   token_type: string
   user: User
+  password_change_required?: boolean
+  password_change_reason?: string | null
 }
 
 export interface AuthConfig {

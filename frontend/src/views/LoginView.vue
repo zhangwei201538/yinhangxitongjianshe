@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Moon, Radar, Sun } from '@lucide/vue'
+import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -17,6 +18,8 @@ const form = reactive({ username: '', password: '' })
 const errors = reactive({ username: '', password: '' })
 const loginError = ref('')
 const loading = ref(false)
+const forcePasswordChangeOpen = ref(false)
+const forcePasswordReason = ref<string | null>(null)
 
 function nextPath(): string {
   return safeNextPath(route.query.next)
@@ -52,6 +55,11 @@ async function submit(): Promise<void> {
   loading.value = true
   try {
     const user = await auth.login(form.username.trim(), form.password)
+    if (auth.passwordChangeRequired) {
+      forcePasswordReason.value = auth.passwordChangeReason || '根据口令安全策略，请先修改密码后再进入控制台。'
+      forcePasswordChangeOpen.value = true
+      return
+    }
     ui.notify(`欢迎回来，${user.full_name || user.username}`, 'success')
     void router.replace(nextPath())
   } catch (error) {
@@ -59,6 +67,13 @@ async function submit(): Promise<void> {
   } finally {
     loading.value = false
   }
+}
+
+async function onForcedPasswordSaved(): Promise<void> {
+  forcePasswordChangeOpen.value = false
+  forcePasswordReason.value = null
+  form.password = ''
+  await auth.logout()
 }
 
 function fillDemoAccount(username: string, password: string): void {
@@ -180,5 +195,12 @@ function fillDemoAccount(username: string, password: string): void {
     </section>
 
     <p class="text-xs text-ink-subtle">登录与操作将写入统一安全审计</p>
+    <ChangePasswordModal
+      v-if="forcePasswordChangeOpen"
+      :closable="false"
+      :force="true"
+      :reason="forcePasswordReason"
+      @saved="onForcedPasswordSaved"
+    />
   </div>
 </template>

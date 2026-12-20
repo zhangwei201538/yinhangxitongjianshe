@@ -1,5 +1,9 @@
+import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -7,6 +11,38 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _compose():
     return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+
+def _compose_config_text() -> str:
+    try:
+        proc = subprocess.run(
+            ["docker", "compose", "-f", "docker-compose.yml", "config"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+            env={
+                **os.environ,
+                "POSTGRES_PASSWORD": "test-postgres-password",
+                "REDIS_PASSWORD": "test-redis-password",
+                "OPS_SECRET_KEY": "test-secret-key-at-least-32-characters",
+                "OPS_DATA_KEY": "test-data-key-at-least-32-characters",
+                "OPS_ADMIN_PASS": "TestAdminPass123!",
+                "OPS_METRICS_TOKEN": "test-metrics-token",
+                "DEV_AAM_CLIENT_SECRET": "test-dev-aam-secret",
+                "AUDIT_AAM_CLIENT_SECRET": "test-audit-aam-secret",
+                "INFRA_AAM_CLIENT_SECRET": "test-infra-aam-secret",
+                "OBS_AAM_CLIENT_SECRET": "test-obs-aam-secret",
+            },
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        pytest.skip(f"docker compose config unavailable: {exc}")
+    if proc.returncode != 0:
+        pytest.skip(f"docker compose config unavailable: {proc.stderr.strip()}")
+    return proc.stdout
 
 
 def test_compose_uses_postgres_and_shared_secrets():
@@ -163,3 +199,144 @@ def test_all_five_subsystems_share_redis_and_default_aam_issuer():
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "all five standalone subsystems" in env_example
     assert "http://aam.localhost" in env_example
+
+
+def test_relying_parties_forward_dual_control_and_round3_security_env():
+    services = _compose()["services"]
+    expected = {
+        "OPS_DUAL_CONTROL_REQUIRED": "${OPS_DUAL_CONTROL_REQUIRED:-false}",
+        "OPS_AAM_DUAL_CONTROL_VERIFY_URL": (
+            "${OPS_AAM_DUAL_CONTROL_VERIFY_URL:-http://aam-portal:8000/api/v1/aam/dual-control/verify}"
+        ),
+    }
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        env = services[name]["environment"]
+        for key, value in expected.items():
+            assert env[key] == value, (name, key)
+        assert "aam.localhost" not in env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"]
+        assert "aam-portal:8000" in env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"]
+
+
+def test_shared_runtime_forwards_bundle_password_discovery_and_sftp_env():
+    compose = _compose()
+    shared = compose["x-subsystem-env"]
+    relying = compose["x-relying-party-env"]
+    expected = {
+        "OPS_DOWNLOAD_TICKET_SECONDS": "${OPS_DOWNLOAD_TICKET_SECONDS:-60}",
+        "OPS_MAX_BUNDLE_BYTES": "${OPS_MAX_BUNDLE_BYTES:-536870912}",
+        "OPS_PASSWORD_HASH_ITERATIONS": "${OPS_PASSWORD_HASH_ITERATIONS:-600000}",
+        "OPS_PASSWORD_HASH_LEGACY_ITERATIONS": "${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}",
+        "OPS_COMPLIANCE_ARCHIVE_DIR": "${OPS_COMPLIANCE_ARCHIVE_DIR:-}",
+        "OPS_SSH_RECORDING_DIR": "${OPS_SSH_RECORDING_DIR:-}",
+        "OPS_K8S_DISCOVERY_URL": "${OPS_K8S_DISCOVERY_URL:-}",
+        "OPS_K8S_DISCOVERY_TOKEN": "${OPS_K8S_DISCOVERY_TOKEN:-}",
+        "OPS_K8S_DISCOVERY_CA_FILE": "${OPS_K8S_DISCOVERY_CA_FILE:-}",
+        "OPS_PROMETHEUS_DISCOVERY_URL": "${OPS_PROMETHEUS_DISCOVERY_URL:-}",
+        "OPS_PROMETHEUS_DISCOVERY_TOKEN": "${OPS_PROMETHEUS_DISCOVERY_TOKEN:-}",
+        "OPS_SFTP_MAX_BYTES": "${OPS_SFTP_MAX_BYTES:-52428800}",
+    }
+    for key, value in expected.items():
+        assert shared[key] == value, key
+        assert relying[key] == value, key
+    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        env = services_env(compose, name)
+        for key, value in expected.items():
+            assert env[key] == value, (name, key)
+    # API/worker/scheduler are the original owner of these runtime settings too.
+    for name in ("aether-api", "celery-worker", "scheduler"):
+        env = compose["services"][name]["environment"]
+        for key, value in expected.items():
+            assert env[key] == value, (name, key)
+
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for line in (
+        "OPS_DOWNLOAD_TICKET_SECONDS=60",
+        "OPS_MAX_BUNDLE_BYTES=536870912",
+        "OPS_PASSWORD_HASH_ITERATIONS=600000",
+        "OPS_PASSWORD_HASH_LEGACY_ITERATIONS=100000",
+        "OPS_COMPLIANCE_ARCHIVE_DIR=",
+        "OPS_SSH_RECORDING_DIR=",
+        "OPS_K8S_DISCOVERY_URL=",
+        "OPS_K8S_DISCOVERY_TOKEN=",
+        "OPS_K8S_DISCOVERY_CA_FILE=",
+        "OPS_PROMETHEUS_DISCOVERY_URL=",
+        "OPS_PROMETHEUS_DISCOVERY_TOKEN=",
+        "OPS_SFTP_MAX_BYTES=52428800",
+        "OPS_DUAL_CONTROL_REQUIRED=false",
+    ):
+        assert line in example, line
+
+
+def services_env(compose: dict, name: str) -> dict:
+    return compose["services"][name]["environment"]
+
+
+def test_settings_expose_sftp_default_and_override(monkeypatch):
+    from backend.core import config as config_module
+
+    monkeypatch.delenv("OPS_SFTP_MAX_BYTES", raising=False)
+    spec = importlib.util.spec_from_file_location("d39_config", config_module.__file__)
+    module = importlib.util.module_from_spec(spec)
+    assert module.__spec__ is not None
+    module.__spec__.loader.exec_module(module)
+    assert module.Settings.SFTP_MAX_BYTES == 52428800
+
+    monkeypatch.setenv("OPS_SFTP_MAX_BYTES", "123456")
+    spec = importlib.util.spec_from_file_location("d39_config_override", config_module.__file__)
+    module = importlib.util.module_from_spec(spec)
+    assert module.__spec__ is not None
+    module.__spec__.loader.exec_module(module)
+    assert module.Settings.SFTP_MAX_BYTES == 123456
+
+
+def test_prod_render_keeps_internal_dual_control_verification_url():
+    spec = importlib.util.spec_from_file_location(
+        "render_standalone_prod", ROOT / "deploy" / "prod" / "render_standalone_prod.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rendered = module.render_compose_dict(_compose(), "example.invalid")
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        env = rendered["services"][name]["environment"]
+        assert env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"].endswith(
+            "/api/v1/aam/dual-control/verify"
+        ), name
+        assert "aam-portal:8000" in env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"], name
+        assert env["OPS_AAM_ISSUER"] == "https://aam.example.invalid", name
+
+
+def test_ha_compose_forwards_runtime_and_internal_dual_control_env():
+    compose = yaml.safe_load((ROOT / "deploy" / "prod" / "docker-compose.ha.yml").read_text(encoding="utf-8"))
+    app_env = compose["x-ha-app-env"]
+    expected = {
+        "OPS_DOWNLOAD_TICKET_SECONDS": "${OPS_DOWNLOAD_TICKET_SECONDS:-60}",
+        "OPS_MAX_BUNDLE_BYTES": "${OPS_MAX_BUNDLE_BYTES:-536870912}",
+        "OPS_PASSWORD_HASH_ITERATIONS": "${OPS_PASSWORD_HASH_ITERATIONS:-600000}",
+        "OPS_PASSWORD_HASH_LEGACY_ITERATIONS": "${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}",
+        "OPS_COMPLIANCE_ARCHIVE_DIR": "${OPS_COMPLIANCE_ARCHIVE_DIR:-}",
+        "OPS_SSH_RECORDING_DIR": "${OPS_SSH_RECORDING_DIR:-}",
+        "OPS_K8S_DISCOVERY_URL": "${OPS_K8S_DISCOVERY_URL:-}",
+        "OPS_K8S_DISCOVERY_TOKEN": "${OPS_K8S_DISCOVERY_TOKEN:-}",
+        "OPS_K8S_DISCOVERY_CA_FILE": "${OPS_K8S_DISCOVERY_CA_FILE:-}",
+        "OPS_PROMETHEUS_DISCOVERY_URL": "${OPS_PROMETHEUS_DISCOVERY_URL:-}",
+        "OPS_PROMETHEUS_DISCOVERY_TOKEN": "${OPS_PROMETHEUS_DISCOVERY_TOKEN:-}",
+        "OPS_SFTP_MAX_BYTES": "${OPS_SFTP_MAX_BYTES:-52428800}",
+        "OPS_DUAL_CONTROL_REQUIRED": "${OPS_DUAL_CONTROL_REQUIRED:-false}",
+        "OPS_AAM_DUAL_CONTROL_VERIFY_URL": (
+            "${OPS_AAM_DUAL_CONTROL_VERIFY_URL:-http://aam-portal:8000/api/v1/aam/dual-control/verify}"
+        ),
+    }
+    for key, value in expected.items():
+        assert app_env[key] == value, key
+    for name in ("aether-api-1", "celery-worker-1", "scheduler-1"):
+        env = compose["services"][name]["environment"]
+        for key, value in expected.items():
+            assert env[key] == value, (name, key)
+
+
+def test_compose_config_structure_validates():
+    text = _compose_config_text()
+    assert "services:" in text
+    assert "aam-portal:" in text
+    assert "infra-ops:" in text

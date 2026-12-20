@@ -1,7 +1,7 @@
 """ORM models for bank production change control and P1 incident reporting."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from backend.core.database import Base
@@ -86,3 +86,15 @@ class MajorIncidentReport(Base):
     closed_by = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=utc_now, index=True)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class InboxReadReceipt(Base):
+    """Persistent per-user read marker for unified actionable-inbox items."""
+
+    __tablename__ = "itsm_inbox_read_receipts"
+    __table_args__ = (UniqueConstraint("username", "item_id", name="uq_itsm_inbox_receipt_user_item"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), nullable=False, index=True)
+    item_id = Column(String(191), nullable=False, index=True)
+    read_at = Column(DateTime, nullable=False, default=utc_now)

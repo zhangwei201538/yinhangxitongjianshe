@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.core.config import settings
 from backend.core.database import get_db
-from backend.core.security import get_current_user, require_admin
+from backend.core.security import VALID_ROLES, get_current_user, require_admin, resolve_download_user
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import SoftwareDownload, SoftwarePackage
 from backend.models.models import User
@@ -460,14 +460,15 @@ def update_package_status(
 def download_software_package(
     pkg_id: int,
     request: Request,
+    ticket: Optional[str] = Query(None, max_length=512),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
 ):
     pkg = db.query(SoftwarePackage).filter(SoftwarePackage.id == pkg_id).first()
     if not pkg:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="软件包不存在")
     if pkg.status != "active":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该软件包已归档，不可下载")
+    current_user = resolve_download_user(request, ticket, db, allowed_roles=VALID_ROLES)
 
     client_ip = request.client.host if request.client else "127.0.0.1"
 
@@ -501,6 +502,7 @@ def download_software_package(
             path=str(target_path),
             filename=download_name,
             media_type="application/octet-stream",
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
         )
 
     # external_url mode

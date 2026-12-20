@@ -143,6 +143,7 @@ def test_inbox_lists_only_actionable_dual_control_reviews_for_other_users(isolat
             "created_at",
             "link",
             "actions",
+            "read",
         }
 
 

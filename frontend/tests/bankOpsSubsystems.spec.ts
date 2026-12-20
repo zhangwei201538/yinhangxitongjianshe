@@ -466,7 +466,21 @@ function authFor(role: Role) {
 }
 
 async function settle() {
-  for (let i = 0; i < 8; i += 1) await flushPromises()
+  for (let i = 0; i < 6; i += 1) {
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  await flushPromises()
+}
+
+async function waitForText(wrapper: { text(): string }, text: string) {
+  await vi.waitFor(
+    () => {
+      expect(wrapper.text()).toContain(text)
+    },
+    { timeout: 3000, interval: 20 },
+  )
+  await flushPromises()
 }
 
 beforeEach(() => {
@@ -508,8 +522,7 @@ describe('InfraOpsView 基础设施与运维中心', () => {
     const tab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('中间件参数配置'))
     expect(tab).toBeTruthy()
     await tab!.trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('中间件参数清单')
+    await waitForText(wrapper, '中间件参数清单')
     expect(wrapper.text()).toContain('worker_connections')
     expect(wrapper.text()).toContain('8192')
 
@@ -548,8 +561,7 @@ describe('InfraOpsView 基础设施与运维中心', () => {
     await settle()
     const drTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('灾备切换演练'))
     await drTab!.trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('核心账务同城双活切换演练')
+    await waitForText(wrapper, '核心账务同城双活切换演练')
     expect(wrapper.text()).toContain('目标 RPO / RTO')
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const execBtn = wrapper.findAll('button').find((b) => b.text() === '执行切换')
@@ -564,6 +576,47 @@ describe('InfraOpsView 基础设施与运维中心', () => {
     expect(wrapper.text()).toContain('核心区应用访问达梦主库')
     expect(wrapper.text()).toContain('batch.bank.internal 网关入口')
     expect(wrapper.text()).toContain('内部 CA · 自动续期')
+  })
+
+  it('A-34 resolves ?tab= query deep-links and falls back invalid tab to cmdb', async () => {
+    const pinia = authFor('operator')
+    mockRouterState.fullPath = '/subsystems/infra?tab=dr-bcm'
+    try {
+      const wrapper = mount(InfraOpsView, {
+        global: {
+          plugins: [pinia],
+          stubs: {
+            DrBcmPanel: { template: '<div data-testid="dr-bcm-stub">灾备 BCM 工作台</div>' },
+            SshView: { template: '<div data-testid="ssh-stub">Web 终端工作台</div>' },
+          },
+        },
+      })
+      await settle()
+      expect(wrapper.find('[data-testid="dr-bcm-stub"]').exists()).toBe(true)
+      wrapper.unmount()
+
+      mockRouterState.fullPath = '/subsystems/infra?tab=ssh'
+      const sshWrapper = mount(InfraOpsView, {
+        global: {
+          plugins: [pinia],
+          stubs: {
+            DrBcmPanel: { template: '<div data-testid="dr-bcm-stub">灾备 BCM 工作台</div>' },
+            SshView: { template: '<div data-testid="ssh-stub">Web 终端工作台</div>' },
+          },
+        },
+      })
+      await settle()
+      expect(sshWrapper.find('[data-testid="ssh-stub"]').exists()).toBe(true)
+      sshWrapper.unmount()
+
+      mockRouterState.fullPath = '/subsystems/infra?tab=not-a-tab'
+      const fallbackWrapper = mount(InfraOpsView, { global: { plugins: [pinia] } })
+      await settle()
+      expect(fallbackWrapper.find('[data-testid="add-host-btn"]').exists()).toBe(true)
+      fallbackWrapper.unmount()
+    } finally {
+      mockRouterState.fullPath = '/subsystems/infra'
+    }
   })
 })
 
@@ -613,8 +666,7 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
 
     const alertsTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('告警规则与路由'))
     await alertsTab!.trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('告警阈值规则')
+    await waitForText(wrapper, '告警阈值规则')
     expect(wrapper.find('[data-testid="add-rule-btn"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('R-CBS-P99')
     expect(wrapper.text()).toContain('P1 核心告警即时路由')
@@ -633,9 +685,8 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
 
     const incidentTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('应急协同与排班'))
     await incidentTab!.trigger('click')
-    await settle()
+    await waitForText(wrapper, 'INC-DEMO-014')
     expect(wrapper.find('[data-testid="add-incident-btn"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('INC-DEMO-014')
     expect(wrapper.text()).toContain('认领事件并担任处置指挥')
     expect(wrapper.text()).toContain('待响应')
     const promoteBtn = wrapper.findAll('button').find((b) => b.text().includes('一键沉淀 Wiki'))
@@ -660,9 +711,8 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     expect(wrapper.find('[data-testid="obs-readonly-tip"]').exists()).toBe(true)
     const logsTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('实时日志与链路'))
     await logsTab!.trigger('click')
-    await settle()
+    await waitForText(wrapper, 'TransactionTimeout: 转账交易 5s 超时')
     expect(wrapper.find('[data-testid="add-rule-btn"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('TransactionTimeout: 转账交易 5s 超时')
     expect(wrapper.text()).toContain('tr-cbs-001')
     expect(wrapper.text()).toContain('POST /api/v1/transfer')
     const traceBtn = wrapper
@@ -753,7 +803,7 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     await settle()
     const incidentTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('应急协同与排班'))
     await incidentTab!.trigger('click')
-    await settle()
+    await waitForText(wrapper, '追加进展')
 
     const timelineInput = wrapper.find('input[placeholder="记录处置进展、回滚结果或 @协作人"]')
     expect(timelineInput.exists()).toBe(true)

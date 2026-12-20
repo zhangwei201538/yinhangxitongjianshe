@@ -89,6 +89,11 @@ def render_compose_dict(compose_doc: dict, domain: str) -> dict:
             env["OPS_AAM_TOKEN_URL"] = "http://aam-portal:8000/oauth/token"
             env["OPS_AAM_USERINFO_URL"] = "http://aam-portal:8000/oauth/userinfo"
             env["OPS_AAM_JWKS_URL"] = "http://aam-portal:8000/.well-known/jwks.json"
+            # Keep the dual-control verifier on internal DNS in renders; the public
+            # HTTPS issuer must never turn this into a browser-domain loopback.
+            env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"] = (
+                "http://aam-portal:8000/api/v1/aam/dual-control/verify"
+            )
             env["OPS_AAM_REDIRECT_URI"] = f"{origins[key]}/api/v1/auth/aam/callback"
             var = SECRET_ENV[key]
             env["OPS_AAM_CLIENT_SECRET"] = "${" + var + ":?set " + var + " in .env}"

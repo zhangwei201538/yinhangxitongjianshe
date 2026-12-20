@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import { api } from '@/api/client'
-import { ApiError } from '@/api/client'
+import DualControlModal, { type DualControlConfirmPayload } from '@/components/DualControlModal.vue'
+import { api, ApiError } from '@/api/client'
 import { useLatestRequest, usePolling } from '@/composables/usePolling'
 import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
@@ -20,9 +20,17 @@ const batchForm = reactive({
   execution_type: 'command',
   command: '',
   target_asset_ids: [] as number[],
+  change_ticket: '',
 })
 const formError = ref('')
 const submitting = ref(false)
+const dualControlOpen = ref(false)
+
+const dualControlResourceId = computed(() =>
+  batchForm.target_asset_ids
+    .map((id) => cmdb.allAssets.find((asset) => asset.id === id)?.hostname || String(id))
+    .join(','),
+)
 
 const jobs = ref<BatchJob[]>([])
 const jobsLoading = ref(false)
@@ -223,6 +231,100 @@ function fillFormFromJob(job: BatchJob): void {
   ui.notify('已回填任务配置，确认后重新下发', 'info')
 }
 
+function extractErrorCode(error: unknown): string {
+  if (!(error instanceof ApiError) || !error.detail || typeof error.detail !== 'object') return ''
+  const code = (error.detail as Record<string, unknown>).code
+  return typeof code === 'string' ? code.trim() : ''
+}
+
+function isProdGateBlockCode(code: string): boolean {
+  return (
+    code === 'CHANGE_TICKET_REQUIRED' ||
+    code.startsWith('ITSM_CHANGE_') ||
+    code === 'PAM_JIT_GRANT_REQUIRED' ||
+    code === 'CHANGE_FREEZE_EXEMPTION_REQUIRED'
+  )
+}
+
+function buildBatchPayload(confirm: boolean, dualControlToken?: string): Record<string, unknown> {
+  const ticket = batchForm.change_ticket.trim()
+  const payload: Record<string, unknown> = {
+    name: batchForm.name.trim() || '批量命令下发',
+    execution_type: batchForm.execution_type,
+    command: batchForm.command.trim(),
+    target_asset_ids: [...batchForm.target_asset_ids],
+    confirm,
+  }
+  if (ticket) payload.change_ticket = ticket
+  if (dualControlToken) payload.dual_control_token = dualControlToken
+  return payload
+}
+
+async function finishJobSubmission(job: BatchJob): Promise<void> {
+  dualControlOpen.value = false
+  ui.notify(`批量任务 #${job.id} 已下发 (${job.runner ?? 'async_pool'})`, 'success')
+  await loadJobs()
+  await selectJob(job.id)
+}
+
+function handleBatchError(error: unknown): boolean {
+  const code = extractErrorCode(error)
+  if (isProdGateBlockCode(code)) {
+    const message = (error as Error).message
+    formError.value = message
+    ui.notify(message, 'error')
+    return true
+  }
+  if (code === 'DUAL_CONTROL_REQUIRED') {
+    dualControlOpen.value = true
+    return true
+  }
+  if (code === 'INVALID_DUAL_CONTROL_TOKEN') {
+    const message = (error as Error).message
+    formError.value = message
+    ui.notify(message, 'error')
+    dualControlOpen.value = true
+    return true
+  }
+  if (code === 'DUAL_CONTROL_UNAVAILABLE') {
+    const message = (error as Error).message || '双人复核服务暂不可用，请稍后重试'
+    dualControlOpen.value = false
+    formError.value = message
+    ui.notify(message, 'error')
+    return true
+  }
+  return false
+}
+
+async function onDualControlConfirmed(payload: DualControlConfirmPayload): Promise<void> {
+  const token = payload.approvalToken?.trim()
+  if (!token) {
+    formError.value = '未获取到双人复核一次性令牌，请重试'
+    ui.notify(formError.value, 'error')
+    return
+  }
+  if (submitting.value) return
+  submitting.value = true
+  formError.value = ''
+  try {
+    const job = await api.post<BatchJob>('/batch/jobs', buildBatchPayload(true, token))
+    await finishJobSubmission(job)
+  } catch (error) {
+    if (!handleBatchError(error)) {
+      dualControlOpen.value = false
+      const message = (error as Error).message
+      formError.value = message
+      ui.notify(message, 'error')
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+
+function onDualControlCancelled(): void {
+  dualControlOpen.value = false
+}
+
 async function submit(): Promise<void> {
   formError.value = ''
   if (batchForm.target_asset_ids.length === 0) {
@@ -233,18 +335,14 @@ async function submit(): Promise<void> {
     formError.value = '请输入要执行的命令或脚本'
     return
   }
-  if (submitting.value) return
+  if (submitting.value || dualControlOpen.value) return
   submitting.value = true
   try {
     let job: BatchJob
     try {
-      job = await api.post<BatchJob>('/batch/jobs', {
-        ...batchForm,
-        name: batchForm.name.trim() || '批量命令下发',
-        command: batchForm.command.trim(),
-        confirm: false,
-      })
+      job = await api.post<BatchJob>('/batch/jobs', buildBatchPayload(false))
     } catch (error) {
+      if (handleBatchError(error)) return
       if (error instanceof ApiError && error.status === 409) {
         const ok = await ui.confirmDialog({
           title: '高危命令二次确认',
@@ -254,21 +352,21 @@ async function submit(): Promise<void> {
           danger: true,
         })
         if (!ok) return
-        job = await api.post<BatchJob>('/batch/jobs', {
-          ...batchForm,
-          name: batchForm.name.trim() || '批量命令下发',
-          command: batchForm.command.trim(),
-          confirm: true,
-        })
+        try {
+          job = await api.post<BatchJob>('/batch/jobs', buildBatchPayload(true))
+        } catch (confirmError) {
+          if (handleBatchError(confirmError)) return
+          throw confirmError
+        }
       } else {
         throw error
       }
     }
-    ui.notify(`批量任务 #${job.id} 已下发 (${job.runner ?? 'async_pool'})`, 'success')
-    await loadJobs()
-    await selectJob(job.id)
+    await finishJobSubmission(job)
   } catch (error) {
-    ui.notify((error as Error).message, 'error')
+    const message = (error as Error).message
+    formError.value = message
+    ui.notify(message, 'error')
   } finally {
     submitting.value = false
   }
@@ -295,6 +393,14 @@ onBeforeUnmount(() => {
           class="cyber-input w-full rounded-control px-3 py-2 text-xs"
           placeholder="任务名称"
           aria-label="批量任务名称"
+        />
+        <input
+          v-model="batchForm.change_ticket"
+          maxlength="64"
+          class="cyber-input w-full rounded-control px-3 py-2 font-mono text-xs"
+          placeholder="ITSM 变更单号（生产目标必填，可留空）"
+          aria-label="ITSM 变更单号"
+          data-testid="batch-change-ticket-input"
         />
         <div>
           <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
@@ -382,7 +488,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="btn btn-primary w-full py-2.5 text-xs font-semibold"
-          :disabled="submitting"
+          :disabled="submitting || dualControlOpen"
           @click="submit"
         >
           {{ submitting ? '正在下发并轮询状态...' : '立即下发批量运维任务' }}
@@ -502,5 +608,17 @@ onBeforeUnmount(() => {
         选择左侧批量任务或下发新命令查看节点级执行回显
       </div>
     </div>
+    <DualControlModal
+      :open="dualControlOpen"
+      title="批量高危命令双人复核"
+      :description="`目标主机 ${dualControlResourceId} 执行高危批量命令前需第二复核人核验并签发一次性令牌。`"
+      :applicant="auth.user?.username || ''"
+      action="batch.execute.high_risk"
+      :resource-id="dualControlResourceId"
+      :default-change-request-id="batchForm.change_ticket.trim()"
+      :use-backend-token="true"
+      @cancel="onDualControlCancelled"
+      @confirm="onDualControlConfirmed"
+    />
   </section>
 </template>

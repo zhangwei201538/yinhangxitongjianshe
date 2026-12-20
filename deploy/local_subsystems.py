@@ -54,6 +54,27 @@ CLIENT_NAMES = {
 }
 
 
+def local_runtime_dirs(run_root: Path) -> dict[str, Path]:
+    """Return the per-run mutable runtime directories consumed by all five processes."""
+    return {
+        "OPS_UPLOAD_DIR": run_root / "uploads",
+        "OPS_COMPLIANCE_ARCHIVE_DIR": run_root / "compliance_archives",
+        "OPS_SSH_RECORDING_DIR": run_root / "recordings" / "ssh",
+    }
+
+
+def prepare_runtime_dirs(run_root: Path) -> dict[str, Path]:
+    """Create an isolated runtime directory tree and return its env value mapping."""
+    runtime_dirs = local_runtime_dirs(run_root)
+    for path in runtime_dirs.values():
+        path.mkdir(parents=True, exist_ok=True)
+    return runtime_dirs
+
+
+def runtime_dir_env(run_root: Path) -> dict[str, str]:
+    return {key: str(path) for key, path in local_runtime_dirs(run_root).items()}
+
+
 def local_origins(port_base: int) -> dict[str, str]:
     return {app["key"]: f"http://{app['host']}:{port_base + app['offset']}" for app in APPS}
 
@@ -95,6 +116,7 @@ def build_launch_plan(
     client_secrets: Mapping[str, str] | None = None,
     base_dir: Path | None = None,
     parent_env: Mapping[str, str] | None = None,
+    runtime_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Build the five process definitions (pure; used by main and offline tests)."""
     root = Path(base_dir or ROOT)
@@ -104,6 +126,12 @@ def build_launch_plan(
     shared_secret = secret_key or secrets.token_urlsafe(48)
     shared_data_key = data_key or secrets.token_urlsafe(48)
     base_env = {k: v for k, v in dict(parent_env if parent_env is not None else os.environ).items() if not k.startswith("OPS_")}
+    # Callers that only inspect the pure plan still get one shared, non-repository
+    # runtime root; the real runner allocates and prepares it in ``run``.
+    plan_runtime_root = runtime_dir or (
+        Path(tempfile.gettempdir()) / f"dsh-local-subsystems-{secrets.token_hex(6)}"
+    )
+    runtime_dirs = runtime_dir_env(plan_runtime_root)
     post_logout = ",".join(origins.values())
     plan: list[dict[str, Any]] = []
     for app in APPS:
@@ -113,6 +141,7 @@ def build_launch_plan(
         env = dict(base_env)
         env.update(
             {
+                **runtime_dirs,
                 "OPS_ENV": "development",
                 "OPS_DATABASE_URL": db_url,
                 "OPS_SECRET_KEY": shared_secret,
@@ -149,6 +178,9 @@ def build_launch_plan(
                     "OPS_AAM_USERINFO_URL": f"http://127.0.0.1:{port_base}/oauth/userinfo",
                     "OPS_AAM_JWKS_URL": f"http://127.0.0.1:{port_base}/.well-known/jwks.json",
                     "OPS_AAM_ISSUER": "",
+                    # Server-to-server dual-control verification (SSH/batch hard gate) points at
+                    # the local AAM process; in compose it derives from OPS_AAM_ISSUER instead.
+                    "OPS_AAM_DUAL_CONTROL_VERIFY_URL": f"http://127.0.0.1:{port_base}/api/v1/aam/dual-control/verify",
                     "OPS_AAM_CLIENT_ID": app["client_id"],
                     "OPS_AAM_CLIENT_SECRET": secrets_map[app["client_id"]],
                     "OPS_AAM_REDIRECT_URI": f"{origin}/api/v1/auth/aam/callback",
@@ -246,6 +278,7 @@ def run(args: argparse.Namespace) -> int:
         print("--port-base 必须在 1024..65000 之间（需要连续 5 个端口）", file=sys.stderr)
         return 2
     temp_dir = Path(tempfile.mkdtemp(prefix="dsh-local-subsystems-"))
+    prepare_runtime_dirs(temp_dir)
     db_path = temp_dir / "ops_center.db"
     database_url = f"sqlite:///{db_path.as_posix()}"
     admin_pass = args.admin_pass or os.getenv("OPS_ADMIN_PASS") or LOCAL_ADMIN_PASS_DEFAULT
@@ -261,6 +294,7 @@ def run(args: argparse.Namespace) -> int:
         run_collector=not args.no_collector,
         database_url=database_url,
         client_secrets=client_secrets,
+        runtime_dir=temp_dir,
     )
     if not args.skip_dist_check:
         missing = [str(entry["dist"]) for entry in plan if not (entry["dist"] / "index.html").is_file()]

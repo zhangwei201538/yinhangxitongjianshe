@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.aam_portal.service import check_password_change_required
 from backend.core.config import settings
 from backend.core.database import get_db
 from backend.core.time_utils import utc_now
@@ -16,10 +17,12 @@ from backend.core.security import (
     decode_access_token,
     get_current_user,
     hash_password,
+    issue_download_ticket,
     issue_user_token,
     issue_ws_ticket,
     login_ip_limiter,
     login_limiter,
+    password_needs_rehash,
     revoke_access_token,
     role_at_least,
     verify_password,
@@ -64,6 +67,14 @@ _DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(32))
 class WsTicketRequest(BaseModel):
     purpose: str = Field(..., pattern=r"^(ssh|logs)$")
     asset_id: Optional[int] = Field(None, ge=1)
+    # Optional two-person review token; when supplied it is sealed in server-side ticket state.
+    dual_control_token: Optional[str] = Field(None, max_length=512)
+    # Optional ITSM change number checked by the production hard gate at WS authorization time.
+    change_ticket: Optional[str] = Field(None, max_length=64)
+
+
+class DownloadTicketRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
 
 
 def _is_https(request: Request) -> bool:
@@ -244,10 +255,14 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
 
     user.last_login_at = utc_now()
+    if password_needs_rehash(user.password_hash):
+        # Transparent upgrade from the legacy 100k PBKDF2 format after a successful login.
+        user.password_hash = hash_password(req.password)
     login_limiter.reset(limiter_key)
     # Deliberately NOT resetting login_ip_limiter here: otherwise an attacker
     # could clear the aggregate per-IP password-spray budget by logging into
     # any low-privilege account once between attempts.
+    password_change_required, password_change_reason = check_password_change_required(db, user)
     db.commit()
     db.refresh(user)
 
@@ -265,7 +280,12 @@ def login(req: LoginRequest, request: Request, response: Response, db: Session =
         client_ip=client_ip,
         status="success",
     )
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+    return TokenResponse(
+        access_token=token,
+        user=UserOut.model_validate(user),
+        password_change_required=password_change_required,
+        password_change_reason=password_change_reason,
+    )
 
 
 @router.get("/aam/login")
@@ -480,12 +500,22 @@ def create_ws_ticket(
                     status="failed",
                 )
                 raise HTTPException(status_code=403, detail="权限不足：本机 Web SSH 需要 admin 角色")
-        ticket = issue_ws_ticket(current_user, str(sid), purpose="ssh", asset_id=int(asset.id))
+        dual_token = (payload.dual_control_token or "").strip() or None
+        change_ticket = (payload.change_ticket or "").strip() or None
+        ticket = issue_ws_ticket(
+            current_user,
+            str(sid),
+            purpose="ssh",
+            asset_id=int(asset.id),
+            dual_control_token=dual_token,
+            change_ticket=change_ticket,
+        )
         return {
             "ticket": ticket,
             "expires_in": settings.WS_TICKET_SECONDS,
             "purpose": "ssh",
             "asset_id": int(asset.id),
+            "dual_control_bound": bool(dual_token),
         }
     if payload.asset_id is not None:
         raise HTTPException(status_code=422, detail="purpose=logs 时不要提供 asset_id")
@@ -496,3 +526,31 @@ def create_ws_ticket(
         "purpose": "logs",
         "asset_id": None,
     }
+
+
+@router.post("/download-ticket")
+def create_download_ticket(
+    payload: DownloadTicketRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mint a 60s one-time ticket for a native browser download of one exact API path."""
+    path = payload.path.strip()
+    if not path.startswith("/api/v1/") or any(ch in path for ch in "\r\n\x00?"):
+        raise HTTPException(status_code=400, detail="下载路径必须为站内 /api/v1/ 绝对路径且不含查询串")
+    sid = getattr(current_user, "auth_sid", None)
+    try:
+        ticket, ttl = issue_download_ticket(current_user, path, sid=str(sid or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit(
+        db,
+        username=current_user.username,
+        module="AUTH",
+        action="DOWNLOAD_TICKET_ISSUED",
+        target=path,
+        detail=f"签发一次性原生下载票据 ttl={ttl}s",
+        client_ip=request.client.host if request.client else "127.0.0.1",
+    )
+    return {"ticket": ticket, "expires_in": ttl, "path": path}
