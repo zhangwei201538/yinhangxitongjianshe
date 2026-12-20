@@ -559,6 +559,16 @@ def test_scheduler_failover_when_leader_stops_renewing_fences_the_old_owner():
     new.release()
 
 
+def test_lease_lua_scripts_have_balanced_if_end_blocks():
+    """Regression: an extra `end` made every Lua evals fail with ResponseError on real Redis."""
+    from backend.core import leases as lease_mod
+
+    for name in ("_RENEW_LUA", "_REDEEM_LUA", "_RELEASE_LUA"):
+        script = getattr(lease_mod, name)
+        assert script.count("if ") == script.count(" end"), f"{name} has unbalanced if/end blocks"
+        assert "end end end" not in script, f"{name} has an extra trailing end"
+
+
 def test_scheduler_redis_configured_but_unavailable_stays_standby_instead_of_using_memory_lock(caplog):
     clock = _Clock()
     redis = _FakeRedis(clock)

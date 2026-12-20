@@ -21,7 +21,7 @@ _RENEW_LUA = (
     "if v then local ok,obj=pcall(cjson.decode,v); "
     "if ok and obj.token==ARGV[1] and obj.owner==ARGV[2] then "
     "obj.expires_at=tonumber(ARGV[3]); obj.heartbeat_at=tonumber(ARGV[4]); "
-    "redis.call('set',KEYS[1],cjson.encode(obj)); redis.call('pexpire',KEYS[1],ARGV[5]); return 1 end end end; "
+    "redis.call('set',KEYS[1],cjson.encode(obj)); redis.call('pexpire',KEYS[1],ARGV[5]); return 1 end end; "
     "return 0"
 )
 _REDEEM_LUA = (
@@ -30,13 +30,13 @@ _REDEEM_LUA = (
     "if ok and obj.token==ARGV[1] and obj.owner==ARGV[2] then "
     "obj.token=ARGV[3]; obj.acquired_at=tonumber(ARGV[4]); obj.heartbeat_at=tonumber(ARGV[4]); "
     "obj.expires_at=tonumber(ARGV[5]); "
-    "redis.call('set',KEYS[1],cjson.encode(obj)); redis.call('pexpire',KEYS[1],ARGV[6]); return 1 end end end; "
+    "redis.call('set',KEYS[1],cjson.encode(obj)); redis.call('pexpire',KEYS[1],ARGV[6]); return 1 end end; "
     "return 0"
 )
 _RELEASE_LUA = (
     "local v=redis.call('get',KEYS[1]); "
     "if v then local ok,obj=pcall(cjson.decode,v); "
-    "if ok and obj.token==ARGV[1] and obj.owner==ARGV[2] then return redis.call('del',KEYS[1]) end end end; "
+    "if ok and obj.token==ARGV[1] and obj.owner==ARGV[2] then return redis.call('del',KEYS[1]) end end; "
     "return 0"
 )
 

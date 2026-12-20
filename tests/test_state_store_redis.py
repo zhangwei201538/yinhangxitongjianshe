@@ -48,3 +48,42 @@ def test_redis_state_store_set_get_pop_incr_window_and_atomic_pop():
     finally:
         for key in ("k", "once", "counter", "win", "ticket"):
             store.delete(f"{p}:{key}")
+
+
+def test_lease_manager_acquire_renew_redeem_release_against_real_redis():
+    """Regression: Lua renew/redeem/release scripts must run on a real Redis (not degrade)."""
+    from backend.core.leases import LeaseManager
+    from backend.core.state_store import RedisStateStore
+
+    store = RedisStateStore(os.environ["OPS_REDIS_URL"])
+    namespace = "pytest-lease-" + uuid.uuid4().hex[:8]
+    manager = LeaseManager(store=store, namespace=namespace, owner="owner-a")
+    other = LeaseManager(store=store, namespace=namespace, owner="owner-b")
+    lease = manager.acquire("leader", ttl_seconds=30)
+    assert lease is not None and lease.backend == "redis"
+    try:
+        assert manager.renew("leader", fencing_token=lease.fencing_token, ttl_seconds=30) is True
+        assert other.acquire("leader", ttl_seconds=30) is None
+        assert other.renew("leader", fencing_token=lease.fencing_token, ttl_seconds=30) is False
+        redeemed = manager.redeem(
+            "leader",
+            fencing_token=lease.fencing_token,
+            new_fencing_token="new-token",
+            ttl_seconds=30,
+        )
+        assert redeemed is not None and redeemed.fencing_token == "new-token"
+        assert (
+            manager.redeem(
+                "leader",
+                fencing_token=lease.fencing_token,
+                new_fencing_token="duplicate-token",
+                ttl_seconds=30,
+            )
+            is None
+        )
+        assert manager.inspect("leader") is not None
+        assert manager.release("leader", fencing_token="new-token") is True
+        assert manager.inspect("leader") is None
+    finally:
+        manager.release("leader", fencing_token="new-token")
+        manager.release("leader", fencing_token=lease.fencing_token)
