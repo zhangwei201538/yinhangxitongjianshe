@@ -74,10 +74,13 @@ describe('A-35 forced password change on login', () => {
     await wrapper.get('#login-username').setValue('alice')
     await wrapper.get('#login-password').setValue('OldPass123!')
     await wrapper.get('form').trigger('submit')
-    await flushPromises()
+    // The refresh coordinator takes a storage lock (setTimeout hops when Web Locks are
+    // unavailable), so wait for the modal instead of assuming one flushPromises is enough.
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('口令已超过 90 天有效期')
+    })
 
     expect(mockReplace).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('口令已超过 90 天有效期')
     expect(document.body.querySelector('button[aria-label="关闭对话框"]')).toBeNull()
     expect(wrapper.findComponent(ChangePasswordModal).exists()).toBe(true)
 
@@ -94,7 +97,9 @@ describe('A-35 forced password change on login', () => {
 
     const modalForm = document.body.querySelector('[role="dialog"] form') as HTMLFormElement
     modalForm.dispatchEvent(new Event('submit', { cancelable: true }))
-    await flushPromises()
+    await vi.waitFor(() => {
+      expect(auth.user).toBeNull()
+    })
 
     expect(postSpy).toHaveBeenCalledWith('/users/me/change-password', {
       old_password: 'OldPass123!',
@@ -133,10 +138,11 @@ describe('A-35 forced password change on login', () => {
     await wrapper.get('#login-username').setValue('bob')
     await wrapper.get('#login-password').setValue('ValidPass123!')
     await wrapper.get('form').trigger('submit')
-    await flushPromises()
+    await vi.waitFor(() => {
+      expect(mockReplace).toHaveBeenCalledWith('/dashboard')
+    })
 
     expect(wrapper.findComponent(ChangePasswordModal).exists()).toBe(false)
-    expect(mockReplace).toHaveBeenCalledWith('/dashboard')
     wrapper.unmount()
   })
 })

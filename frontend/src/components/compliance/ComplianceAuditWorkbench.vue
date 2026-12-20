@@ -303,6 +303,8 @@ onBeforeUnmount(() => stopPlayback())
   display: flex;
   flex-direction: column;
   gap: 14px;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 .audit-forbidden {
   background: #fef2f2;
@@ -338,7 +340,7 @@ onBeforeUnmount(() => stopPlayback())
 }
 .audit-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 14px;
 }
 .audit-panel {
@@ -346,6 +348,8 @@ onBeforeUnmount(() => stopPlayback())
   border: 1px solid #d1d5db;
   border-radius: 6px;
   padding: 14px;
+  min-width: 0;
+  overflow-x: auto;
 }
 .audit-panel h2 {
   margin: 0 0 10px;
@@ -395,6 +399,7 @@ onBeforeUnmount(() => stopPlayback())
 }
 .audit-list-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -402,6 +407,7 @@ onBeforeUnmount(() => stopPlayback())
   border-radius: 4px;
   padding: 8px;
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .audit-player {
   margin-top: 10px;

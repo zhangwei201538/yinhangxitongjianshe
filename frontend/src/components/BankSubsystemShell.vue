@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronDown, ExternalLink, Grid, Inbox, LogOut, Search, ShieldCheck } from '@lucide/vue'
+import { Inbox, Search, ShieldCheck } from '@lucide/vue'
 import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
 import MyInboxDrawer from '@/components/MyInboxDrawer.vue'
+import BankSubsystemSwitcher from '@/components/shell/BankSubsystemSwitcher.vue'
+import BankUserMenu from '@/components/shell/BankUserMenu.vue'
 import {
   buildSubsystemUrlWithContext,
   getSubsystemList,
@@ -12,8 +14,10 @@ import {
   type SubsystemKey,
 } from '@/config/subsystems'
 import { useInboxUnread } from '@/composables/useInboxUnread'
+import { confirmLeaveIfActiveSsh } from '@/composables/useSshSessionGuard'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
 
 export interface BankTabItem {
   id: string
@@ -50,18 +54,15 @@ const emit = defineEmits<{
 const router = useRouter()
 const auth = useAuthStore()
 const appContext = useAppContextStore()
-const userMenuOpen = ref(false)
-const switcherOpen = ref(false)
+const ui = useUiStore()
 const inboxOpen = ref(false)
+const paletteOpen = ref(false)
 const {
   unreadCount: inboxUnread,
   p1UnclaimedCount: inboxP1Unclaimed,
   setUnreadCount: setInboxUnread,
   setP1UnclaimedCount: setInboxP1Unclaimed,
 } = useInboxUnread()
-const paletteOpen = ref(false)
-const switcherWrap = ref<HTMLElement | null>(null)
-const userWrap = ref<HTMLElement | null>(null)
 
 const activeSubsystem = computed(() => resolveSubsystemKey(props.systemCode, props.currentSubsystem))
 const subsystems = computed(() =>
@@ -74,16 +75,9 @@ const subsystems = computed(() =>
   })),
 )
 
-function onDocumentClick(event: MouseEvent) {
-  const target = event.target as Node
-  if (switcherWrap.value && !switcherWrap.value.contains(target)) switcherOpen.value = false
-  if (userWrap.value && !userWrap.value.contains(target)) userMenuOpen.value = false
-}
 onMounted(() => {
   appContext.restoreContextFromQuery(router?.currentRoute?.value?.query as Record<string, unknown> | undefined)
-  document.addEventListener('click', onDocumentClick)
 })
-onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
 const displayName = computed(() => auth.user?.full_name || auth.user?.username || '行员')
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
@@ -94,8 +88,16 @@ const roleLabel = computed(() => {
   return '只读观察员'
 })
 
+async function handleSwitcherNavigate(item: { key: SubsystemKey; contextUrl: string }, event: MouseEvent) {
+  if (activeSubsystem.value === item.key) return
+  event.preventDefault()
+  const ok = await confirmLeaveIfActiveSsh((opts) => ui.confirmDialog(opts))
+  if (ok) {
+    window.location.assign(item.contextUrl)
+  }
+}
+
 async function handleLogout() {
-  userMenuOpen.value = false
   await auth.logout()
   if (auth.aamEnabled || activeSubsystem.value === 'aam') {
     const aamBase = getSubsystemUrl('aam')
@@ -114,7 +116,6 @@ function goAamSsoLogin() {
 
 <template>
   <div class="bank-subsystem-shell">
-    <!-- 左上角交界处：固定展示子系统名称与编号（银行红背景 + 黑色加粗字体） -->
     <div class="bank-corner-brand">
       <span class="bank-brand-mark" aria-hidden="true">{{ brandMark }}</span>
       <div class="bank-brand-copy">
@@ -123,7 +124,6 @@ function goAamSsoLogin() {
       </div>
     </div>
 
-    <!-- 顶部导航栏：银行红 #DC4446 + 黑色加粗标签 + 右侧行员头像与账号菜单 -->
     <header class="bank-topbar">
       <nav class="bank-topnav" aria-label="子系统功能页签">
         <button
@@ -182,83 +182,30 @@ function goAamSsoLogin() {
           }}</span>
         </button>
 
-        <div ref="switcherWrap" class="bank-switcher-wrap">
-          <button
-            type="button"
-            class="bank-switcher-btn"
-            :aria-expanded="switcherOpen"
-            data-testid="subsystem-switcher-btn"
-            @click="switcherOpen = !switcherOpen"
-          >
-            <Grid :size="14" />
-            <span>子系统切换</span>
-            <ChevronDown :size="13" />
-          </button>
-          <div v-if="switcherOpen" class="bank-switcher-popover" data-testid="subsystem-switcher-menu">
-            <a
-              v-for="sub in subsystems"
-              :key="sub.key"
-              :href="sub.contextUrl"
-              class="bank-switcher-link"
-              :class="{ 'is-current': activeSubsystem === sub.key }"
-              :aria-current="activeSubsystem === sub.key ? 'true' : undefined"
-              @click="switcherOpen = false"
-            >
-              <span class="bank-switcher-main">
-                <strong>{{ sub.name }}</strong>
-                <small>{{ sub.code }}</small>
-              </span>
-              <span v-if="activeSubsystem === sub.key" class="bank-switcher-badge">当前</span>
-              <ExternalLink v-else :size="13" />
-            </a>
-          </div>
-        </div>
+        <BankSubsystemSwitcher
+          :subsystems="subsystems"
+          :active-subsystem="activeSubsystem"
+          @navigate="handleSwitcherNavigate"
+        />
 
         <span class="bank-aam-pill">
           <ShieldCheck :size="14" />
           <span>AAM OIDC/PKCE</span>
         </span>
 
-        <div ref="userWrap" class="bank-user-wrap">
-          <button
-            type="button"
-            class="bank-user-btn"
-            :aria-expanded="userMenuOpen"
-            @click="userMenuOpen = !userMenuOpen"
-          >
-            <span class="bank-avatar">{{ userInitial }}</span>
-            <span class="bank-user-meta">
-              <strong>{{ displayName }}</strong>
-              <span>{{ roleLabel }}</span>
-            </span>
-            <ChevronDown :size="14" />
-          </button>
-
-          <div v-if="userMenuOpen" class="bank-user-popover">
-            <div class="bank-user-card">
-              <strong>{{ displayName }}</strong>
-              <span>账号：{{ auth.user?.username || 'guest' }}</span>
-              <span>角色：{{ auth.user?.role || 'viewer' }}</span>
-            </div>
-            <button
-              v-if="auth.aamEnabled && activeSubsystem !== 'aam'"
-              type="button"
-              class="bank-menu-item"
-              data-testid="bank-aam-login"
-              @click="goAamSsoLogin"
-            >
-              AAM 单点登录刷新
-            </button>
-            <button type="button" class="bank-menu-item is-danger" @click="handleLogout">
-              <LogOut :size="14" />
-              <span>退出登录</span>
-            </button>
-          </div>
-        </div>
+        <BankUserMenu
+          :display-name="displayName"
+          :user-initial="userInitial"
+          :username="auth.user?.username || 'guest'"
+          :role="auth.user?.role || 'viewer'"
+          :role-label="roleLabel"
+          :show-aam-login="auth.aamEnabled && activeSubsystem !== 'aam'"
+          @aam-login="goAamSsoLogin"
+          @logout="handleLogout"
+        />
       </div>
     </header>
 
-    <!-- 左侧边栏：银行红 #DC4446 + 黑色紧凑字体 (font-weight: 500) -->
     <aside class="bank-sidebar" aria-label="子系统对象列表">
       <div class="bank-sidebar-head">
         <span>{{ sidebarTitle }}</span>
@@ -290,7 +237,6 @@ function goAamSsoLogin() {
       </div>
     </aside>
 
-    <!-- 中间主工作区：纯白背景 #FFFFFF 参数配置表单与高密度数据表格 -->
     <main class="bank-workspace">
       <slot />
     </main>
@@ -305,491 +251,4 @@ function goAamSsoLogin() {
   </div>
 </template>
 
-<style scoped>
-.bank-subsystem-shell {
-  display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
-  grid-template-rows: 58px minmax(0, 1fr);
-  grid-template-areas:
-    'corner topbar'
-    'sidebar main';
-  min-height: 100vh;
-  min-height: 100dvh;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  background: #ffffff;
-  color: #111111;
-  font-family: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-}
-
-.bank-corner-brand {
-  grid-area: corner;
-  background: #dc4446;
-  color: #111111;
-  border-right: 1px solid #111111;
-  border-bottom: 1px solid #111111;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 14px;
-}
-
-.bank-brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 4px;
-  background: #111111;
-  color: #ffffff;
-  font-weight: 800;
-  font-size: 15px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.bank-brand-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.bank-brand-name {
-  font-size: 14px;
-  font-weight: 800;
-  color: #111111;
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.bank-brand-sub {
-  font-size: 11px;
-  font-weight: 600;
-  color: #1f1f1f;
-  line-height: 1.2;
-}
-
-.bank-topbar {
-  grid-area: topbar;
-  min-width: 0;
-  background: #dc4446;
-  color: #111111;
-  border-bottom: 1px solid #111111;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 18px;
-  gap: 12px;
-}
-
-.bank-topnav {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow-x: auto;
-}
-
-.bank-topnav-tab {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  color: #111111;
-  font-size: 14px;
-  font-weight: 700;
-  padding: 7px 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.bank-topnav-tab:hover {
-  background: rgba(17, 17, 17, 0.08);
-}
-
-.bank-topnav-tab.is-active {
-  background: #ffffff;
-  color: #111111;
-  border-color: #111111;
-}
-
-.bank-tab-badge {
-  background: #111111;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-}
-
-.bank-tab-badge.is-alert {
-  background: #7f1d1d;
-}
-
-.bank-top-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  flex-wrap: wrap;
-}
-
-.bank-kbd-hint {
-  font-size: 10px;
-  padding: 0 4px;
-  border: 1px solid #9ca3af;
-  border-radius: 3px;
-  background: #f3f4f6;
-  color: #374151;
-}
-
-.bank-switcher-wrap {
-  position: relative;
-}
-
-.bank-switcher-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #ffffff;
-  color: #111111;
-  border: 1px solid #111111;
-  border-radius: 4px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.bank-switcher-btn:hover {
-  background: #f9fafb;
-}
-
-.bank-switcher-popover {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  width: 268px;
-  background: #ffffff;
-  border: 1px solid #111111;
-  border-radius: 6px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
-  padding: 6px;
-  z-index: 45;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.bank-switcher-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 4px;
-  text-decoration: none;
-  color: #111111;
-  border: 1px solid transparent;
-}
-
-.bank-switcher-link:hover {
-  background: #fef2f2;
-  border-color: #fca5a5;
-}
-
-.bank-switcher-link.is-current {
-  background: #fef2f2;
-  border-color: #dc4446;
-}
-
-.bank-switcher-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.bank-switcher-main strong {
-  font-size: 12px;
-  font-weight: 700;
-  color: #111111;
-}
-
-.bank-switcher-main small {
-  font-size: 10px;
-  color: #4b5563;
-}
-
-.bank-switcher-badge {
-  background: #dc4446;
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 999px;
-}
-
-.bank-aam-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: rgba(255, 255, 255, 0.88);
-  color: #111111;
-  border: 1px solid #111111;
-  border-radius: 4px;
-  padding: 3px 8px;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.bank-user-wrap {
-  position: relative;
-}
-
-.bank-user-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #111111;
-  border: 1px solid #111111;
-  border-radius: 4px;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-
-.bank-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: #111111;
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.bank-user-meta {
-  display: flex;
-  flex-direction: column;
-  text-align: left;
-  line-height: 1.15;
-}
-
-.bank-user-meta strong {
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.bank-user-meta span {
-  font-size: 11px;
-  color: #374151;
-}
-
-.bank-user-popover {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  width: 220px;
-  background: #ffffff;
-  border: 1px solid #111111;
-  border-radius: 6px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
-  padding: 8px;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.bank-user-card {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-bottom: 1px solid #e5e7eb;
-  font-size: 12px;
-  color: #374151;
-}
-
-.bank-user-card strong {
-  color: #111111;
-  font-size: 13px;
-}
-
-.bank-menu-item {
-  background: transparent;
-  border: none;
-  text-align: left;
-  padding: 7px 8px;
-  font-size: 13px;
-  color: #111111;
-  border-radius: 4px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bank-menu-item:hover {
-  background: #f3f4f6;
-}
-
-.bank-menu-item.is-danger {
-  color: #b91c1c;
-}
-
-.bank-sidebar {
-  grid-area: sidebar;
-  background: #dc4446;
-  color: #111111;
-  border-right: 1px solid #111111;
-  display: flex;
-  flex-direction: column;
-  padding: 12px 10px;
-  gap: 10px;
-}
-
-.bank-sidebar-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 700;
-  color: #111111;
-  padding: 0 6px;
-  text-transform: uppercase;
-}
-
-.bank-sidebar-count {
-  background: #111111;
-  color: #ffffff;
-  border-radius: 999px;
-  padding: 1px 7px;
-  font-size: 11px;
-}
-
-.bank-sidebar-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  overflow-y: auto;
-}
-
-.bank-sidebar-item {
-  width: 100%;
-  text-align: left;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(17, 17, 17, 0.22);
-  border-radius: 4px;
-  padding: 8px 10px;
-  color: #111111;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.bank-sidebar-item:hover {
-  background: rgba(255, 255, 255, 0.35);
-}
-
-.bank-sidebar-item.is-active {
-  background: #ffffff;
-  border-color: #111111;
-  font-weight: 700;
-}
-
-.bank-sidebar-item-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.bank-sidebar-item-code {
-  font-family: 'Cascadia Code', Consolas, monospace;
-  font-size: 11px;
-  color: #1f2937;
-}
-
-.bank-sidebar-item-sub {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: #1f2937;
-  margin-top: 2px;
-}
-
-.bank-sidebar-foot {
-  border-top: 1px solid rgba(17, 17, 17, 0.25);
-  padding-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-  font-weight: 500;
-  color: #111111;
-}
-
-.bank-workspace {
-  grid-area: main;
-  min-width: 0;
-  background: #ffffff;
-  color: #111111;
-  padding: 20px 24px;
-  overflow-y: auto;
-  overflow-x: auto;
-}
-
-@media (max-width: 960px) {
-  .bank-subsystem-shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto auto minmax(0, 1fr);
-    grid-template-areas:
-      'corner'
-      'topbar'
-      'sidebar'
-      'main';
-    max-width: 100%;
-    overflow-x: hidden;
-  }
-  .bank-corner-brand {
-    border-right: 0;
-    padding: 8px 12px;
-  }
-  .bank-topbar {
-    flex-wrap: wrap;
-    padding: 6px 12px;
-    gap: 8px;
-  }
-  .bank-sidebar {
-    border-right: 0;
-    border-bottom: 1px solid #111111;
-    min-width: 0;
-  }
-  .bank-workspace {
-    padding: 14px 12px;
-    overflow-x: hidden;
-  }
-  .bank-top-actions {
-    max-width: 100%;
-    gap: 6px;
-  }
-  .bank-aam-pill,
-  .bank-kbd-hint {
-    display: none;
-  }
-}
-</style>
+<style scoped src="@/styles/bankSubsystemShell.css"></style>

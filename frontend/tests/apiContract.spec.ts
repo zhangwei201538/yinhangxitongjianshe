@@ -104,7 +104,14 @@ const BANK_PLATFORM_API_CONTRACT: Record<string, { method: string; pathPattern: 
 
 describe('API Layer Contract Consistency (bankPlatform.ts)', () => {
   it('ensures every exported bankPlatform function matches its documented method and endpoint path', () => {
-    const source = readFileSync(resolve(__dirname, '../src/api/bankPlatform.ts'), 'utf8')
+    const barrel = readFileSync(resolve(__dirname, '../src/api/bankPlatform.ts'), 'utf8')
+    const reexportRe = /^export\s+\*\s+from\s+['"]@\/api\/([^'"]+)['"]/gm
+    const moduleSources: string[] = [barrel]
+    let reMatch: RegExpExecArray | null
+    while ((reMatch = reexportRe.exec(barrel)) !== null) {
+      moduleSources.push(readFileSync(resolve(__dirname, `../src/api/${reMatch[1]}.ts`), 'utf8'))
+    }
+    const source = moduleSources.join('\n')
     const exportPattern = /^export\s+(?:async\s+)?function\s+([A-Za-z0-9_]+)\s*\(/gm
     const exportedNames: string[] = []
     let match: RegExpExecArray | null

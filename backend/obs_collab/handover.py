@@ -16,8 +16,8 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import Session
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from backend.core.database import Base, get_db
 from backend.core.redaction import redact_sensitive_text
@@ -41,52 +41,50 @@ class ShiftHandover(Base):
 
     __tablename__ = "obs_shift_handovers"
 
-    id = Column(Integer, primary_key=True, index=True)
-    handover_no = Column(String(48), unique=True, nullable=False, index=True)
-    shift_date = Column(String(10), nullable=False, index=True)  # YYYY-MM-DD
-    outgoing_operator = Column(String(64), nullable=False, index=True)
-    outgoing_role = Column(String(32), nullable=False, default="")
-    incoming_operator = Column(String(64), nullable=False, index=True)
-    incoming_role = Column(String(32), nullable=False, default="")
-    status = Column(String(24), nullable=False, default="pending_ack", index=True)
-    notes = Column(Text, nullable=False, default="")
-    summary_json = Column(Text, nullable=False, default="{}")
-    alerts_count = Column(Integer, nullable=False, default=0)
-    incidents_count = Column(Integer, nullable=False, default=0)
-    changes_count = Column(Integer, nullable=False, default=0)
-    ack_comment = Column(Text, nullable=False, default="")
-    acknowledged_by = Column(String(64), nullable=False, default="")
-    acknowledged_at = Column(DateTime, nullable=True)
-    audit_head_hash = Column(String(64), nullable=False, default=GENESIS_HASH)
-    audit_event_count = Column(Integer, nullable=False, default=0)
-    created_at = Column(DateTime, default=utc_now, nullable=False, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    handover_no: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    shift_date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)  # YYYY-MM-DD
+    outgoing_operator: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    outgoing_role: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    incoming_operator: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    incoming_role: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_ack", index=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    alerts_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    incidents_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    changes_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ack_comment: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    acknowledged_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    audit_head_hash: Mapped[str] = mapped_column(String(64), nullable=False, default=GENESIS_HASH)
+    audit_event_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class ShiftHandoverAuditEvent(Base):
     """Append-only per-handover hash chain (in addition to the global AuditLog chain)."""
 
     __tablename__ = "obs_shift_handover_audits"
-    __table_args__ = (
-        UniqueConstraint("handover_id", "seq", name="uq_obs_handover_audit_seq"),
-    )
+    __table_args__ = (UniqueConstraint("handover_id", "seq", name="uq_obs_handover_audit_seq"),)
 
-    id = Column(Integer, primary_key=True, index=True)
-    handover_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    handover_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("obs_shift_handovers.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    seq = Column(Integer, nullable=False)
-    action = Column(String(48), nullable=False)
-    actor_username = Column(String(64), nullable=False)
-    actor_role = Column(String(32), nullable=False, default="")
-    detail = Column(Text, nullable=False, default="")
-    snapshot_hash = Column(String(64), nullable=False, default="")
-    prev_hash = Column(String(64), nullable=False)
-    entry_hash = Column(String(64), nullable=False)
-    created_at = Column(DateTime, default=utc_now, nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    actor_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_role: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    entry_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False, index=True)
 
 
 # ---------------------------------------------------------------------------

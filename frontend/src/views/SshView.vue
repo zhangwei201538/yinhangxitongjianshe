@@ -6,6 +6,7 @@ import SshJitModal from '@/components/ssh/SshJitModal.vue'
 import SshSftpDrawer from '@/components/ssh/SshSftpDrawer.vue'
 import SshSnippetPanel from '@/components/ssh/SshSnippetPanel.vue'
 import SshTerminalPane, { type SshPaneStatus } from '@/components/ssh/SshTerminalPane.vue'
+import { setActiveSshSessionCount } from '@/composables/useSshSessionGuard'
 import { useAuthStore } from '@/stores/auth'
 import { useCmdbStore } from '@/stores/cmdb'
 import { useUiStore } from '@/stores/ui'
@@ -291,13 +292,17 @@ onMounted(async () => {
   await cmdb.loadAllAssets()
   await initializeSelection()
 })
+const activeConnectedCount = computed(() => tabs.value.filter((t) => t.connected || t.connecting).length)
+watch(activeConnectedCount, (count) => setActiveSshSessionCount(count), { immediate: true })
+
 onBeforeUnmount(() => {
+  setActiveSshSessionCount(0)
   if (jitTimer !== null) window.clearInterval(jitTimer)
 })
 </script>
 
 <template>
-  <section class="grid grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-12 lg:gap-5">
+  <section class="grid max-w-full grid-cols-1 gap-4 overflow-x-hidden p-4 sm:p-6 lg:grid-cols-12 lg:gap-5">
     <div class="surface-card space-y-2 rounded-card p-4 min-w-0 lg:col-span-4">
       <div class="flex items-center justify-between gap-2">
         <h3 class="text-xs font-semibold uppercase text-ink-strong">选择目标节点</h3>

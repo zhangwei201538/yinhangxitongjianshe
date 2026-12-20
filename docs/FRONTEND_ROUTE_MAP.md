@@ -37,6 +37,16 @@
 - 移除 `ObservabilityCollabView.vue` 重复的 `legacy-wiki` Tab（`/wiki` 统一指向 `wiki`）；
 - 移除空目录 `frontend/src/router/` 与废弃文件 `frontend/src/navigation.ts`（`AppLayout.vue` 内联保留兼容常量）。
 
+## 四轮收尾重构与体验固化（A-38..A-42）
+
+- **AAM 后端拆层**：`backend/aam_portal/router.py`（2,377 → 71 行）拆分至 `backend/aam_portal/routes/{common,oidc_helpers,oidc_tokens,oidc_authorize,sessions,dual_control,governance,audit_users}.py`；`service.py`（1,205 → 96 行）拆分至 `backend/aam_portal/services/{crypto_audit,mfa_sessions,sod,password_lifecycle,bootstrap,dual_control}.py`。对外 `oidc_router`、`aam_api_router`、`aam_shared_router` 与 `service.py` 导出 100% 向后兼容。
+- **前端 API 与大视图拆层**：
+  - `frontend/src/api/bankPlatform.ts`（1,082 → 10 行）拆分至 `frontend/src/api/platform/{common,apps,variables,registries,pipelines,wiki,collab,packages}.ts`（原文件保留 barrel re-export）。
+  - 6 个 >700 行核心视图/组件拆分为子组件与 composable：`WikiView.vue`、`BankSubsystemShell.vue`、`SoftwarePackagesView.vue`、`ReleaseAuditSubsystemView.vue`、`VisualPipelineBuilder.vue`、`ChangeRequestPanel.vue`。
+- **跨子系统体验保护**：
+  - `useSshSessionGuard.ts`：联动 `SshView.vue` 与 `BankOpsShell.vue` / `BankSubsystemShell.vue`，活跃 SSH 会话期间注册 `beforeunload` 并在跨子系统切换前弹出二次确认对话框。
+  - `useFormDraft.ts`：按 `username + route + formId` 隔离暂存草稿（已接入 `ChangeRequestPanel`、`ServicePortalView`、`ShiftHandoverPanel`），提交后自动清理且强制剥离密码/令牌/密钥/OTP 等敏感字段。
+
 ## 收敛优先级建议
 
 1. **P0**：明确 `users` / `permissions` 唯一写权威为 `bank-aam-portal`；其他子系统不得再暴露管理员改密/建号/提权写路由。

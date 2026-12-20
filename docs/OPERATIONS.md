@@ -551,3 +551,47 @@ docker compose --env-file .env.ha -f deploy/prod/docker-compose.ha.yml ps
 
 - `tests/test_round3_d34_ha.py`：Celery 任务注册与 JSON 参数、`USE_CELERY` 派发/槽位释放、Broker 失败明确告警并回退线程池、继承租约续租/过期拒绝、REST 触发→QA→Ops 全链路经 Celery 任务运行、共享 Redis 下 API 启动不误伤 running 运行、Scheduler 选主互斥/续租/主失联接管/旧主 fencing、无 Redis 单实例降级告警与“已配置 Redis 不可用 fail closed”、D-34 配置与基础/HA Compose 契约。
 - 仍保留 `tests/test_pipeline_async_runs.py`（线程池执行、逐步可见、取消、重启 interrupted、队列上限）与 `tests/test_celery_config.py`、`tests/test_scheduler_healthcheck.py`、`tests/test_deploy_config.py`、`tests/test_config_settings.py` 作为回归基线。
+
+## 18. 四轮收尾运行手册（D-45..D-49）
+
+### 18.1 投产前安全就绪自检
+
+```powershell
+$PY = "E:\ops_control_center\ops_control_center\.venv\Scripts\python.exe"
+# 生成 Markdown/JSON 报告；退出码 0=无 fail，1=存在 fail；--strict 下任何 fail/warn/unconfigured 均返回 1
+& $PY -m backend.scripts.prod_readiness_check --format markdown
+& $PY -m backend.scripts.prod_readiness_check --format json --strict
+```
+
+检查覆盖：`OPS_SECRET_KEY`/`OPS_DATA_KEY`/`OPS_ADMIN_PASS`/`OPS_METRICS_TOKEN` 强度与密钥独立性；`OPS_REQUIRE_CHANGE_TICKET`、`OPS_SUPPLY_CHAIN_GATE_REQUIRED`、`OPS_PIPELINE_LIVE_ENABLED`、`OPS_REGISTRY_MODE`、`OPS_CSP_STRICT_STYLE`；KMS/Vault、国密 SM3/SM4、LDAP/AD、Harbor、SIEM Webhook 是否真实配置；数据库连接池；业务审计哈希链；最近 WORM 合规归档侧车。报告不打印密钥/令牌原文；外部组件未接入时显示 `unconfigured`/`warn`，按需补齐真实配置后再复测。`--strict` 用于投产签字门禁，不应在未补齐外部依赖时强行忽略失败项。
+
+### 18.2 Compose/HA 编排验收
+
+```powershell
+# 无 Docker/无网络也可执行的离线静态检查
+& $PY -m backend.scripts.verify_compose_stack --mode standalone --dry-run
+& $PY -m backend.scripts.verify_compose_stack --mode ha --dry-run
+
+# 已启动真实栈后（需要 docker CLI、运行中的容器、Redis/Celery 与 metrics 令牌）
+$env:OPS_METRICS_TOKEN = "<真实令牌>"
+& $PY -m backend.scripts.verify_compose_stack --mode standalone --gateway http://127.0.0.1 --aam-issuer http://aam.localhost
+& $PY -m backend.scripts.verify_compose_stack --mode ha --target aam=https://aam.example.invalid
+```
+
+- 静态模式校验 standalone/HA 环境透传、有效默认值、DB/Redis/Celery 拓扑、健康探针、敏感默认凭证与 json-file 日志轮转；不启动 Docker、不发起网络请求。退出码 0=无 FAIL（可含 WARN），1=存在 FAIL，2=仅有不可用/未配置项而无 FAIL。
+- 实时模式严格按序：五子系统 `/health` + `/health/ready`（database/redis=ok）→ AAM OIDC 发现/JWKS/PKCE 元数据 → 每子系统 `/metrics` 匿名/错令牌拒绝且有效令牌 200 → Scheduler 分布式选主 Redis 租约 → Celery broker PING 与 worker `celery inspect ping`。HA 参考编排不含五子系统入口时如实 `UNCONFIGURED`，需用 `--target KEY=URL` 接入真实入口。
+- 错误排查顺序：先跑 `--dry-run` 修配置，再查容器健康/日志，后看 Redis 租约与 Celery Worker。任何 FAIL/UNCONFIGURED 都不得用伪造令牌、跳过探针或改报告方式掩盖。
+
+### 18.3 旧单体下线与发布回滚
+
+1. 投产入口固定为五子系统；旧单体 `backend/main.py` 启动日志出现 `[DEPRECATION]` 表示仍在使用兼容入口。仅在回滚或本地兼容时显式设置 `OPS_LEGACY_MONOLITH=true`，生产长期运行不应设置。
+2. 切换前：确认五子系统健康/ready、AAM 登录/登出与冒烟（70/70）通过、`verify_compose_stack` 无 FAIL、`prod_readiness_check --strict` 的外部依赖缺口已由责任人签字补齐或列明风险。
+3. 切换中：摘除旧单体流量，只保留五子系统权威路由；核对变更、发布、审计、PAM、CMDB、SFTP 与告警数据写源未分叉。共享 PostgreSQL/Redis/上传卷不可直接清空。
+4. 回滚：旧镜像与数据库备份成对恢复；密钥轮换前备份 `OPS_DATA_KEY`/历史密钥配置。回滚旧单体只作为临时兼容，不重新启用已下线的重复采集/调度。
+
+### 18.4 迁移、模型与回归门禁
+
+- 最新迁移版本 **v32**（`aam_governance_and_dual_control_tables`）继续幂等；ORM `Mapped[...]` 迁移只改类型声明，不改变表名/列约束/索引。启动日志出现 `[MIGRATION] applied vN` 才是实际应用。
+- 门禁：`pytest tests -q`（含新增拆层 OpenAPI 兼容、Mapped、脚本、KMS/国密测试）、`pytest tests/perf tests/chaos -q`、`ruff check backend tests`、`mypy`（`pyproject.toml` 固定清单，≥25 文件零错误）。
+- 拆层后排障：优先从原兼容门面（`service_portal.service`、`dr_bcm.router`、`obs_collab.router`、`itsm_hub.router`、`infra_ops.router`、`finops.service`、`api.apps`、`visual_pipeline_service`、`registry_service`）定位到子模块；避免直接修改生成/兼容门面造成双份逻辑。
+- 剩余外部依赖（必须真实接入后复测）：KMS/Vault、国密 SM 后端可选库/HSM、LDAP/AD、Harbor、Trivy/external scanner、SIEM Webhook、Prometheus/K8s 发现与 WORM 外部归档；未配置应保持 `unconfigured`，不能写成已验收。

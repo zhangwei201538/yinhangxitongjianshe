@@ -9,8 +9,11 @@ import {
   type PortalServiceHealth,
   type PortalServiceRequestItem,
 } from '@/api/round3Subsystems'
+import { useFormDraft } from '@/composables/useFormDraft'
+import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
+const auth = useAuthStore()
 const ui = useUiStore()
 const loading = ref(false)
 const statusItems = ref<PortalServiceHealth[]>([])
@@ -21,11 +24,19 @@ const requests = ref<PortalServiceRequestItem[]>([])
 const requestNotice = ref('')
 const submitting = ref(false)
 
-const form = reactive({
+const formDefaults = {
   title: '',
   request_type: 'env',
   product_line: '',
   detail: '',
+}
+const form = reactive({ ...formDefaults })
+const { restored: draftRestored, clearDraft } = useFormDraft({
+  username: () => auth.user?.username || 'anonymous',
+  routePath: () => (typeof window !== 'undefined' ? window.location.pathname : '/portal'),
+  formId: 'service-portal-request',
+  form,
+  defaults: formDefaults,
 })
 
 function healthClass(status: string): string {
@@ -70,8 +81,7 @@ async function handleSubmit(): Promise<void> {
       product_line: form.product_line.trim(),
       detail: form.detail.trim(),
     })
-    form.title = ''
-    form.detail = ''
+    clearDraft(true)
     ui.notify('自助服务申请已提交', 'success')
     await loadAll()
   } catch (err) {
@@ -132,6 +142,17 @@ onMounted(() => {
 
       <form class="portal-panel portal-form" @submit.prevent="handleSubmit">
         <h2>自助服务申请向导</h2>
+        <div
+          v-if="draftRestored"
+          class="portal-notice portal-draft-bar"
+          role="status"
+          data-testid="portal-draft-banner"
+        >
+          <span>已恢复上次未提交草稿</span>
+          <button type="button" class="bank-btn" data-testid="portal-draft-clear-btn" @click="clearDraft(true)">
+            一键清空
+          </button>
+        </div>
         <label class="portal-field">
           <span>申请类型</span>
           <select v-model="form.request_type">
@@ -230,8 +251,15 @@ onMounted(() => {
 }
 .portal-two-col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 14px;
+}
+.portal-draft-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .portal-card,
 .portal-list-item,

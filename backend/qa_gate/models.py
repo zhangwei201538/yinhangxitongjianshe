@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base
 from backend.core.time_utils import utc_now
@@ -11,74 +15,76 @@ from backend.core.time_utils import utc_now
 class TestGateRecord(Base):
     __tablename__ = "qa_test_gate_records"
 
-    id = Column(Integer, primary_key=True, index=True)
-    application = Column(String(128), nullable=False, index=True)
-    version = Column(String(128), nullable=False, index=True)
-    image_digest = Column(String(160), nullable=False, default="")
-    test_plan = Column(Text, default="")
-    automation_pass_rate = Column(Float, nullable=False, default=0.0)
-    coverage = Column(Float, nullable=False, default=0.0)
-    sast_status = Column(String(24), nullable=False, default="unconfigured")
-    sast_summary_json = Column(Text, default="{}")
-    sca_status = Column(String(24), nullable=False, default="unconfigured")
-    sca_summary_json = Column(Text, default="{}")
-    image_scan_status = Column(String(24), nullable=False, default="unconfigured")
-    image_scan_summary_json = Column(Text, default="{}")
-    sbom_attachment = Column(String(512), default="")
-    sbom_digest = Column(String(160), default="")
-    signature_status = Column(String(24), nullable=False, default="unconfigured")
-    created_by = Column(String(64), nullable=False, default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    application: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    image_digest: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    test_plan: Mapped[Optional[str]] = mapped_column(Text, default="")
+    automation_pass_rate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    coverage: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    sast_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unconfigured")
+    sast_summary_json: Mapped[Optional[str]] = mapped_column(Text, default="{}")
+    sca_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unconfigured")
+    sca_summary_json: Mapped[Optional[str]] = mapped_column(Text, default="{}")
+    image_scan_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unconfigured")
+    image_scan_summary_json: Mapped[Optional[str]] = mapped_column(Text, default="{}")
+    sbom_attachment: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    sbom_digest: Mapped[Optional[str]] = mapped_column(String(160), default="")
+    signature_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unconfigured")
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
 
 class QualityWaiver(Base):
     __tablename__ = "qa_quality_waivers"
 
-    id = Column(Integer, primary_key=True, index=True)
-    gate_id = Column(Integer, ForeignKey("qa_test_gate_records.id", ondelete="CASCADE"), nullable=False, index=True)
-    vulnerability_id = Column(String(160), nullable=False, default="")
-    reason = Column(Text, nullable=False)
-    approved_by = Column(String(64), nullable=False)
-    expires_at = Column(DateTime, nullable=True, index=True)
-    revoked_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=utc_now)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    gate_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("qa_test_gate_records.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    vulnerability_id: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now)
 
 
 class UatSignoff(Base):
     __tablename__ = "qa_uat_signoffs"
 
-    id = Column(Integer, primary_key=True, index=True)
-    test_gate_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    test_gate_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("qa_test_gate_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    application = Column(String(128), nullable=False, index=True)
-    version = Column(String(128), nullable=False, index=True)
-    image_digest = Column(String(160), default="")
-    business_owner = Column(String(128), nullable=False)
-    qa_owner = Column(String(128), nullable=False)
-    conclusion = Column(String(24), nullable=False)
-    opinion = Column(Text, default="")
-    signed_at = Column(DateTime, nullable=False, index=True)
-    created_by = Column(String(64), nullable=False, default="")
-    signature_hash = Column(String(64), nullable=False)
-    created_at = Column(DateTime, default=utc_now)
+    application: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    image_digest: Mapped[Optional[str]] = mapped_column(String(160), default="")
+    business_owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    qa_owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    conclusion: Mapped[str] = mapped_column(String(24), nullable=False)
+    opinion: Mapped[Optional[str]] = mapped_column(Text, default="")
+    signed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    signature_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now)
 
 
 class TestEnvReservation(Base):
     __tablename__ = "qa_test_env_reservations"
 
-    id = Column(Integer, primary_key=True, index=True)
-    environment = Column(String(64), nullable=False, index=True)
-    application = Column(String(128), nullable=False, default="", index=True)
-    baseline_version = Column(String(128), nullable=False)
-    image_digest = Column(String(160), default="")
-    purpose = Column(String(512), default="")
-    owner = Column(String(64), nullable=False, index=True)
-    lock_token = Column(String(128), nullable=False)
-    status = Column(String(24), nullable=False, default="active", index=True)
-    acquired_at = Column(DateTime, nullable=False, default=utc_now, index=True)
-    expires_at = Column(DateTime, nullable=False, index=True)
-    released_at = Column(DateTime, nullable=True)
-    force_released = Column(Boolean, nullable=False, default=False)
-    created_at = Column(DateTime, default=utc_now)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    environment: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    application: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
+    baseline_version: Mapped[str] = mapped_column(String(128), nullable=False)
+    image_digest: Mapped[Optional[str]] = mapped_column(String(160), default="")
+    purpose: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    owner: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    lock_token: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    force_released: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now)

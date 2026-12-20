@@ -1,7 +1,11 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Optional
+
 from sqlalchemy import (
     BigInteger,
     Boolean,
-    Column,
     DateTime,
     ForeignKey,
     Integer,
@@ -9,7 +13,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.core.crypto import EncryptedText
 from backend.core.database import Base
@@ -21,89 +25,89 @@ class Application(Base):
 
     __tablename__ = "applications"
 
-    id = Column(Integer, primary_key=True, index=True)
-    code = Column(String(64), unique=True, index=True, nullable=False)
-    name = Column(String(128), nullable=False)
-    department = Column(String(128), default="")
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    department: Mapped[Optional[str]] = mapped_column(String(128), default="")
     # A/B/C = 核心/重要/一般；tier1/tier2/tier3 为向后兼容别名（映射 A/B/C）。
-    tier = Column(String(32), default="tier2")
-    owner_user_id = Column(
+    tier: Mapped[Optional[str]] = mapped_column(String(32), default="tier2")
+    owner_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    owner_username = Column(String(64), default="")
+    owner_username: Mapped[Optional[str]] = mapped_column(String(64), default="")
     # 三角色负责人（规范 §7.1）：开发 / 测试 / 运维负责人均可审批本应用的权限申请
-    dev_owner_user_id = Column(
+    dev_owner_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    dev_owner_username = Column(String(64), default="")
-    qa_owner_user_id = Column(
+    dev_owner_username: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    qa_owner_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    qa_owner_username = Column(String(64), default="")
-    ops_owner_user_id = Column(
+    qa_owner_username: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    ops_owner_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    ops_owner_username = Column(String(64), default="")
-    description = Column(Text, default="")
+    ops_owner_username: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    description: Mapped[Optional[str]] = mapped_column(Text, default="")
 
     # 三环境容器镜像库地址
-    dev_registry = Column(String(256), default="")
-    preprod_registry = Column(String(256), default="")
-    prod_registry = Column(String(256), default="")
+    dev_registry: Mapped[Optional[str]] = mapped_column(String(256), default="")
+    preprod_registry: Mapped[Optional[str]] = mapped_column(String(256), default="")
+    prod_registry: Mapped[Optional[str]] = mapped_column(String(256), default="")
 
     # PaaS / GitOps 外部联动绑定（Gitea / Coolify / Traefik）
-    gitea_repo = Column(String(256), default="")
-    coolify_app_uuid = Column(String(128), default="", index=True)
-    traefik_domain = Column(String(256), default="")
+    gitea_repo: Mapped[Optional[str]] = mapped_column(String(256), default="")
+    coolify_app_uuid: Mapped[Optional[str]] = mapped_column(String(128), default="", index=True)
+    traefik_domain: Mapped[Optional[str]] = mapped_column(String(256), default="")
 
     # 系统架构图（支持 Mermaid 文本或上传图片）
-    architecture_type = Column(String(32), default="mermaid")  # mermaid / image
-    architecture_mermaid = Column(Text, default="")
-    architecture_image_path = Column(String(512), default="")
-    architecture_image_url = Column(String(512), default="")
+    architecture_type: Mapped[Optional[str]] = mapped_column(String(32), default="mermaid")  # mermaid / image
+    architecture_mermaid: Mapped[Optional[str]] = mapped_column(Text, default="")
+    architecture_image_path: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    architecture_image_url: Mapped[Optional[str]] = mapped_column(String(512), default="")
 
-    status = Column(String(32), index=True, default="active")  # active / archived
-    created_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    status: Mapped[Optional[str]] = mapped_column(String(32), index=True, default="active")  # active / archived
+    created_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    server_bindings = relationship(
+    server_bindings: Mapped[list[AppServer]] = relationship(
         "AppServer", back_populates="application", cascade="all, delete-orphan"
     )
-    permissions = relationship(
+    permissions: Mapped[list[AppPermission]] = relationship(
         "AppPermission", back_populates="application", cascade="all, delete-orphan"
     )
-    permission_requests = relationship(
+    permission_requests: Mapped[list[PermissionRequest]] = relationship(
         "PermissionRequest", back_populates="application", cascade="all, delete-orphan"
     )
-    announcements = relationship(
+    announcements: Mapped[list[AppAnnouncement]] = relationship(
         "AppAnnouncement", back_populates="application", cascade="all, delete-orphan"
     )
-    variables = relationship(
+    variables: Mapped[list[AppVariable]] = relationship(
         "AppVariable", back_populates="application", cascade="all, delete-orphan"
     )
-    variable_import_logs = relationship(
+    variable_import_logs: Mapped[list[VariableImportLog]] = relationship(
         "VariableImportLog", back_populates="application", cascade="all, delete-orphan"
     )
-    image_records = relationship(
+    image_records: Mapped[list[ImageRecord]] = relationship(
         "ImageRecord", back_populates="application", cascade="all, delete-orphan"
     )
-    image_promotions = relationship(
+    image_promotions: Mapped[list[ImagePromotion]] = relationship(
         "ImagePromotion", back_populates="application", cascade="all, delete-orphan"
     )
-    release_bundles = relationship(
+    release_bundles: Mapped[list[ReleaseBundle]] = relationship(
         "ReleaseBundle", back_populates="application", cascade="all, delete-orphan"
     )
-    visual_pipelines = relationship(
+    visual_pipelines: Mapped[list[VisualPipeline]] = relationship(
         "VisualPipeline", back_populates="application", cascade="all, delete-orphan"
     )
-    pipeline_runs = relationship(
+    pipeline_runs: Mapped[list[PipelineRun]] = relationship(
         "PipelineRun", back_populates="application", cascade="all, delete-orphan"
     )
-    collaborations = relationship(
+    collaborations: Mapped[list[AlertCollaboration]] = relationship(
         "AlertCollaboration", back_populates="application", cascade="all, delete-orphan"
     )
-    wiki_pages = relationship(
+    wiki_pages: Mapped[list[WikiPage]] = relationship(
         "WikiPage", back_populates="application", cascade="all, delete-orphan"
     )
 
@@ -112,48 +116,46 @@ class AppServer(Base):
     """应用与 CMDB 服务器资产的多对多环境绑定关系。"""
 
     __tablename__ = "app_servers"
-    __table_args__ = (
-        UniqueConstraint("app_id", "server_id", "env", name="uq_app_servers_app_server_env"),
-    )
+    __table_args__ = (UniqueConstraint("app_id", "server_id", "env", name="uq_app_servers_app_server_env"),)
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    server_id = Column(
+    server_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("server_assets.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    env = Column(String(32), default="prod", index=True)  # dev / preprod / prod
-    role_label = Column(String(64), default="")  # app / db / cache / gateway
-    created_at = Column(DateTime, default=utc_now)
+    env: Mapped[Optional[str]] = mapped_column(String(32), default="prod", index=True)  # dev / preprod / prod
+    role_label: Mapped[Optional[str]] = mapped_column(String(64), default="")  # app / db / cache / gateway
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now)
 
-    application = relationship("Application", back_populates="server_bindings")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="server_bindings")
 
 
 class AppPermission(Base):
     """应用级 RBAC 授权表：四角色 dev / qa / ops / viewer + 环境范围 + 有效期。"""
 
     __tablename__ = "app_permissions"
-    __table_args__ = (
-        UniqueConstraint("app_id", "user_id", "role", name="uq_app_permissions_app_user_role"),
-    )
+    __table_args__ = (UniqueConstraint("app_id", "user_id", "role", name="uq_app_permissions_app_user_role"),)
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    user_id = Column(
+    user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    role = Column(String(32), nullable=False, index=True)  # dev / qa / ops / viewer
-    envs = Column(String(128), default="dev,preprod,prod")  # comma-separated env list
-    granted_by = Column(String(64), default="")
-    expires_at = Column(DateTime, nullable=True, index=True)  # naive UTC; None = no expiry
-    is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=utc_now)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # dev / qa / ops / viewer
+    envs: Mapped[Optional[str]] = mapped_column(String(128), default="dev,preprod,prod")  # comma-separated env list
+    granted_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, index=True
+    )  # naive UTC; None = no expiry
+    is_active: Mapped[Optional[bool]] = mapped_column(Boolean, default=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    application = relationship("Application", back_populates="permissions")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="permissions")
 
 
 class PermissionRequest(Base):
@@ -161,29 +163,31 @@ class PermissionRequest(Base):
 
     __tablename__ = "permission_requests"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    applicant_user_id = Column(
+    applicant_user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    applicant_username = Column(String(64), default="")
-    role = Column(String(32), nullable=False)  # dev / qa / ops / viewer
-    envs = Column(String(128), default="dev")
-    duration_days = Column(Integer, nullable=True)
-    requested_expires_at = Column(DateTime, nullable=True)
-    reason = Column(Text, default="")
-    status = Column(String(32), default="pending", index=True)  # pending / approved / rejected
-    reviewer_user_id = Column(
+    applicant_username: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    role: Mapped[str] = mapped_column(String(32), nullable=False)  # dev / qa / ops / viewer
+    envs: Mapped[Optional[str]] = mapped_column(String(128), default="dev")
+    duration_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    requested_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, default="")
+    status: Mapped[Optional[str]] = mapped_column(
+        String(32), default="pending", index=True
+    )  # pending / approved / rejected
+    reviewer_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
-    reviewer_username = Column(String(64), default="")
-    review_comment = Column(Text, default="")
-    reviewed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=utc_now, index=True)
+    reviewer_username: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    review_comment: Mapped[Optional[str]] = mapped_column(Text, default="")
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    application = relationship("Application", back_populates="permission_requests")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="permission_requests")
 
 
 class AppAnnouncement(Base):
@@ -191,20 +195,20 @@ class AppAnnouncement(Base):
 
     __tablename__ = "app_announcements"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    title = Column(String(200), nullable=False)
-    content = Column(Text, default="")
-    planned_update_time = Column(DateTime, nullable=True)
-    env = Column(String(32), default="prod")  # dev / preprod / prod / all
-    severity = Column(String(32), default="info")  # info / warning / critical
-    is_pinned = Column(Boolean, default=False)
-    created_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[Optional[str]] = mapped_column(Text, default="")
+    planned_update_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    env: Mapped[Optional[str]] = mapped_column(String(32), default="prod")  # dev / preprod / prod / all
+    severity: Mapped[Optional[str]] = mapped_column(String(32), default="info")  # info / warning / critical
+    is_pinned: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)
+    created_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    application = relationship("Application", back_populates="announcements")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="announcements")
 
 
 class AppVariable(Base):
@@ -212,27 +216,29 @@ class AppVariable(Base):
 
     __tablename__ = "app_variables"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    var_type = Column(String(32), nullable=False, index=True, default="paas")  # dynamic / paas / non_paas
-    level = Column(String(32), nullable=False, index=True, default="common")  # common / node
-    target_node_id = Column(
+    var_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, index=True, default="paas"
+    )  # dynamic / paas / non_paas
+    level: Mapped[str] = mapped_column(String(32), nullable=False, index=True, default="common")  # common / node
+    target_node_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("server_assets.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    paas_group = Column(String(64), nullable=True, default="")
-    scope_type = Column(String(32), nullable=False, index=True, default="env")  # env / version
-    scope_ref = Column(String(128), nullable=False, index=True)  # dev/preprod/prod or version ref
-    key = Column(String(256), nullable=False, index=True)
-    value_enc = Column(Text, nullable=False, default="")  # Fernet-encrypted via backend.core.crypto
-    is_secret = Column(Boolean, nullable=False, default=False)
-    description = Column(Text, default="")
-    updated_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    paas_group: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, default="")
+    scope_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True, default="env")  # env / version
+    scope_ref: Mapped[str] = mapped_column(String(128), nullable=False, index=True)  # dev/preprod/prod or version ref
+    key: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    value_enc: Mapped[str] = mapped_column(Text, nullable=False, default="")  # Fernet-encrypted via backend.core.crypto
+    is_secret: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, default="")
+    updated_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    application = relationship("Application", back_populates="variables")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="variables")
 
 
 class VariableImportLog(Base):
@@ -240,23 +246,23 @@ class VariableImportLog(Base):
 
     __tablename__ = "variable_import_logs"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    scope_type = Column(String(32), nullable=False, default="env")
-    scope_ref = Column(String(128), nullable=False, default="")
-    filename = Column(String(256), default="")
-    operator = Column(String(64), default="")
-    added_count = Column(Integer, default=0)
-    updated_count = Column(Integer, default=0)
-    skipped_count = Column(Integer, default=0)
-    error_count = Column(Integer, default=0)
-    change_reason = Column(Text, default="")
-    summary_json = Column(Text, default="{}")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    scope_type: Mapped[str] = mapped_column(String(32), nullable=False, default="env")
+    scope_ref: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    filename: Mapped[Optional[str]] = mapped_column(String(256), default="")
+    operator: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    added_count: Mapped[Optional[int]] = mapped_column(Integer, default=0)
+    updated_count: Mapped[Optional[int]] = mapped_column(Integer, default=0)
+    skipped_count: Mapped[Optional[int]] = mapped_column(Integer, default=0)
+    error_count: Mapped[Optional[int]] = mapped_column(Integer, default=0)
+    change_reason: Mapped[Optional[str]] = mapped_column(Text, default="")
+    summary_json: Mapped[Optional[str]] = mapped_column(Text, default="{}")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    application = relationship("Application", back_populates="variable_import_logs")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="variable_import_logs")
 
 
 class ImageRecord(Base):
@@ -264,23 +270,23 @@ class ImageRecord(Base):
 
     __tablename__ = "image_records"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    env = Column(String(32), nullable=False, index=True)  # dev / preprod / prod
-    registry_url = Column(String(256), default="")
-    image_name = Column(String(256), nullable=False, index=True)
-    image_tag = Column(String(128), nullable=False)
-    image_digest = Column(String(128), nullable=False, index=True)
-    git_commit = Column(String(64), nullable=True, default="")
-    source_image_id = Column(
+    env: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # dev / preprod / prod
+    registry_url: Mapped[Optional[str]] = mapped_column(String(256), default="")
+    image_name: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    image_tag: Mapped[str] = mapped_column(String(128), nullable=False)
+    image_digest: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    git_commit: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, default="")
+    source_image_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    pushed_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    pushed_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    application = relationship("Application", back_populates="image_records")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="image_records")
 
 
 class ReleaseBundle(Base):
@@ -288,26 +294,26 @@ class ReleaseBundle(Base):
 
     __tablename__ = "release_bundles"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    version_ref = Column(String(128), nullable=False, index=True)
-    image_record_id = Column(
+    version_ref: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    image_record_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    image_digest = Column(String(128), nullable=False, index=True)
-    change_content_json = Column(Text, nullable=False, default="{}")
-    variable_manual_json = Column(Text, nullable=False, default="{}")
-    artifact_media_json = Column(Text, nullable=False, default="{}")
-    qa_diff_report_json = Column(Text, nullable=False, default="{}")
-    qa_signed_by = Column(String(64), nullable=False, default="")
-    qa_signed_at = Column(DateTime, nullable=True)
-    bundle_sha256 = Column(String(128), nullable=False, index=True)
-    is_frozen = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime, default=utc_now, index=True)
+    image_digest: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    change_content_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    variable_manual_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    artifact_media_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    qa_diff_report_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    qa_signed_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    qa_signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    bundle_sha256: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    is_frozen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    application = relationship("Application", back_populates="release_bundles")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="release_bundles")
 
 
 class ImagePromotion(Base):
@@ -315,28 +321,28 @@ class ImagePromotion(Base):
 
     __tablename__ = "image_promotions"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    source_image_id = Column(
+    source_image_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    target_image_id = Column(
+    target_image_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    source_env = Column(String(32), nullable=False)
-    target_env = Column(String(32), nullable=False)
-    image_digest = Column(String(128), nullable=False, index=True)
-    bundle_id = Column(
+    source_env: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_env: Mapped[str] = mapped_column(String(32), nullable=False)
+    image_digest: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    bundle_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("release_bundles.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    mode = Column(String(32), nullable=False, default="simulation")  # simulation / harbor
-    status = Column(String(32), nullable=False, default="success")  # success / failed / rejected
-    promoted_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="simulation")  # simulation / harbor
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="success")  # success / failed / rejected
+    promoted_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    application = relationship("Application", back_populates="image_promotions")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="image_promotions")
 
 
 class VisualPipeline(Base):
@@ -344,21 +350,23 @@ class VisualPipeline(Base):
 
     __tablename__ = "visual_pipelines"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    name = Column(String(128), nullable=False)
-    description = Column(Text, default="")
-    template_key = Column(String(64), default="", index=True)
-    stages_json = Column(Text, nullable=False, default="[]")
-    execution_mode = Column(String(32), nullable=False, default="simulation")  # simulation / live
-    created_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, default="")
+    template_key: Mapped[Optional[str]] = mapped_column(String(64), default="", index=True)
+    stages_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    execution_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="simulation")  # simulation / live
+    created_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    application = relationship("Application", back_populates="visual_pipelines")
-    runs = relationship("PipelineRun", back_populates="pipeline", cascade="all, delete-orphan")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="visual_pipelines")
+    runs: Mapped[list[PipelineRun]] = relationship(
+        "PipelineRun", back_populates="pipeline", cascade="all, delete-orphan"
+    )
 
 
 class PipelineRun(Base):
@@ -366,49 +374,49 @@ class PipelineRun(Base):
 
     __tablename__ = "pipeline_runs"
 
-    id = Column(Integer, primary_key=True, index=True)
-    pipeline_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    pipeline_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("visual_pipelines.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    app_id = Column(
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    version_ref = Column(String(128), nullable=False, index=True)
-    change_summary = Column(Text, default="")
-    change_doc = Column(Text, default="")
+    version_ref: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    change_summary: Mapped[Optional[str]] = mapped_column(Text, default="")
+    change_doc: Mapped[Optional[str]] = mapped_column(Text, default="")
     # running | waiting_qa | waiting_approval | succeeded | failed | rolled_back
-    status = Column(String(32), nullable=False, default="running", index=True)
-    execution_mode = Column(String(32), nullable=False, default="simulation")
-    submitted_by = Column(
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="running", index=True)
+    execution_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="simulation")
+    submitted_by: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    qa_signed_by = Column(
+    qa_signed_by: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    ops_approved_by = Column(
+    ops_approved_by: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    dev_image_id = Column(
+    dev_image_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    preprod_image_id = Column(
+    preprod_image_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    prod_image_id = Column(
+    prod_image_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("image_records.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    bundle_id = Column(
+    bundle_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("release_bundles.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    announcement_id = Column(
+    announcement_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("app_announcements.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    started_at = Column(DateTime, default=utc_now, index=True)
-    finished_at = Column(DateTime, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
-    pipeline = relationship("VisualPipeline", back_populates="runs")
-    application = relationship("Application", back_populates="pipeline_runs")
-    step_runs = relationship(
+    pipeline: Mapped[list[VisualPipeline]] = relationship("VisualPipeline", back_populates="runs")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="pipeline_runs")
+    step_runs: Mapped[list[PipelineStepRun]] = relationship(
         "PipelineStepRun",
         back_populates="run",
         cascade="all, delete-orphan",
@@ -421,25 +429,25 @@ class PipelineStepRun(Base):
 
     __tablename__ = "pipeline_step_runs"
 
-    id = Column(Integer, primary_key=True, index=True)
-    run_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    run_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("pipeline_runs.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    stage_index = Column(Integer, nullable=False, default=0)
-    step_index = Column(Integer, nullable=False, default=0)
-    step_type = Column(String(64), nullable=False, index=True)
-    step_name = Column(String(128), nullable=False)
+    stage_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    step_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    step_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    step_name: Mapped[str] = mapped_column(String(128), nullable=False)
     # pending | running | waiting | succeeded | failed | skipped
-    status = Column(String(32), nullable=False, default="pending", index=True)
-    logs = Column(Text, default="")
-    output_json = Column(Text, default="{}")
-    actor_user_id = Column(
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    logs: Mapped[Optional[str]] = mapped_column(Text, default="")
+    output_json: Mapped[Optional[str]] = mapped_column(Text, default="{}")
+    actor_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    started_at = Column(DateTime, nullable=True)
-    finished_at = Column(DateTime, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
-    run = relationship("PipelineRun", back_populates="step_runs")
+    run: Mapped[list[PipelineRun]] = relationship("PipelineRun", back_populates="step_runs")
 
 
 class AlertCollaboration(Base):
@@ -447,30 +455,30 @@ class AlertCollaboration(Base):
 
     __tablename__ = "alert_collaborations"
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    alert_event_id = Column(
+    alert_event_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("alert_events.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    title = Column(String(200), nullable=False)
-    severity = Column(String(32), nullable=False, default="warning", index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    severity: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
     # open | investigating | resolved
-    status = Column(String(32), nullable=False, default="open", index=True)
-    summary = Column(Text, default="")
-    assignee_user_id = Column(
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="open", index=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, default="")
+    assignee_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    created_by = Column(String(64), default="")
-    promoted_wiki_id = Column(
+    created_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    promoted_wiki_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("wiki_pages.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    application = relationship("Application", back_populates="collaborations")
-    comments = relationship(
+    application: Mapped[list[Application]] = relationship("Application", back_populates="collaborations")
+    comments: Mapped[list[CollaborationComment]] = relationship(
         "CollaborationComment",
         back_populates="collaboration",
         cascade="all, delete-orphan",
@@ -483,18 +491,18 @@ class CollaborationComment(Base):
 
     __tablename__ = "collaboration_comments"
 
-    id = Column(Integer, primary_key=True, index=True)
-    collaboration_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    collaboration_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("alert_collaborations.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    author_user_id = Column(
+    author_user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    content = Column(Text, nullable=False)
-    mentions_json = Column(Text, default="[]")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    mentions_json: Mapped[Optional[str]] = mapped_column(Text, default="[]")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    collaboration = relationship("AlertCollaboration", back_populates="comments")
+    collaboration: Mapped[list[AlertCollaboration]] = relationship("AlertCollaboration", back_populates="comments")
 
 
 class Notification(Base):
@@ -502,91 +510,85 @@ class Notification(Base):
 
     __tablename__ = "notifications"
 
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     # mention | permission | pipeline | alert
-    category = Column(String(32), nullable=False, default="mention", index=True)
-    title = Column(String(200), nullable=False)
-    content = Column(Text, default="")
-    link_path = Column(String(256), default="")
-    is_read = Column(Boolean, nullable=False, default=False, index=True)
-    created_at = Column(DateTime, default=utc_now, index=True)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="mention", index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[Optional[str]] = mapped_column(Text, default="")
+    link_path: Mapped[Optional[str]] = mapped_column(String(256), default="")
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 class WikiPage(Base):
     """独立业务应用 Wiki 页面：按应用权限隔离，支持目录树与故障复盘沉淀。"""
 
     __tablename__ = "wiki_pages"
-    __table_args__ = (
-        UniqueConstraint("app_id", "slug", name="uq_wiki_pages_app_slug"),
-    )
+    __table_args__ = (UniqueConstraint("app_id", "slug", name="uq_wiki_pages_app_slug"),)
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    parent_id = Column(
+    parent_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("wiki_pages.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    title = Column(String(200), nullable=False)
-    slug = Column(String(160), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     # overview | api | deploy | runbook | postmortem
-    category = Column(String(32), nullable=False, default="overview", index=True)
-    content_md = Column(Text, default="")
-    version = Column(Integer, nullable=False, default=1)
-    updated_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="overview", index=True)
+    content_md: Mapped[Optional[str]] = mapped_column(Text, default="")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    application = relationship("Application", back_populates="wiki_pages")
+    application: Mapped[list[Application]] = relationship("Application", back_populates="wiki_pages")
 
 
 class WikiPageVersion(Base):
     """每次内容变更留下的不可变快照：支持查看历史与按版本恢复。"""
 
     __tablename__ = "wiki_page_versions"
-    __table_args__ = (
-        UniqueConstraint("page_id", "version", name="uq_wiki_page_versions_page_version"),
-    )
+    __table_args__ = (UniqueConstraint("page_id", "version", name="uq_wiki_page_versions_page_version"),)
 
-    id = Column(Integer, primary_key=True, index=True)
-    page_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    page_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("wiki_pages.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    app_id = Column(
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    version = Column(Integer, nullable=False)
-    title = Column(String(200), nullable=False, default="")
-    content_md = Column(Text, default="")
-    content_size = Column(Integer, nullable=False, default=0)
-    updated_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    content_md: Mapped[Optional[str]] = mapped_column(Text, default="")
+    content_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 class WikiImage(Base):
     """Wiki 页面内上传的图片元数据；文件本身存放在 UPLOAD_DIR/wiki/<app_id>/<page_id>/ 下。"""
 
     __tablename__ = "wiki_images"
-    __table_args__ = (
-        UniqueConstraint("page_id", "name", name="uq_wiki_images_page_name"),
-    )
+    __table_args__ = (UniqueConstraint("page_id", "name", name="uq_wiki_images_page_name"),)
 
-    id = Column(Integer, primary_key=True, index=True)
-    app_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    app_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    page_id = Column(
+    page_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("wiki_pages.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    name = Column(String(80), nullable=False)
-    original_name = Column(String(255), default="")
-    content_type = Column(String(64), nullable=False, default="")
-    size = Column(Integer, nullable=False, default=0)
-    uploaded_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    original_name: Mapped[Optional[str]] = mapped_column(String(255), default="")
+    content_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    uploaded_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
 
 class SoftwarePackage(Base):
@@ -594,27 +596,27 @@ class SoftwarePackage(Base):
 
     __tablename__ = "software_packages"
 
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(160), nullable=False, index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     # runtime | dev_tool | database | middleware_patch | os_patch
-    category = Column(String(32), nullable=False, default="runtime", index=True)
-    version = Column(String(64), nullable=False, index=True)
-    os_arch = Column(String(64), default="linux-x86_64")
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="runtime", index=True)
+    version: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    os_arch: Mapped[Optional[str]] = mapped_column(String(64), default="linux-x86_64")
     # upload | external_url
-    storage_mode = Column(String(32), nullable=False, default="upload", index=True)
-    file_path = Column(String(512), default="")
-    external_url = Column(String(1024), default="")
-    file_size = Column(BigInteger, default=0)
-    sha256 = Column(String(128), default="", index=True)
-    is_baseline = Column(Boolean, nullable=False, default=False, index=True)
+    storage_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="upload", index=True)
+    file_path: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    external_url: Mapped[Optional[str]] = mapped_column(String(1024), default="")
+    file_size: Mapped[Optional[int]] = mapped_column(BigInteger, default=0)
+    sha256: Mapped[Optional[str]] = mapped_column(String(128), default="", index=True)
+    is_baseline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     # active | archived
-    status = Column(String(32), nullable=False, default="active", index=True)
-    release_notes = Column(Text, default="")
-    uploaded_by = Column(String(64), default="")
-    created_at = Column(DateTime, default=utc_now, index=True)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active", index=True)
+    release_notes: Mapped[Optional[str]] = mapped_column(Text, default="")
+    uploaded_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
-    downloads = relationship(
+    downloads: Mapped[list[SoftwareDownload]] = relationship(
         "SoftwareDownload",
         back_populates="package",
         cascade="all, delete-orphan",
@@ -626,17 +628,17 @@ class SoftwareDownload(Base):
 
     __tablename__ = "software_downloads"
 
-    id = Column(Integer, primary_key=True, index=True)
-    package_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    package_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("software_packages.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    user_id = Column(
+    user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    client_ip = Column(String(64), default="")
-    downloaded_at = Column(DateTime, default=utc_now, index=True)
+    client_ip: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    downloaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
 
-    package = relationship("SoftwarePackage", back_populates="downloads")
+    package: Mapped[list[SoftwarePackage]] = relationship("SoftwarePackage", back_populates="downloads")
 
 
 class PaasIntegration(Base):
@@ -644,14 +646,14 @@ class PaasIntegration(Base):
 
     __tablename__ = "paas_integrations"
 
-    id = Column(Integer, primary_key=True, index=True)
-    gitea_url = Column(String(512), default="")
-    gitea_token = Column(EncryptedText, default="")
-    coolify_url = Column(String(512), default="")
-    coolify_token = Column(EncryptedText, default="")
-    traefik_api_url = Column(String(512), default="")
-    enabled = Column(Boolean, nullable=False, default=True)
-    last_check_status = Column(String(64), default="")
-    last_check_at = Column(DateTime, nullable=True)
-    updated_by = Column(String(64), default="")
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    gitea_url: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    gitea_token: Mapped[Optional[str]] = mapped_column(EncryptedText, default="")
+    coolify_url: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    coolify_token: Mapped[Optional[str]] = mapped_column(EncryptedText, default="")
+    traefik_api_url: Mapped[Optional[str]] = mapped_column(String(512), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_check_status: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    last_check_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(64), default="")
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)

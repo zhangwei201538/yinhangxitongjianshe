@@ -348,3 +348,35 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 - **高可用与持久执行**：`OPS_USE_CELERY=true` 时流水线由 Celery Worker 执行，租约随任务原子兑换 fencing token，步骤状态持久化并可从已完成步骤续跑；Broker 不可用明确日志并降级线程池。Scheduler 以 Redis 租约选主，仅 leader 采集/告警/回收；`deploy/prod/docker-compose.ha.yml` 提供 PostgreSQL 流复制、Redis 主从 + 3 Sentinel、HAProxy 主路由及 API/Worker/Scheduler 多副本参考拓扑。
 - **业务连续性与服务门户**：新增 `backend/dr_bcm`（目标/Runbook/演练状态机、RTO/RPO 达标、故障注入、归档证据并进入 WORM 包 `data/dr_bcm_drills.json`）；`backend/service_portal`（状态页、维护窗口、自助目录进度与哈希链）；CMDB 递归业务影响面与可插拔 K8s/Prometheus 发现（未配置明确 `unconfigured`、人工资产不覆盖）；`obs_collab` 值班交接快照/签收、AIOps 两小时前变更/发布关联 + Wiki/Runbook 本地检索。
 - **FinOps 与监管快报**：`backend/finops` 基于资产与历史指标做离线趋势/高水位预测、峰值扩容评估、低负载资产复核清单与按部门/应用成本估算；缺样本/缺费率显式 `insufficient_*`，不伪造账单。监管快报由 `MajorIncidentReport` + 可选证据生成 30 分钟快报 JSON/Markdown 与等保自评证据清单，缺失项 `pending`、自评结论保持待人工复核。
+
+## 14. 四轮收尾：后端拆层、类型门禁与投产治理（D-45..D-49）
+
+### 14.1 巨型模块按职责拆层
+
+- **服务门户**：`backend/service_portal/service.py` 保留兼容导入门面；实现位于 `service_portal/services/{common,discovery,impact_nodes,maintenance,requests,status_page,topology}.py`。状态页、维护窗口、自助申请、CMDB 影响拓扑和可插拔发现彼此隔离。
+- **DR/BCM 与可观测协同**：`dr_bcm/router.py` 聚合 `dr_bcm/routes/*`（targets/runbooks/executions/lifecycle/faults/compliance）；`obs_collab/router.py` 聚合 `obs_collab/routes/*`（rules/incidents/logs/oncall/overview/escalation/wiki/unified 等），原 `router` 与公共符号继续可导入。
+- **ITSM 与 FinOps**：`itsm_hub/router.py` 聚合 `routes/{common,changes,incidents,inbox}.py`，保留变更审批双人复核、职责分离与审计语义；`finops/service.py` re-export `analyzers/{common,capacity,zombies,cost}.py` 的公共分析 API。
+- **基础设施与应用**：`infra_ops/router.py` 聚合 `routes/*`；`api/apps.py` 聚合 `apps_parts/*`，保留 `/api/v1/apps` 路由路径、顺序与 Schema；`services/visual_pipeline_service.py` 与 `services/registry_service.py` 为兼容门面，实现分别位于 `services/pipeline/*` 与 `services/registry/*`。
+- 每个拆出模块目标 ≤600 行；OpenAPI 路径/方法/响应契约由 `tests/test_openapi_contract_drift.py` 与 `tests/test_subsystem_route_mounts.py` 等回归守护，模块导入兼容由各拆层单测覆盖。
+
+### 14.2 ORM 与静态类型门禁
+
+- 核心 ORM 模型采用 SQLAlchemy 2.0 声明式类型：`Mapped[...]` + `mapped_column(...)`，保留原有表名、列名、默认值、索引与外键/级联语义；已由迁移 v32 等版本管理的 DDL 不因类型写法变化而漂移。
+- `pyproject.toml` `[tool.mypy] files` 从最初 6 个纯工具模块扩面到不少于 25 个模型、核心服务与路由模块。未迁移的 AAM 内部模块仍归 AAM 治理线；不得用伪造 `pass` 或删除门禁换取通过。
+
+### 14.3 旧单体下线与五子系统权威路由
+
+| 能力 | 权威子系统入口 | 旧单体兼容入口（弃用） | 备注 |
+|---|---|---|---|
+| 身份、MFA、角色、组织/治理与 OIDC | AAM `aether-portal` `/oauth/*`、`/api/v1/aam/*` | 旧 `aether-api` AAM 路由 | AAM 是账号与策略唯一写源 |
+| 应用档案、变量、流水线、制品与镜像晋级 | `dev-release-hub` `/api/v1/apps/*`、`/variables/*`、`/pipelines/*`、`/packages/*`、`/registries/*` | 旧 `aether-api` 同名路由 | 发布评审/审核只读镜像归 audit |
+| 发布审核、变更/故障快报、WORM、监管报告、PAM 记录审计 | `release-audit` `/api/v1/release-audit/*`、`/audit/*`、`/compliance/*`、`/itsm/*`、`/pam/*` | 旧 `aether-api` 同名路由 | 审计角色独立边界 |
+| CMDB、批量、Web SSH/SFTP、JIT、DR/BCM、服务门户、FinOps | `infra-ops` `/api/v1/cmdb/*`、`/batch/*`、`/api/v1/ssh/{id}/sftp/*`、`/dr-bcm/*`、`/portal/*`、`/finops/*` | 旧 `aether-api` 合并视图 | WebSocket `/ws/ssh/{id}` 无 `/api/v1` 前缀 |
+| 总览/告警、统一日志、值班交接、AIOps、Wiki 协同 | `obs-collab` `/api/v1/obs/*`、`/obs-collab/handovers*`、`/obs-collab/incidents/{id}/aiops-context`、`/alerts/*`、`/wiki/*` | 旧 `aether-api` 合并视图 | 只读镜像不回写主数据 |
+
+旧单体 `backend/main.py:app` 启动时记录 `[DEPRECATION]` 告警，引导迁移至五子系统；显式设置 `OPS_LEGACY_MONOLITH=true` 时不输出该告警，仅用于回滚/本地兼容。下线路径：先确认五子系统域名/健康检查/SSO 与冒烟通过，再切走旧单体流量与采集循环，撤销旧单体调度副本，最后归档其回滚镜像；共享数据库与上传卷仍按维护窗口成对备份，不能直接删除共享数据卷。
+
+### 14.4 投产前治理工具
+
+- `backend/scripts/verify_compose_stack.py`：`--mode standalone|ha --dry-run` 为离线静态验收；实时模式按五子系统 health/ready → OIDC 发现 → `/metrics` 令牌门禁 → Scheduler Redis 选主 → Celery broker/worker 顺序检查，输出 PASS/FAIL/WARN/UNCONFIGURED，退出码 0/1/2，不打印凭据。
+- `backend/scripts/prod_readiness_check.py`：`--format json|markdown`、`--strict`；核验生产密钥强度/独立性、合规门禁、外部 KMS/Vault/国密/LDAP/Harbor/SIEM、连接池、业务审计链与最近 WORM 归档。外部基础设施未接入一律 `unconfigured`/`warn`，绝不以模拟成功替代真实配置。

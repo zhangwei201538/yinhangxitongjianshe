@@ -1,11 +1,12 @@
 """Production change-freeze windows and release-window checks (DSH-3)."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, or_
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from backend.core.database import Base
 from backend.core.time_utils import utc_iso_z, utc_now
@@ -18,16 +19,16 @@ class ChangeFreezeError(ValueError):
 class ChangeFreezeWindow(Base):
     __tablename__ = "change_freeze_windows"
 
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(160), nullable=False)
-    reason = Column(Text, nullable=False, default="")
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # NULL / empty means all applications; otherwise only this release application is frozen.
-    application = Column(String(128), nullable=True, index=True)
-    starts_at = Column(DateTime, nullable=False, index=True)
-    ends_at = Column(DateTime, nullable=False, index=True)
-    enabled = Column(Boolean, nullable=False, default=True, index=True)
-    created_by = Column(String(64), nullable=False, default="system")
-    created_at = Column(DateTime, nullable=False, default=utc_now, index=True)
+    application: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    ends_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now, index=True)
 
 
 def normalize_freeze_time(value: datetime) -> datetime:

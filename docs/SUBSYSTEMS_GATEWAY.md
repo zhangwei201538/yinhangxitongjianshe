@@ -143,3 +143,11 @@ pytest tests/test_subsystem_aam_sso.py tests/test_infra_ops.py tests/test_obs_co
 - 统一入口 `backend.main:app` 额外挂载 `/api/v1/dr-bcm/*`、`/api/v1/portal/*`、`/api/v1/finops/*`、`/api/v1/obs-collab/handovers*`、`/api/v1/obs-collab/incidents/{id}/aiops-context` 及合规条款/监管快报路径。
 - `infra.localhost`（`backend.infra_ops.main`）挂载 DR/BCM、服务门户与 FinOps 路由，以及 CMDB `/topology/impact`、`/discovery/providers|sync`；`obs.localhost`（`backend.obs_collab.main`）挂载值班交接与 AIOps 上下文；`audit.localhost`（`backend.release_audit_hub.main`）挂载 WORM 合规归档、下载票据消费与监管快报接口。
 - 新表由 `init_db()` 注册（迁移版本 m029 收件箱回执、m030 DR/BCM、m031 服务门户与交接班）；无 Redis/K8s/Prometheus/外部扫描器时保持降级或 `unconfigured`，不伪造成功。高可用部署见 `docs/OPERATIONS.md` §17 与 `deploy/prod/docker-compose.ha.yml`。
+
+## 九、D-45..D-49 四轮收尾与权威入口
+
+- **路由零漂移**：D-45 将服务门户、DR/BCM、obs-collab、ITSM、infra-ops、FinOps、apps、visual pipeline、registry 拆为职责子模块；原 `router` 继续聚合所有原路径/方法/状态/Schema，`python deploy/smoke_subsystems.py --local` 的 70 项 SSO/网关冒烟基线仍为通过条件。
+- **权威入口**：生产不再以旧单体 `aether-api` 为默认投产入口；AAM 认证/治理、dev 应用/流水线/制品、audit 审核/WORM/PAM 审计、infra CMDB/SSH-SFTP/DR/门户/FinOps、obs 可观测/AIOps/交接/Wiki 各自独立。旧单体启动 `[DEPRECATION]` 日志；仅 `OPS_LEGACY_MONOLITH=true` 时显式保留，详细映射表见 `docs/ARCHITECTURE.md` §14。
+- **编排验收**：`python -m backend.scripts.verify_compose_stack --mode standalone|ha --dry-run` 离线检查环境透传/探针/日志/弱默认；去掉 `--dry-run` 后实时检查五子系统健康、OIDC 发现、`/metrics` 令牌门禁、Scheduler 选主、Celery 队列与 worker。退出码 0=通过（可有 WARN）、1=FAIL、2=UNCONFIGURED。
+- **投产自检**：`python -m backend.scripts.prod_readiness_check --format json|markdown [--strict]`；密钥、门禁、KMS/国密/LDAP/Harbor/SIEM、DB 池、审计链与 WORM 归档逐项输出 `pass/fail/warn/configured/unconfigured`，外部依赖未接入保持 `unconfigured`。用法与下线/回滚路径见 `docs/OPERATIONS.md` §18。
+- **契约兼容**：D-41 SFTP `/api/v1/ssh/{asset_id}/sftp/{list,download,upload}` 与一次性下载票据保持；D-44 `password_change_required/password_change_reason` 保持；D-45（三轮）CMDB topology `mode=graph` 保持；D-43 `prod_label_match` 与前端 A-31 同规则。不得为拆层改变这些共享契约。

@@ -389,3 +389,39 @@ cd frontend && npm run type-check && npm test && npm run build
 - 生产重建、备份/回滚、Caddy HTTPS 证书续期见 `deploy/prod/README.md`；测试门禁与发布步骤见 `docs/RELEASING.md`。
 - 业务子系统强制 AAM OIDC/PKCE，RS256 令牌验签与 AAM 会话绑定；单点退出在下一次 refresh 时生效（最多一个 access token 寿命）。
 - 审计日志为哈希链防篡改；`OPS_SEED_DEMO` 默认 false，演示清理工具默认 dry-run 且必须显式传入 `OPS_DATABASE_URL`。
+
+## 四轮收尾：架构、类型门禁与投产就绪（D-45..D-49）
+
+### 统一架构与业务域
+
+- 生产权威入口是五套独立子系统：AAM（`aam.localhost`）、应用与研发交付（`dev.localhost`）、发布审核与合规（`audit.localhost`）、基础设施与运维（`infra.localhost`）、可观测性与协同（`obs.localhost`）。旧单体 `backend/main.py` 仅作兼容/迁移参考，启动会输出 `[DEPRECATION]`；回滚时显式设置 `OPS_LEGACY_MONOLITH=true` 可保留。
+- 三轮新增业务域：DR/BCM（目标、Runbook、演练状态机、RTO/RPO、归档证据）、服务门户（状态页、维护窗口、自助申请与审计链）、FinOps（容量/成本/低负载复核，缺数据明确 `insufficient_*`）、Web SFTP（列目录/流式下载/分块上传与一次性下载票据）、AIOps（变更/发布关联、值班交接与 RAG）、三权分立（`admin/sec_admin/sys_admin/auditor/operator/viewer` 与 AAM 角色映射）。缺少外部 K8s、Prometheus、Harbor、Trivy、KMS 或 LDAP 配置时继续输出 `unconfigured`/显式错误，不伪造采集或通过。
+
+### 拆层重构与类型门禁
+
+- `backend/service_portal/service.py` → `services/{common,discovery,impact_nodes,maintenance,requests,status_page,topology}.py`；
+- `dr_bcm/router.py` → `routes/{targets,runbooks,executions,lifecycle,faults,compliance,...}.py`；`obs_collab/router.py` → `routes/{rules,incidents,logs,oncall,overview,escalation,wiki,...}.py`；
+- `itsm_hub/router.py` → `routes/{common,changes,incidents,inbox}.py`；`infra_ops/router.py` → `routes/{hosts,clusters,change_control,dr_drills,middleware_params,policies,...}.py`；`finops/service.py` → `analyzers/{common,capacity,zombies,cost}.py`；
+- `api/apps.py` → `apps_parts/{common,schemas,crud,bindings,architecture,announcements}.py`；`visual_pipeline_service.py` → `services/pipeline/{catalog,validation,engine,lifecycle,runtime,records,serialization,support}.py`；`registry_service.py` → `services/registry/{harbor,service,transport,blob_transfer,validation}.py`。
+- 所有原入口保留薄兼容门面、`router` 与公共符号 re-export；既有模块导入、REST/WS 路径、HTTP 状态与响应 Schema 不变。79 个核心 ORM 模型迁移为 SQLAlchemy 2.0 `Mapped[...]` / `mapped_column(...)`，`pyproject.toml` 的 mypy 清单由 6 扩面至 **32 个**模型/核心服务/路由模块，门禁零报错。
+
+### 编排验收与投产自检
+
+```powershell
+$PY = "E:\ops_control_center\ops_control_center\.venv\Scripts\python.exe"
+
+# 离线静态验收：standalone 基础编排 / HA 编排
+& $PY -m backend.scripts.verify_compose_stack --mode standalone --dry-run
+& $PY -m backend.scripts.verify_compose_stack --mode ha --dry-run
+
+# 实时真机验收（需要运行中的栈、Docker CLI、Redis/Celery 与 metrics 令牌）
+& $PY -m backend.scripts.verify_compose_stack --mode standalone --gateway http://127.0.0.1 --metrics-token $env:OPS_METRICS_TOKEN
+
+# 投产前安全与合规就绪报告
+& $PY -m backend.scripts.prod_readiness_check --format markdown
+& $PY -m backend.scripts.prod_readiness_check --format json --strict
+```
+
+- `verify_compose_stack`：静态校验环境透传/默认值一致性、健康探针、敏感默认凭证与日志轮转；实时模式按 health→OIDC 发现→`/metrics` 令牌门禁→Scheduler 选主→Celery 连通性顺序检查。退出码 0 通过、1 FAIL、2 UNCONFIGURED/不可用，缺失外部配置如实报告。
+- `prod_readiness_check`：逐项核验生产密钥强度/独立性、合规门禁开关、KMS/Vault/国密/LDAP/Harbor/SIEM 状态、数据库连接池、业务审计哈希链与最近 WORM 归档；`--strict` 下任何 fail/warn/unconfigured 都返回非零。
+- 详细架构边界见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，运行手册见 [docs/OPERATIONS.md](docs/OPERATIONS.md)，网关与路由归属见 [docs/SUBSYSTEMS_GATEWAY.md](docs/SUBSYSTEMS_GATEWAY.md)。

@@ -4,6 +4,7 @@ import hmac
 import ipaddress
 import logging
 import math
+import os
 import posixpath
 import re
 from pathlib import Path
@@ -48,8 +49,23 @@ from backend.services.visual_pipeline_service import (
 logger = logging.getLogger("uvicorn.error")
 
 
+def legacy_monolith_explicitly_enabled() -> bool:
+    """Return whether the retiring monolith was explicitly acknowledged via env."""
+    return os.getenv("OPS_LEGACY_MONOLITH", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def log_legacy_monolith_deprecation() -> None:
+    if not legacy_monolith_explicitly_enabled():
+        logger.warning(
+            "[DEPRECATION] 旧单体入口 aether-api 正在退出投产路径：请迁移至 aether-portal / "
+            "dev-release-hub / release-audit / infra-ops / obs-collab 五子系统权威入口；"
+            "仅本地兼容或回滚时可显式设置 OPS_LEGACY_MONOLITH=true 临时保留旧单体。"
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    log_legacy_monolith_deprecation()
     fatal_security_error = settings.fatal_security_error()
     if fatal_security_error:
         # 非演示模式拒绝带默认 OPS_SECRET_KEY 启动（字段加密密钥由它派生）。

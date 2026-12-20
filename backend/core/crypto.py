@@ -14,7 +14,7 @@ import logging
 import os
 import threading
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Any, Optional
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from sqlalchemy.types import Text, TypeDecorator
@@ -169,7 +169,11 @@ class CipherBackend(ABC):
 
     name: str = "base"
     algorithm: str = ""
-    available: bool = False
+
+    @property
+    def available(self) -> bool:
+        """Whether this backend can be used now; status must never overstate readiness."""
+        return False
 
     @abstractmethod
     def encrypt(self, plaintext: str) -> str:
@@ -179,7 +183,7 @@ class CipherBackend(ABC):
     def decrypt(self, ciphertext: str) -> str:
         raise NotImplementedError
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "algorithm": self.algorithm,
@@ -233,23 +237,32 @@ class SecretProvider(ABC):
     """Dynamic secret lookup contract (e.g. Vault/KMS), separate from field cipher backends."""
 
     name: str = "base"
-    configured: bool = False
+    implemented: bool = True
+
+    @property
+    def configured(self) -> bool:
+        """Only a provider with a usable implementation may report configured."""
+        return False
 
     @abstractmethod
     def get_secret(self, name: str) -> Optional[str]:
         raise NotImplementedError
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "configured": bool(self.configured),
+            "implemented": bool(self.implemented),
             "status": "configured" if self.configured else "unconfigured",
         }
 
 
 class EnvSecretProvider(SecretProvider):
     name = "env"
-    configured = True
+
+    @property
+    def configured(self) -> bool:
+        return True
 
     def get_secret(self, name: str) -> Optional[str]:
         value = os.getenv(name)
@@ -260,26 +273,38 @@ class VaultSecretProvider(SecretProvider):
     """Vault HTTP/KV adapter stub. Configuration alone never fabricates secret material."""
 
     name = "vault"
+    implemented = False
+
+    @property
+    def configuration_present(self) -> bool:
+        return bool(getattr(settings, "VAULT_ADDR", "") and getattr(settings, "VAULT_TOKEN", ""))
 
     @property
     def configured(self) -> bool:
-        return bool(getattr(settings, "VAULT_ADDR", "") and getattr(settings, "VAULT_TOKEN", ""))
+        # Environment variables alone do not turn this HTTP/KV stub into a usable client.
+        return False
 
     def get_secret(self, name: str) -> Optional[str]:
-        if not self.configured:
+        if not self.configuration_present:
             raise SecretProviderUnavailable("Vault 未配置（OPS_VAULT_ADDR / OPS_VAULT_TOKEN）")
         raise SecretProviderUnavailable("Vault 适配桩未启用真实客户端；请注入 SecretProvider 实现")
 
 
 class KmsSecretProvider(SecretProvider):
     name = "kms"
+    implemented = False
+
+    @property
+    def configuration_present(self) -> bool:
+        return bool(getattr(settings, "KMS_KEY_ID", ""))
 
     @property
     def configured(self) -> bool:
-        return bool(getattr(settings, "KMS_KEY_ID", ""))
+        # A key identifier is configuration input, not a working KMS client.
+        return False
 
     def get_secret(self, name: str) -> Optional[str]:
-        if not self.configured:
+        if not self.configuration_present:
             raise SecretProviderUnavailable("KMS 未配置（OPS_KMS_KEY_ID）")
         raise SecretProviderUnavailable("KMS 适配桩未启用真实客户端；请注入 SecretProvider 实现")
 
@@ -297,10 +322,37 @@ _SECRET_PROVIDERS: dict[str, SecretProvider] = {
 }
 
 
+_CIPHER_ALIASES = {"gm": "sm4", "gmssl": "sm4", "guomi": "sm4"}
+
+
+def _normalized_name(value: object, *, default: str | None, kind: str) -> str:
+    if value is None or value == "":
+        if default is not None:
+            return default
+        raise TypeError(f"{kind} 的 name 不能为空")
+    if not isinstance(value, str):
+        raise TypeError(f"{kind} name 必须是字符串")
+    normalized = value.strip().lower()
+    if not normalized:
+        if default is not None:
+            return default
+        raise TypeError(f"{kind} 的 name 不能为空")
+    return normalized
+
+
+def _cipher_key(name: object, *, default: str | None = "fernet") -> str:
+    key = _normalized_name(name, default=default, kind="cipher backend")
+    return _CIPHER_ALIASES.get(key, key)
+
+
+def _secret_key(name: object, *, default: str | None = "env") -> str:
+    return _normalized_name(name, default=default, kind="secret provider")
+
+
 def register_cipher_backend(backend: CipherBackend, *, replace: bool = False) -> None:
-    if not isinstance(backend, CipherBackend) or not getattr(backend, "name", ""):
+    if not isinstance(backend, CipherBackend) or not isinstance(getattr(backend, "name", None), str):
         raise TypeError("cipher backend 必须是带 name 的 CipherBackend 实例")
-    name = backend.name
+    name = _cipher_key(backend.name, default=None)
     with _BACKEND_LOCK:
         if name in _CIPHER_BACKENDS and not replace:
             raise ValueError(f"cipher backend 已注册: {name}（如确需替换请传 replace=True）")
@@ -308,16 +360,15 @@ def register_cipher_backend(backend: CipherBackend, *, replace: bool = False) ->
 
 
 def unregister_cipher_backend(name: str) -> bool:
-    if name == "fernet":
+    key = _cipher_key(name)
+    if key == "fernet":
         raise ValueError("默认 Fernet 后端不可注销")
     with _BACKEND_LOCK:
-        return _CIPHER_BACKENDS.pop(name, None) is not None
+        return _CIPHER_BACKENDS.pop(key, None) is not None
 
 
 def get_cipher_backend(name: str = "fernet") -> CipherBackend:
-    key = (name or "fernet").strip().lower()
-    if key in {"gm", "gmssl", "guomi"}:
-        key = "sm4"
+    key = _cipher_key(name)
     with _BACKEND_LOCK:
         backend = _CIPHER_BACKENDS.get(key)
     if backend is None:
@@ -325,26 +376,33 @@ def get_cipher_backend(name: str = "fernet") -> CipherBackend:
     return backend
 
 
-def list_cipher_backends() -> dict[str, dict]:
+def list_cipher_backends() -> dict[str, dict[str, Any]]:
     with _BACKEND_LOCK:
-        return {name: backend.status() for name, backend in _CIPHER_BACKENDS.items()}
+        items = list(_CIPHER_BACKENDS.items())
+    result: dict[str, dict[str, Any]] = {}
+    for name, backend in items:
+        status = dict(backend.status())
+        status["name"] = name
+        result[name] = status
+    return result
 
 
-def crypto_backend_status() -> dict[str, dict]:
+def crypto_backend_status() -> dict[str, dict[str, Any]]:
     return list_cipher_backends()
 
 
 def register_secret_provider(provider: SecretProvider, *, replace: bool = False) -> None:
-    if not isinstance(provider, SecretProvider) or not getattr(provider, "name", ""):
+    if not isinstance(provider, SecretProvider) or not isinstance(getattr(provider, "name", None), str):
         raise TypeError("secret provider 必须是带 name 的 SecretProvider 实例")
+    name = _secret_key(provider.name, default=None)
     with _BACKEND_LOCK:
-        if provider.name in _SECRET_PROVIDERS and not replace:
-            raise ValueError(f"secret provider 已注册: {provider.name}（如确需替换请传 replace=True）")
-        _SECRET_PROVIDERS[provider.name] = provider
+        if name in _SECRET_PROVIDERS and not replace:
+            raise ValueError(f"secret provider 已注册: {name}（如确需替换请传 replace=True）")
+        _SECRET_PROVIDERS[name] = provider
 
 
 def get_secret_provider(name: str = "env") -> SecretProvider:
-    key = (name or "env").strip().lower()
+    key = _secret_key(name)
     with _BACKEND_LOCK:
         provider = _SECRET_PROVIDERS.get(key)
     if provider is None:
@@ -352,6 +410,12 @@ def get_secret_provider(name: str = "env") -> SecretProvider:
     return provider
 
 
-def secret_provider_status() -> dict[str, dict]:
+def secret_provider_status() -> dict[str, dict[str, Any]]:
     with _BACKEND_LOCK:
-        return {name: provider.status() for name, provider in _SECRET_PROVIDERS.items()}
+        items = list(_SECRET_PROVIDERS.items())
+    result: dict[str, dict[str, Any]] = {}
+    for name, provider in items:
+        status = dict(provider.status())
+        status["name"] = name
+        result[name] = status
+    return result

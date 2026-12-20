@@ -11,8 +11,10 @@ import {
   type SubsystemKey,
 } from '@/config/subsystems'
 import { useInboxUnread } from '@/composables/useInboxUnread'
+import { confirmLeaveIfActiveSsh } from '@/composables/useSshSessionGuard'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
+import { useUiStore } from '@/stores/ui'
 
 export interface BankTabItem {
   id: string
@@ -52,6 +54,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const auth = useAuthStore()
 const appContext = useAppContextStore()
+const ui = useUiStore()
 const menuOpen = ref(false)
 const switcherOpen = ref(false)
 const inboxOpen = ref(false)
@@ -99,6 +102,16 @@ onMounted(() => {
   document.addEventListener('click', onDocumentClick)
 })
 onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
+
+async function handleSwitcherNavigate(targetUrl: string, isCurrent: boolean, event: MouseEvent) {
+  switcherOpen.value = false
+  if (isCurrent) return
+  event.preventDefault()
+  const ok = await confirmLeaveIfActiveSsh((opts) => ui.confirmDialog(opts))
+  if (ok) {
+    window.location.assign(targetUrl)
+  }
+}
 
 async function handleLogout() {
   menuOpen.value = false
@@ -186,7 +199,7 @@ async function handleLogout() {
               class="bank-switcher-link"
               :class="{ 'is-current': activeSubsystem === sub.key }"
               :aria-current="activeSubsystem === sub.key ? 'true' : undefined"
-              @click="switcherOpen = false"
+              @click="handleSwitcherNavigate(sub.contextUrl, activeSubsystem === sub.key, $event)"
             >
               <span class="bank-switcher-main">
                 <strong>{{ sub.name }}</strong>

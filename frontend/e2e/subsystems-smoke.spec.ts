@@ -12,6 +12,8 @@ const ADMIN_USER = process.env.E2E_ADMIN_USER || 'admin'
 const ADMIN_PASS = process.env.E2E_ADMIN_PASS || ''
 const VIEWER_USER = process.env.E2E_VIEWER_USER || 'viewer'
 const VIEWER_PASS = process.env.E2E_VIEWER_PASS || ''
+const AUDITOR_USER = process.env.E2E_AUDITOR_USER || 'auditor'
+const AUDITOR_PASS = process.env.E2E_AUDITOR_PASS || ''
 
 async function assertNoHorizontalOverflow(page: Page, label: string) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
@@ -220,20 +222,75 @@ test.describe('Five-subsystem AAM SSO & responsive smoke', () => {
     await expect(page.locator('[data-testid^="ssh-tab-"]')).toHaveCount(2)
   })
 
-  test('13. service portal and DR/BCM views have no horizontal overflow on desktop and mobile', async ({ page }) => {
+  test('13. service portal, DR/BCM, handover and FinOps views have no horizontal overflow on desktop and 375x812 mobile', async ({
+    page,
+  }) => {
     test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run responsive portal & DR/BCM test')
 
     for (const vp of [
       { width: 1280, height: 800 },
-      { width: 390, height: 844 },
+      { width: 375, height: 812 },
     ]) {
       await page.setViewportSize(vp)
       await openAuthenticated(page, `${SUBSYSTEMS.obsCollab}/?tab=portal`, ADMIN_USER, ADMIN_PASS)
       await expect(page.getByRole('heading', { name: '金融产品线状态与自助服务' })).toBeVisible()
       await assertNoHorizontalOverflow(page, `portal-${vp.width}x${vp.height}`)
+
       await openAuthenticated(page, `${SUBSYSTEMS.infraOps}/?tab=dr-bcm`, ADMIN_USER, ADMIN_PASS)
       await expect(page.getByRole('heading', { name: '核心/重要系统 RTO/RPO 与灾备切换演练' })).toBeVisible()
       await assertNoHorizontalOverflow(page, `dr-bcm-${vp.width}x${vp.height}`)
+
+      await openAuthenticated(page, `${SUBSYSTEMS.obsCollab}/?tab=handover`, ADMIN_USER, ADMIN_PASS)
+      await expect(page.getByTestId('shift-handover-panel')).toBeVisible()
+      await assertNoHorizontalOverflow(page, `handover-${vp.width}x${vp.height}`)
+
+      await openAuthenticated(page, `${SUBSYSTEMS.infraOps}/?tab=finops`, ADMIN_USER, ADMIN_PASS)
+      await expect(page.getByTestId('finops-dashboard-panel')).toBeVisible()
+      await assertNoHorizontalOverflow(page, `finops-${vp.width}x${vp.height}`)
     }
+  })
+
+  test('14. auditor can access Compliance Audit Workbench, recordings and audit-chain verify', async ({ page }) => {
+    test.skip(!AUDITOR_PASS, 'Set E2E_AUDITOR_PASS to run auditor workbench E2E test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.releaseAudit}/?tab=auditor-workbench`, AUDITOR_USER, AUDITOR_PASS)
+    const wb = page.getByTestId('compliance-audit-workbench')
+    await expect(wb).toBeVisible()
+    await expect(page.getByTestId('audit-workbench-forbidden')).toHaveCount(0)
+    await expect(wb.getByRole('heading', { name: 'SSH 会话录像检索与回放' })).toBeVisible()
+    await wb.getByRole('button', { name: '一键核验审计哈希链' }).click()
+    await expect(wb).toContainText('哈希链核验结果')
+  })
+
+  test('15. Web SSH multi-tab switch preserves first tab and prod host shows dual-control cue', async ({ page }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run SSH multi-tab guard E2E test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.infraOps}/?tab=ssh`, ADMIN_USER, ADMIN_PASS)
+    const tabs = page.locator('[data-testid^="ssh-tab-"]')
+    const newTabBtns = page.locator('[data-testid^="ssh-new-tab-"]')
+    if ((await newTabBtns.count()) < 2) test.skip(true, 'Need at least 2 SSH hosts for multi-tab switch test')
+    await newTabBtns.nth(1).click()
+    await expect(tabs).toHaveCount(2)
+    await tabs.first().click()
+    await expect(page.locator('[data-testid^="ssh-pane-"]').first()).toBeVisible()
+  })
+
+  test('16. service portal and change request form drafts persist across reload and can be cleared', async ({
+    page,
+  }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run form draft persistence E2E test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.obsCollab}/?tab=portal`, ADMIN_USER, ADMIN_PASS)
+    const draftTitle = 'E2E草稿自动恢复验证单'
+    await page.locator('input[placeholder="例如：手机银行 / 核心支付"]').fill('核心账务')
+    await page.locator('input[placeholder="简要描述申请事项"]').fill(draftTitle)
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.getByTestId('portal-draft-banner')).toBeVisible()
+    await expect(page.locator('input[placeholder="简要描述申请事项"]')).toHaveValue(draftTitle)
+
+    await page.getByTestId('portal-draft-clear-btn').click()
+    await expect(page.getByTestId('portal-draft-banner')).toHaveCount(0)
+    await expect(page.locator('input[placeholder="简要描述申请事项"]')).toHaveValue('')
   })
 })

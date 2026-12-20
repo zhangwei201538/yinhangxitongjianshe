@@ -1,7 +1,8 @@
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from backend.core.config import settings
+
 
 def build_engine_options(database_url: str) -> dict:
     """Build connection-pool and timeout settings for SQLite or a networked RDBMS."""
@@ -31,6 +32,7 @@ engine_options = build_engine_options(settings.DATABASE_URL)
 engine = create_engine(settings.DATABASE_URL, **engine_options)
 
 if is_sqlite:
+
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
@@ -41,8 +43,12 @@ if is_sqlite:
         finally:
             cursor.close()
 
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+
+
+class Base(DeclarativeBase):
+    """Typed declarative base so ``Mapped[...]`` models can be statically checked."""
 
 
 def get_db():

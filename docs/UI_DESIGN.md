@@ -1,4 +1,4 @@
-> **已由 v3.0 取代**：本文档描述早期 Graphite Ledger 视觉方案，现已由 [UI_DESIGN_V3.md](./UI_DESIGN_V3.md)（Bank Ledger Pro v3.0，浅色默认 + 值班深色双主题）正式取代，仅保留作历史演进参考。
+> **已由 v3.0 取代**：本文档描述早期 Graphite Ledger 视觉方案，现已由 [UI_DESIGN_V3.md](./UI_DESIGN_V3.md)（Bank Ledger Pro v3.0，浅色默认 + 值班深色双主题）正式取代，仅保留作历史演进参考。三轮/四轮收尾验收记录见 [ui-review/2026-12-20-round4-wrapup.md](./ui-review/2026-12-20-round4-wrapup.md)。
 
 # 界面视觉优化说明
 

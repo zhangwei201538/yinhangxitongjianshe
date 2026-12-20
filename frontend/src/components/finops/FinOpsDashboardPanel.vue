@@ -108,6 +108,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .finops-head {
@@ -132,7 +134,7 @@ onMounted(() => {
 
 .finops-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 12px;
 }
 
@@ -141,6 +143,8 @@ onMounted(() => {
   border: 1px solid #d1d5db;
   border-radius: 6px;
   padding: 12px;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .finops-panel h3 {

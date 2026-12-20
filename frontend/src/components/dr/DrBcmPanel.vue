@@ -288,6 +288,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 2px;
   font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .bcm-step-meta {

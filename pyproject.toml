@@ -30,7 +30,7 @@ ignore = [
 "backend/api/apps.py" = ["I001"]
 "backend/api/audit.py" = ["B904", "I001", "UP017"]
 "backend/api/auth.py" = ["I001"]
-"backend/api/batch.py" = ["E501", "F401"]
+"backend/api/batch.py" = ["F401"]
 "backend/api/cmdb.py" = ["F401"]
 "backend/api/collaborations.py" = ["I001"]
 "backend/api/dashboard.py" = ["E501", "F401"]
@@ -41,15 +41,12 @@ ignore = [
 "backend/core/state_store.py" = ["E501"]
 "backend/core/time_utils.py" = ["UP017"]
 "backend/main.py" = ["B018", "E501", "I001"]
-"backend/models/models.py" = ["E501"]
-"backend/models/release_audit.py" = ["E501"]
 "backend/release_audit/auditor.py" = ["E501", "I001"]
 "backend/release_audit/db.py" = ["B018"]
-"backend/release_audit/delivery.py" = ["E501", "F841"]
+"backend/release_audit/delivery.py" = ["F841"]
 "backend/release_audit/seed.py" = ["E501", "I001"]
 "backend/services/aam_service.py" = ["B018"]
 "backend/services/alert_service.py" = ["E501"]
-"backend/services/audit_service.py" = ["F401"]
 "backend/services/bank_seed_service.py" = ["UP012"]
 "backend/services/batch_service.py" = ["E501"]
 "backend/services/command_guard.py" = ["E501"]
@@ -58,14 +55,12 @@ ignore = [
 "backend/services/release_bundle_service.py" = ["I001"]
 "backend/services/remote_metrics.py" = ["F841"]
 "backend/services/retention_service.py" = ["E501", "F401"]
-"backend/services/seed_service.py" = ["E501"]
 "backend/services/ssh_service.py" = ["E501"]
 "backend/services/syslog_service.py" = ["E501", "UP041"]
 "backend/services/terminal_audit.py" = ["F401", "UP015"]
 "backend/services/variable_service.py" = ["I001"]
-"backend/services/visual_pipeline_service.py" = ["E501", "I001", "UP012"]
+"backend/services/visual_pipeline_service.py" = ["I001"]
 "backend/services/ws_session.py" = ["I001"]
-"tests/test_aam_auth.py" = ["E501"]
 "tests/test_account_bootstrap.py" = ["I001"]
 "tests/test_alert_for_duration.py" = ["UP017"]
 "tests/test_alert_reliability.py" = ["UP012"]
@@ -83,7 +78,7 @@ ignore = [
 "tests/test_p1_hardening.py" = ["E501", "F401", "I001"]
 "tests/test_remote_metrics.py" = ["E501", "F401", "F841", "I001"]
 "tests/test_round6_hardening.py" = ["F401"]
-"tests/test_security.py" = ["B017", "E501"]
+"tests/test_security.py" = ["E501"]
 "tests/test_seed_gating.py" = ["I001"]
 "tests/test_ssh_security.py" = ["E501", "F401"]
 "tests/test_syslog_receiver.py" = ["E501", "F401", "I001"]
@@ -104,8 +99,6 @@ ignore = [
 "tests/test_app_ownership_hardening.py" = ["E501"]
 "tests/test_capabilities_and_bundle_export.py" = ["E501"]
 "tests/test_notifications_and_audit_app_id.py" = ["E501"]
-"tests/test_pipeline_async_runs.py" = ["E501"]
-"tests/test_pipeline_audit_redline.py" = ["E501"]
 "tests/test_pipeline_live_deploy.py" = ["E501"]
 "tests/test_pipeline_live_honesty.py" = ["E501"]
 "tests/test_reliability_fixes.py" = ["E501"]
@@ -115,19 +108,45 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.11"
-# Gate starts with the module whose typing is fully sound today. Modules that read or
-# assign ORM attributes declared with legacy ``Column(...)`` (``backend/models/**``) still
-# surface ``Column[str]``/``Column[datetime]`` false positives; they join this list once
-# the models migrate to ``Mapped[...]``. ``mypy backend`` is therefore not yet green and
-# must not be advertised as such.
+# Gradual typed gate: every explicitly listed module below must be error-free. The core
+# ORM models now use SQLAlchemy 2.0 ``Mapped[...]`` annotations, so typed services can rely
+# on real attribute types. Imports outside this list are still analysed for type
+# information, but their own not-yet-adopted diagnostics stay silent until they join it.
 files = [
   "backend/core/config.py",
   "backend/core/correlation.py",
+  "backend/core/database.py",
   "backend/core/leases.py",
-  "backend/core/resilience.py",
+  "backend/core/pagination.py",
   "backend/core/readonly_router.py",
+  "backend/core/redaction.py",
+  "backend/core/resilience.py",
+  "backend/core/state_store.py",
+  "backend/core/time_utils.py",
+  "backend/core/token_service.py",
+  "backend/api/auth.py",
+  "backend/api/batch.py",
+  "backend/api/users.py",
+  "backend/dr_bcm/models.py",
+  "backend/dr_bcm/service.py",
+  "backend/itsm_hub/models.py",
+  "backend/models/bank_platform.py",
+  "backend/models/infra_ops.py",
+  "backend/models/models.py",
+  "backend/models/obs_collab.py",
+  "backend/models/pam.py",
+  "backend/models/release_audit.py",
+  "backend/obs_collab/handover.py",
   "backend/qa_gate/parsers.py",
+  "backend/qa_gate/models.py",
+  "backend/qa_gate/router.py",
+  "backend/release_audit/freeze.py",
+  "backend/service_portal/models.py",
+  "backend/services/privilege_grants.py",
+  "backend/services/session_control.py",
+  "backend/services/sftp_service.py",
 ]
+follow_imports = "silent"
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true

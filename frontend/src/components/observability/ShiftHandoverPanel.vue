@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { acknowledgeHandover, createHandover, listHandovers, type HandoverItem } from '@/api/round3Subsystems'
+import { useFormDraft } from '@/composables/useFormDraft'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
@@ -11,10 +12,18 @@ const submitting = ref(false)
 const items = ref<HandoverItem[]>([])
 const notice = ref('')
 
-const form = reactive({
+const formDefaults = {
   shift_name: '晚班交接',
   incoming_user: '',
   summary: '',
+}
+const form = reactive({ ...formDefaults })
+const { restored: draftRestored, clearDraft } = useFormDraft({
+  username: () => auth.user?.username || 'anonymous',
+  routePath: () => (typeof window !== 'undefined' ? window.location.pathname : '/handover'),
+  formId: 'shift-handover-create',
+  form,
+  defaults: formDefaults,
 })
 
 async function loadHandovers(): Promise<void> {
@@ -40,8 +49,7 @@ async function handleCreate(): Promise<void> {
       incoming_user: form.incoming_user.trim(),
       summary: form.summary.trim(),
     })
-    form.incoming_user = ''
-    form.summary = ''
+    clearDraft(true)
     ui.notify('交接班记录已提交，等待接班人签收', 'success')
     await loadHandovers()
   } catch (err) {
@@ -81,6 +89,12 @@ onMounted(() => {
     <div class="ho-grid">
       <form v-if="auth.can('operator')" class="ho-panel ho-form" @submit.prevent="handleCreate">
         <h3>发起交接班</h3>
+        <div v-if="draftRestored" class="ho-notice ho-draft-bar" role="status" data-testid="handover-draft-banner">
+          <span>已恢复上次未提交草稿</span>
+          <button type="button" class="bank-btn" data-testid="handover-draft-clear-btn" @click="clearDraft(true)">
+            一键清空
+          </button>
+        </div>
         <label class="ho-field">
           <span>班次</span>
           <select v-model="form.shift_name">
@@ -141,6 +155,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .ho-head {
@@ -165,7 +181,7 @@ onMounted(() => {
 
 .ho-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 12px;
 }
 
@@ -174,6 +190,15 @@ onMounted(() => {
   border: 1px solid #d1d5db;
   border-radius: 6px;
   padding: 12px;
+  min-width: 0;
+}
+
+.ho-draft-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .ho-panel h3 {

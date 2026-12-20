@@ -17,6 +17,9 @@ import {
 } from '@/api/itsm'
 import DualControlModal, { type DualControlConfirmPayload } from '@/components/DualControlModal.vue'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
+import ChangeRequestCreateForm, { type ChangeRequestFormState } from '@/components/itsm/ChangeRequestCreateForm.vue'
+import ChangeRequestDetail from '@/components/itsm/ChangeRequestDetail.vue'
+import { useFormDraft } from '@/composables/useFormDraft'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
@@ -37,17 +40,25 @@ const pvtNote = ref('')
 const rollbackReason = ref('')
 const dualModalOpen = ref(false)
 
-const form = reactive({
+const formDefaults: ChangeRequestFormState = {
   title: '',
   app_code: 'CBS',
-  app_tier: 'A' as 'A' | 'B' | 'C',
-  change_level: 'major' as ChangeLevel,
+  app_tier: 'A',
+  change_level: 'major',
   impact_summary: '',
   rollback_plan: '',
   planned_window_start: '2026-12-20T01:00',
   planned_window_end: '2026-12-20T02:00',
   freeze_exemption_ref: '',
   cab_approvers_text: '',
+}
+const form = reactive<ChangeRequestFormState>({ ...formDefaults })
+const { restored: crDraftRestored, clearDraft: clearCrDraft } = useFormDraft({
+  username: () => auth.user?.username || 'anonymous',
+  routePath: () => (typeof window !== 'undefined' ? window.location.pathname : '/itsm'),
+  formId: 'change-request-create',
+  form: form as unknown as Record<string, unknown>,
+  defaults: formDefaults as unknown as Record<string, unknown>,
 })
 
 const STEPS: ChangeStatus[] = ['draft', 'pending_cab', 'approved', 'executing', 'pvt_pending', 'closed']
@@ -88,10 +99,6 @@ const mobileActions = computed<MobileActionItem[]>(() => {
   return []
 })
 
-function stepIndex(status: ChangeStatus): number {
-  return STEPS.indexOf(status)
-}
-
 function parseApprovers(raw: string): string[] {
   return Array.from(
     new Set(
@@ -110,9 +117,8 @@ async function loadChanges() {
     items.value = res.items
     source.value = res.source
     statusNote.value = res.message || ''
-    if (res.items.length === 0) {
-      selectedId.value = null
-    } else if (selectedId.value === null || !res.items.some((i) => i.id === selectedId.value)) {
+    if (res.items.length === 0) selectedId.value = null
+    else if (selectedId.value === null || !res.items.some((i) => i.id === selectedId.value)) {
       selectedId.value = res.items[0].id
     }
   } finally {
@@ -153,6 +159,7 @@ async function handleCreateSubmit() {
       freeze_exemption_ref: form.freeze_exemption_ref,
       cab_approvers: parseApprovers(form.cab_approvers_text),
     })
+    clearCrDraft(true)
     ui.notify(`变更单 ${created.cr_number} 已创建（草稿）`, 'success')
     formOpen.value = false
     await loadChanges()
@@ -306,68 +313,16 @@ onMounted(() => {
       {{ statusNote || '未接入：/api/v1/itsm/changes 暂不可用。' }}
     </div>
 
-    <form v-if="formOpen && canWrite" class="cr-form" data-testid="cr-create-form" @submit.prevent="handleCreateSubmit">
-      <div class="bank-form-grid">
-        <label class="bank-field span-2">
-          <span>变更标题 *</span>
-          <input v-model="form.title" class="bank-input" placeholder="例如：核心账务 v3.2.0 生产配置升级" />
-        </label>
-        <label class="bank-field">
-          <span>变更分级</span>
-          <select v-model="form.change_level" class="bank-select">
-            <option value="standard">常规变更</option>
-            <option value="major">重大变更</option>
-            <option value="emergency">紧急变更</option>
-          </select>
-        </label>
-        <label class="bank-field">
-          <span>应用编号</span>
-          <input v-model="form.app_code" class="bank-input bank-mono" />
-        </label>
-        <label class="bank-field">
-          <span>系统等级</span>
-          <select v-model="form.app_tier" class="bank-select">
-            <option value="A">A 类（核心）</option>
-            <option value="B">B 类（重要）</option>
-            <option value="C">C 类（一般）</option>
-          </select>
-        </label>
-        <label class="bank-field">
-          <span>豁免批复单号（紧急/封网必填）</span>
-          <input v-model="form.freeze_exemption_ref" class="bank-input bank-mono" placeholder="EX-2026-..." />
-        </label>
-        <label class="bank-field span-2">
-          <span>CAB 会签人（逗号分隔，重大/A 级至少 2 名非申请人） *</span>
-          <input
-            v-model="form.cab_approvers_text"
-            class="bank-input bank-mono"
-            aria-label="CAB 会签人"
-            placeholder="例如：approver_a, approver_b"
-          />
-        </label>
-        <label class="bank-field">
-          <span>计划开始时间</span>
-          <input v-model="form.planned_window_start" type="datetime-local" class="bank-input bank-mono" />
-        </label>
-        <label class="bank-field">
-          <span>计划结束时间</span>
-          <input v-model="form.planned_window_end" type="datetime-local" class="bank-input bank-mono" />
-        </label>
-        <label class="bank-field span-3">
-          <span>影响面说明 *</span>
-          <textarea v-model="form.impact_summary" class="bank-textarea" rows="2" aria-label="影响面说明" />
-        </label>
-        <label class="bank-field span-3">
-          <span>回退方案 *</span>
-          <textarea v-model="form.rollback_plan" class="bank-textarea" rows="2" aria-label="回退方案" />
-        </label>
-      </div>
-      <p v-if="formError" class="bank-error-box" role="alert" data-testid="cr-form-error">{{ formError }}</p>
-      <div class="bank-form-actions">
-        <button type="submit" class="bank-btn is-primary" data-testid="cr-submit-btn">提交变更单</button>
-        <button type="button" class="bank-btn" @click="formOpen = false">取消</button>
-      </div>
-    </form>
+    <ChangeRequestCreateForm
+      v-if="formOpen && canWrite"
+      :form="form"
+      :form-error="formError"
+      :has-draft-restored="crDraftRestored"
+      @submit="handleCreateSubmit"
+      @cancel="formOpen = false"
+      @clear-draft="clearCrDraft(true)"
+      @update:form="(next) => Object.assign(form, next)"
+    />
 
     <div class="cr-grid">
       <div class="cr-list">
@@ -391,202 +346,25 @@ onMounted(() => {
         </button>
       </div>
 
-      <div v-if="selected" class="cr-detail">
-        <div class="cr-detail-head">
-          <div>
-            <strong class="bank-mono">{{ selected.cr_number }}</strong>
-            <h3>{{ selected.title }}</h3>
-          </div>
-          <span class="bank-badge is-info">{{ STEP_LABELS[selected.status] }}</span>
-        </div>
-
-        <ol class="cr-stepper" aria-label="变更状态机进度">
-          <li
-            v-for="(step, idx) in STEPS"
-            :key="step"
-            class="cr-step"
-            :class="{
-              'is-done': stepIndex(selected.status) > idx,
-              'is-current': selected.status === step,
-            }"
-          >
-            {{ STEP_LABELS[step] }}
-          </li>
-        </ol>
-
-        <dl class="bank-kv-grid bank-mt-10">
-          <div class="bank-kv">
-            <span>应用 / 等级 / 环境</span>
-            <b
-              >{{ selected.app_code || '未填写' }} · {{ selected.app_tier || '—' }} 类 ·
-              {{ selected.env || '— / 未记录' }}</b
-            >
-          </div>
-          <div class="bank-kv">
-            <span>申请人</span>
-            <b>{{ selected.requester }}</b>
-          </div>
-          <div class="bank-kv">
-            <span>计划窗口</span>
-            <b class="bank-mono">
-              {{ selected.planned_window_start || '—' }} ~ {{ selected.planned_window_end || '—' }}
-            </b>
-          </div>
-          <div class="bank-kv">
-            <span>豁免单号</span>
-            <b class="bank-mono">{{ selected.freeze_exemption_ref || '—' }}</b>
-          </div>
-          <div class="bank-kv">
-            <span>影响面说明</span>
-            <b>{{ selected.impact_summary || '未填写' }}</b>
-          </div>
-          <div class="bank-kv">
-            <span>回退方案</span>
-            <b>{{ selected.rollback_plan || '未填写' }}</b>
-          </div>
-        </dl>
-
-        <div class="bank-mt-12">
-          <h4 class="bank-section-heading">CAB 会签记录</h4>
-          <table class="bank-table">
-            <thead>
-              <tr>
-                <th>阶段</th>
-                <th>审批人</th>
-                <th>结论</th>
-                <th>双人令牌</th>
-                <th>意见</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-if="selected.cab_approvals.length === 0">
-                <td colspan="5" class="bank-muted">暂无会签记录</td>
-              </tr>
-              <tr v-for="(ap, idx) in selected.cab_approvals" :key="ap.id ?? idx">
-                <td>{{ ap.stage }}</td>
-                <td>{{ ap.approver }}</td>
-                <td>
-                  <span
-                    class="bank-badge"
-                    :class="ap.decision === 'approved' ? 'is-ok' : ap.decision === 'rejected' ? 'is-bad' : 'is-warn'"
-                  >
-                    {{ ap.decision === 'approved' ? '通过' : ap.decision === 'rejected' ? '驳回' : '待会签' }}
-                  </span>
-                </td>
-                <td class="bank-mono">{{ ap.approval_token_ref || '未绑定' }}</td>
-                <td>{{ ap.comment || '—' }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div v-if="canWrite" class="cr-actions bank-mt-12">
-          <button
-            v-if="selected.status === 'draft'"
-            type="button"
-            class="bank-btn is-primary"
-            :disabled="acting"
-            data-testid="cr-submit-cab-btn"
-            @click="handleSubmitCab"
-          >
-            提交 CAB 会签
-          </button>
-
-          <template v-if="selected.status === 'pending_cab'">
-            <button
-              type="button"
-              class="bank-btn is-primary"
-              :disabled="acting"
-              data-testid="cr-cab-approve-btn"
-              @click="dualModalOpen = true"
-            >
-              CAB 会签通过
-            </button>
-            <input
-              v-model="rejectComment"
-              class="bank-input bank-flex-grow-sm"
-              data-testid="cr-reject-comment-input"
-              placeholder="驳回原因说明"
-            />
-            <button
-              type="button"
-              class="bank-btn is-red"
-              :disabled="acting"
-              data-testid="cr-cab-reject-btn"
-              @click="handleReject"
-            >
-              驳回
-            </button>
-          </template>
-
-          <button
-            v-if="selected.status === 'approved'"
-            type="button"
-            class="bank-btn is-primary"
-            :disabled="acting"
-            data-testid="cr-execute-btn"
-            @click="handleExecute"
-          >
-            开始实施
-          </button>
-
-          <button
-            v-if="selected.status === 'executing'"
-            type="button"
-            class="bank-btn is-primary"
-            :disabled="acting"
-            data-testid="cr-start-pvt-btn"
-            @click="handleStartPvt"
-          >
-            进入 PVT 验证
-          </button>
-
-          <template v-if="selected.status === 'pvt_pending'">
-            <input
-              v-model="pvtNote"
-              class="bank-input bank-flex-grow-sm"
-              data-testid="cr-pvt-note-input"
-              placeholder="PVT 生产验证结果说明"
-            />
-            <button
-              type="button"
-              class="bank-btn is-primary"
-              :disabled="acting"
-              data-testid="cr-pvt-pass-btn"
-              @click="handlePvtClose('passed')"
-            >
-              PVT 通过并关闭
-            </button>
-            <button
-              type="button"
-              class="bank-btn is-red"
-              :disabled="acting"
-              data-testid="cr-pvt-fail-btn"
-              @click="handlePvtClose('failed')"
-            >
-              PVT 不通过
-            </button>
-          </template>
-
-          <template v-if="canRollback">
-            <input
-              v-model="rollbackReason"
-              class="bank-input bank-flex-grow-sm"
-              data-testid="cr-rollback-reason-input"
-              placeholder="回滚原因"
-            />
-            <button
-              type="button"
-              class="bank-btn"
-              :disabled="acting"
-              data-testid="cr-rollback-btn"
-              @click="handleRollback"
-            >
-              登记回滚
-            </button>
-          </template>
-        </div>
-      </div>
+      <ChangeRequestDetail
+        v-if="selected"
+        v-model:reject-comment="rejectComment"
+        v-model:pvt-note="pvtNote"
+        v-model:rollback-reason="rollbackReason"
+        :selected="selected"
+        :steps="STEPS"
+        :step-labels="STEP_LABELS"
+        :can-write="canWrite"
+        :can-rollback="canRollback"
+        :acting="acting"
+        @submit-cab="handleSubmitCab"
+        @open-dual-approve="dualModalOpen = true"
+        @reject="handleReject"
+        @execute="handleExecute"
+        @start-pvt="handleStartPvt"
+        @pvt-close="handlePvtClose"
+        @rollback="handleRollback"
+      />
     </div>
 
     <DualControlModal
@@ -628,12 +406,6 @@ onMounted(() => {
   font-size: 12px;
 }
 
-.cr-form {
-  padding: 14px;
-  border-bottom: 1px solid #e5e7eb;
-  background: #fafafa;
-}
-
 .cr-grid {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
@@ -641,63 +413,6 @@ onMounted(() => {
 
 .cr-list {
   border-right: 1px solid #e5e7eb;
-}
-
-.cr-detail {
-  padding: 14px;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.cr-detail-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.cr-detail-head h3 {
-  margin: 2px 0 0;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.cr-stepper {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  list-style: none;
-  margin: 12px 0 0;
-  padding: 0;
-}
-
-.cr-step {
-  padding: 3px 8px;
-  border: 1px solid #d1d5db;
-  border-radius: 999px;
-  font-size: 11px;
-  color: #6b7280;
-  background: #f9fafb;
-}
-
-.cr-step.is-done {
-  border-color: #10b981;
-  color: #065f46;
-  background: #ecfdf5;
-}
-
-.cr-step.is-current {
-  border-color: #111111;
-  background: #111111;
-  color: #ffffff;
-  font-weight: 700;
-}
-
-.cr-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
 }
 
 @media (max-width: 900px) {
