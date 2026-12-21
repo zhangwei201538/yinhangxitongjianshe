@@ -128,7 +128,7 @@ def _active_legacy_freeze(db: Session, now: datetime) -> Optional[ChangeWindow]:
         .filter(
             ChangeWindow.enabled == True,  # noqa: E712
             ChangeWindow.starts_at <= now,
-            ChangeWindow.ends_at >= now,
+            ChangeWindow.ends_at > now,
         )
         .order_by(ChangeWindow.id.desc())
         .first()

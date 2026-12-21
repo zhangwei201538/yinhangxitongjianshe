@@ -202,6 +202,15 @@ install_subsystem_metrics(instance)    # 一行挂载只读 GET /metrics
 - **不要跨时点拼接**：切忌“数据库回滚到昨天、上传卷保留今天”或只恢复其中一方；可能表现为新旧图片混乱、下载记录指向不存在/被覆盖的文件。恢复后若需回退应用版本，也应让代码、数据库与上传卷属于可相互解释的同一发布批次。
 - **测试边界**：pytest 的 autouse fixture 把 `settings.UPLOAD_DIR` 指到每测试 `tmp_path/uploads`，不会读写真实上传卷；不要把测试临时目录纳入生产备份或手工清理真实卷来“清理测试数据”。
 
+### 6.5 定时备份与每周恢复演练（D-50）
+
+- **交付与安装**：主机自动化位于 `deploy/prod/backup/`，夜间入口 `nightly_backup.sh`（`pg_dump --format=custom` + 完整 uploads 卷 tar），演练入口 `weekly_restore_drill.sh`，安装脚本 `install_backup_timer.sh`。在主机以 root 执行 `sudo bash deploy/prod/backup/install_backup_timer.sh`；它把运行时装到 `/usr/local/lib/aether-backup`、单元装到 `/etc/systemd/system`，并仅在 `/etc/aether/backup.env` 不存在时生成 root-only 模板，随后 `daemon-reload` 并启用 `aether-backup.timer` / `aether-restore-drill.timer`。安装脚本只安装 timer，不立即备份，不改 `.env`，不存储数据库口令；本仓库任务不执行生产安装。可用 `--dry-run` 预览、`--no-enable` 只安装。两个 Python 入口与 shell 包装器均支持 `--dry-run`，只输出结构化 JSON 计划，不建目录、不取锁、不调用 Docker、不写状态标记。
+- **成对快照与轮转**：夜间服务默认 `OnCalendar=daily`、`Persistent=true`、`OnFailure=aether-backup-failure@%n.service`（失败经 `logger` 记 err 并落 journal）。脚本按 §6.1 停写纪律先停 `aether-api`、`aether-celery-worker`、`aether-scheduler`（仅原先运行者，全部确认停止后）在同一窗口读库和打包整个 uploads 卷，校验可读性、大小与 SHA-256，写入 staging 后才原子改名为 `<BACKUP_ROOT>/sets/<UTC时间戳>/`，最后重启原先运行的容器。`BACKUP_ROOT` 默认 `/var/backups/aether-ops`，`BACKUP_KEEP` 默认 14（必须是 ≥1 的整数），只轮转规范且完整的已提交集合，保留最新 N 份并保护当前成功集合；`.inprogress-*` staging 是失败/崩溃残留，默认只在超过 24 小时后清理，符号链接、未知名称和正式上传文件不会被清理。备份根与集合目录为 `0700`，独立于部署源码目录。数据库密码只来自容器自身的 `POSTGRES_PASSWORD` 环境并仅在容器内赋给 `PGPASSWORD`，不进入 argv/日志。
+- **状态标记（供 D-51）**：成功提交后原子写入 uploads 根的 `backup_state.json`（`0644`，无凭据）。固定顶层字段：`last_success_at`（UTC ISO 带 `Z`，仅成对备份提交成功后更新）、`last_attempt_at`、`last_status`（`success|failed`）、`size_bytes`（两文件合计）、`sha256`（`SHA256("<database.sha256>\n<uploads.sha256>\n")` 成对摘要）、`database`/`uploads` 明细（大小、哈希、文件）、`last_restore`、`last_error`、`updated_at`。失败尝试保留旧 `last_success_at` 和旧的成对信息，只记失败状态/错误；最近演练结果跨夜间备份原样保留。D-51 读取该文件并以 `last_success_at` 超过 25 小时判过期；无标记/无成功时间如实告警，不伪造成功。解析与合并纯函数见 `deploy/prod/backup/backup_lib.py`（`parse_backup_state`、`load_backup_state`、`merge_backup_record`、`merge_restore_result`、`plan_rotation`、`plan_staging_cleanup`）。
+- **每周恢复演练**：`aether-restore-drill.timer` 默认 `OnCalendar=weekly`、`Persistent=true`，对应服务同样配置 `OnFailure`。演练先核对最新完整备份集的 manifest、两文件大小、SHA-256 和成对摘要，再在已运行的 `aether-api` 容器内创建唯一 `aether_restore_verify_<stamp>_<随机>` 临时库，调用既有 `backend/scripts/backup_db.py --verify --verify-url <临时恢复库>`（去密 URL 仅作为参数，密码只走派生的子进程 `PGPASSWORD` 环境），由该模块做新的 custom dump、`pg_restore --clean --if-exists --exit-on-error` 到临时库、全表行数与审计哈希链校验。`finally` 只删除本次创建的临时库（`DROP ... WITH (FORCE)`）和临时 dump，清理失败也记 `failed`；结果写入 `last_restore={result:ok|failed|not_run, checked_at(带 Z), reason, ...}`，不推进 `last_success_at`。即演练证明当前 dump/restore 链路可恢复，同时独立校验最新夜间成品完整性；它不是拿历史夜间 dump 直接回灌。数据库角色需有 `CREATEDB`/建删临时库权限，受限角色应单独授权，不能跳过校验；演练含一次在线 dump 读负载，宜在低峰执行。
+- **失败处置**：先看 `systemctl status` 与 `journalctl -u aether-backup.service -u aether-backup-failure@<实例> --since today`（演练对应 `aether-restore-drill.service`）。若夜间失败，确认原先运行的 API/Worker/Scheduler 已由 `finally` 重启；仍停止时核对后用 `docker start <容器>` 并看健康检查。确认 `backup_state.json` 的 `last_status=failed`/`last_error` 且 `last_success_at` 未推进；查磁盘、Docker/`pg_restore --list`、tar 卷权限及主机锁，不手改 marker 伪装成功。SIGKILL/掉电后先确认无脚本在跑再人工清理超过 24h 的 `.inprogress-*`。演练失败时检查并清理遗留 `aether_restore_verify_*` 临时库与 `/tmp/aether_restore_drill_*.dump`，修复后手工 `systemctl start aether-restore-drill.service`，成功前保持 `failed`/旧成功时间。
+- **加密与异地建议**：备份集为明文数据库业务数据与上传内容。备份根须 root-only（`0700`）并放独立于 uploads 与 `/opt/aether-ops` 源码的持久盘，建议启用主机/LUKS 盘加密；异地/对象存储副本使用独立密钥的客户端加密（如 `age` 或受管 KMS）并在恢复演练中验证解密，密钥不与加密备份同盘、不写入 uploads 卷或仓库。`.env` 与数据库口令单独加密保管，不纳入公开备份。仓库脚本当前只负责本机成对备份/演练，不自动上传异地或加密；由主机运维配置加密/复制，且恢复生产仍须按 §6.3 先停写、先恢复同一集合的 uploads、再恢复数据库并验证后放流量。
+
 ## 7. Harbor 真实模式启用与故障排查
 
 ### 7.1 配置 `.env`（先 simulation，后 harbor）
@@ -591,7 +600,31 @@ $env:OPS_METRICS_TOKEN = "<真实令牌>"
 
 ### 18.4 迁移、模型与回归门禁
 
-- 最新迁移版本 **v32**（`aam_governance_and_dual_control_tables`）继续幂等；ORM `Mapped[...]` 迁移只改类型声明，不改变表名/列约束/索引。启动日志出现 `[MIGRATION] applied vN` 才是实际应用。
+- 最新迁移版本 **v34**：v33 为 ITSM 多阶段审批/执行/复盘/紧急豁免表，v34 为秘钥与证书治理台账；旧 v1..v32 继续幂等。ORM `Mapped[...]` 迁移只改类型声明，不改变表名/列约束/索引。启动日志出现 `[MIGRATION] applied vN` 才是实际应用。
 - 门禁：`pytest tests -q`（含新增拆层 OpenAPI 兼容、Mapped、脚本、KMS/国密测试）、`pytest tests/perf tests/chaos -q`、`ruff check backend tests`、`mypy`（`pyproject.toml` 固定清单，≥25 文件零错误）。
 - 拆层后排障：优先从原兼容门面（`service_portal.service`、`dr_bcm.router`、`obs_collab.router`、`itsm_hub.router`、`infra_ops.router`、`finops.service`、`api.apps`、`visual_pipeline_service`、`registry_service`）定位到子模块；避免直接修改生成/兼容门面造成双份逻辑。
 - 剩余外部依赖（必须真实接入后复测）：KMS/Vault、国密 SM 后端可选库/HSM、LDAP/AD、Harbor、Trivy/external scanner、SIEM Webhook、Prometheus/K8s 发现与 WORM 外部归档；未配置应保持 `unconfigured`，不能写成已验收。
+
+## 19. 平台自监控、到期告警与保留清理（D-51 / D-56）
+
+### 19.1 Platform self-check（scheduler leader-only）
+
+- `scheduler` 在持有 leader 租约时按 `OPS_PLATFORM_SELFCHECK_INTERVAL_SECONDS`（默认 3600 秒）执行自检；热备副本不执行。每次检查：DB `SELECT 1` 往返、已配置 Redis 的 `PING`、上传数据所在文件系统水位（`OPS_PLATFORM_DISK_WARN_PERCENT` 默认 85，使用率达到即失败）、复用 `verify_audit_chain` 的哈希链核验、注入的 leader 租约状态、以及 `backup_state.json` 的最近成功备份年龄（严格超过 25 小时失败；恰好 25 小时仍通过）。
+- 未配置项（无 `OPS_REDIS_URL`、未注入租约状态、尚无备份标记）如实记为 `unconfigured`，不伪造成功；服务不可达、状态损坏/时间戳异常记为 `failed`。快照原子写入上传卷根的 `platform_selfcheck_state.json`（`OPS_UPLOAD_DIR`），与 `backup_state.json` 同卷，供任意 API worker 的 `/metrics` 读取。
+- 平台告警复用现有通知分发与 SSRF/allowlist/超时/响应上限。**仅** `enabled=true` 且 `config.platform_alerts` 显式为 JSON `true` 的渠道会收到平台告警；未配置即不发送。连续失败以 `platform_selfcheck:<probe>` 为 dedup key 只触发一次；恢复时仅向触发阶段实际送达成功的渠道发送 `[已恢复]`（若该渠道当前仍启用且 `config.notify_on_resolve` 不为 `false`）；触发阶段无成功送达则不发恢复通知，与 alert-engine 既有契约一致。
+- `/metrics`（主入口与全部子系统共享 exporter）新增：`aether_platform_selfcheck_up`（最近快照无 failed 且已运行=1）、`aether_audit_chain_ok`、`aether_platform_disk_free_bytes{dir="uploads"}`、`aether_platform_disk_used_percent{dir="uploads"}`、`aether_backup_age_seconds`（无有效备份标记时不输出样本，避免伪造年龄）。`deploy/prometheus-rules.yml` 提供目标 down、自检失败、磁盘水位、审计链破坏、备份超龄的最小规则集；`deploy/prometheus.yml` 与 Prometheus 容器挂载同一规则文件，entrypoint 缺规则文件即失败退出。Prometheus 规则本身只记录 `ALERTS`，通知送达由 leader 自检 + `platform_alerts` 渠道负责。
+- 排障：先看 scheduler 日志 `[SELFCHECK]` 与 `platform_selfcheck_state.json` 各 probe 的 `status/detail`；磁盘水位用 `aether_platform_disk_used_percent`，备份年龄用 `aether_backup_age_seconds`，失败处置见 §6.5。修改渠道 `platform_alerts` 后下一次状态变化/新故障周期才重新触发；不要手工改 `last_success_at` 掩盖失败。
+
+### 19.2 Retention 扩展与证据目录占用
+
+- `OPS_INBOX_RECEIPT_RETENTION_DAYS`（默认 90）只删除超过保留期的 `itsm_inbox_read_receipts` 已读标记；`OPS_PAM_GRANT_RETENTION_DAYS`（默认 90）只删除同时满足“已过期（`expires_at` 早于截止点）且状态为 `expired/rejected/revoked`”的 PAM 授权，`active` 与 `pending` 行永不由此任务删除。两项设为 `0` 分别禁用对应策略；负数/非法值回退默认值。
+- `obs_incident_timeline` 比照系统日志的条数上限策略，保留最新 `OPS_MAX_LOG_ENTRIES` 行；该值 `<=0` 时跳过，不采用“0 条全删”。
+- 已纳链审计行（`entry_hash IS NOT NULL`）继续跳过并记录 `[AUDIT]` 警告；SSH 录像目录与 WORM 合规归档目录不参与任何自动删除，`retention_service` 只读元数据渲染 `aether_dir_bytes{dir="ssh_recordings"|"compliance_archives"}`（字节数、不跟随符号链接）。常规备份/归档/手工清理前后都要核对这两个指标。
+
+### 19.3 证据目录手工清理 runbook（合规证据默认不自动删除）
+
+1. **确认占用与范围**：抓取 `/metrics` 的 `aether_dir_bytes{dir=...}`，并在主机只读核对 `OPS_SSH_RECORDING_DIR`、`OPS_COMPLIANCE_ARCHIVE_DIR` 指向的真实目录。先确认无活跃 SSH 会话正在写入、无归档/下载任务占用；禁止对运行中的服务直接清空数据卷。
+2. **保存与审批**：按组织证据保留期、法务保全/审计调查冻结要求确认对象可清理；为新证据与待清理对象各做一次备份并验证成对恢复演练。清理决定、范围、执行人、复核人和证据摘要写入变更/审计记录，WORM 证据未经正式审批不得删除。
+3. **SSH 录像手工处理**：仅对确认超出保留要求且已归档校验的会话录像，按会话 ID/文件精确列出（不要用宽泛通配符），移入受控隔离/归档目录并核对大小与摘要，确认归档可读后再删除原文件及空会话目录；数据库中的相关业务记录按对应保留策略处理，勿直接改库或删哈希链。
+4. **WORM 合规归档手工处理**：仓库内服务只追加/校验归档，不提供自动删除。仅按正式留存/销毁流程，由存储管理员把不可变归档复制到指定离线 WORM 介质并核验 `manifest.sha256`/摘要，再通过存储层生命周期或备份系统执行到期销毁；不得在原目录改写 zip/manifest，也不得把“移出目录”当作销毁完成。
+5. **复核**：重新抓取 `aether_dir_bytes` 确认下降且未误删保留对象；确认 SSH/合规下载与审计链核验仍正常；若为配合清理而暂停过服务，恢复后核对 scheduler 自检、备份标记和最近一次恢复演练结果。

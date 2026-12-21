@@ -78,7 +78,8 @@ def _http_get_json(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(  # noqa: S310 - scheme is restricted to http/https above
+        # scheme is restricted to http/https above; B310 is a false positive here.
+        with urllib.request.urlopen(  # nosec B310
             request, timeout=_DISCOVERY_HTTP_TIMEOUT_SECONDS, context=ssl_context
         ) as response:
             body = response.read(_DISCOVERY_MAX_RESPONSE_BYTES + 1)

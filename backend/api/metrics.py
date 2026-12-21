@@ -301,7 +301,7 @@ def _compliance_health(db: Session, now: datetime) -> dict[str, Any]:
             .filter(
                 ChangeWindow.enabled.is_(True),
                 ChangeWindow.starts_at <= now,
-                ChangeWindow.ends_at >= now,
+                ChangeWindow.ends_at > now,
             )
             .order_by(ChangeWindow.ends_at.asc(), ChangeWindow.id.asc())
             .limit(1)

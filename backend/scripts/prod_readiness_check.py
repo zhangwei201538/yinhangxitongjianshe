@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -26,6 +27,54 @@ FORMATS = ("json", "markdown")
 READY_STATUSES = frozenset({"pass", "configured"})
 UNRESOLVED_STATUSES = frozenset({"fail", "warn", "unconfigured"})
 STATUS_KEYS = ("pass", "configured", "warn", "fail", "unconfigured")
+DEMO_CHECK_ID = "demo.residue"
+DEMO_UNRESOLVED_STATUSES = frozenset({"warn", "fail", "unconfigured"})
+
+# Tables queried by purge_demo_data.collect_demo_counts. The detection logic itself
+# stays in that module; this list is only a schema preflight so lightweight callers
+# of this readiness script never import SQLAlchemy/models at module import time.
+DEMO_REQUIRED_TABLES = (
+    "server_assets",
+    "notification_channels",
+    "alert_rules",
+    "alert_events",
+    "metric_snapshots",
+    "system_logs",
+    "infra_clusters",
+    "infra_hosts",
+    "infra_host_inspections",
+    "infra_middleware_params",
+    "infra_network_policies",
+    "infra_dr_drills",
+    "obs_alert_rules",
+    "obs_incidents",
+    "obs_incident_responders",
+    "obs_incident_timeline",
+    "obs_log_entries",
+    "obs_oncall_shifts",
+    "obs_routing_rules",
+    "obs_trace_spans",
+    "obs_wiki_docs",
+)
+RENDER_REQUIRED_SERVICES = (
+    "db",
+    "redis",
+    "celery-worker",
+    "scheduler",
+    "aam-portal",
+    "dev-release-hub",
+    "release-audit",
+    "infra-ops",
+    "obs-collab",
+)
+RENDER_SUBSYSTEM_PORTS = {
+    "aam-portal": "127.0.0.1:8181:8000",
+    "dev-release-hub": "127.0.0.1:8182:8000",
+    "release-audit": "127.0.0.1:8183:8000",
+    "infra-ops": "127.0.0.1:8184:8000",
+    "obs-collab": "127.0.0.1:8185:8000",
+}
+_INTERPOLATION = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])(.*))?\}$", re.DOTALL)
 
 
 def _utc_iso(value: datetime) -> str:
@@ -766,6 +815,354 @@ def _worm_check(settings_obj: Any, archive_dir: str | Path | None) -> dict[str, 
 
 
 # ---------------------------------------------------------------------------
+# 5. Demo-data residue (reuses purge_demo_data's exact fixture recognition)
+# ---------------------------------------------------------------------------
+
+
+def _demo_result_from_counts(counts: Mapping[str, Any], *, source: str) -> dict[str, Any]:
+    normalized: dict[str, int] = {}
+    for key, value in counts.items():
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+        if number >= 0:
+            normalized[str(key)] = number
+    nonzero = {key: value for key, value in normalized.items() if value > 0}
+    total = sum(normalized.values())
+    details: dict[str, Any] = {
+        "checked": True,
+        "source": source,
+        "total": total,
+        "counts": normalized,
+        "nonzero_counts": nonzero,
+    }
+    if total > 0:
+        return _check(
+            DEMO_CHECK_ID,
+            "demo",
+            "演示数据残留",
+            "warn",
+            f"检测到 {total} 条演示数据残留（{len(nonzero)} 类识别集）；识别逻辑复用 "
+            "purge_demo_data.collect_demo_counts(include_infra=True, include_obs=True)；"
+            "先备份、dry-run，再在维护窗口精确清理；--strict 下阻断投产。",
+            details,
+        )
+    return _check(
+        DEMO_CHECK_ID,
+        "demo",
+        "演示数据残留",
+        "pass",
+        "未检测到 purge_demo_data 可识别的演示数据残留（核心、infra_ops、obs_collab 识别集均已核验）",
+        details,
+    )
+
+
+def _demo_residue_check(
+    session_factory: Callable[[], Any] | None = None,
+    *,
+    counts: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Report demo leftovers without deleting anything.
+
+    SQLAlchemy, models and purge_demo_data are imported only when a database-backed
+    check actually runs. Compose-only/offline callers therefore stay lightweight.
+    """
+    if counts is not None:
+        return _demo_result_from_counts(counts, source="provided_counts")
+    if session_factory is None:
+        return _check(
+            DEMO_CHECK_ID,
+            "demo",
+            "演示数据残留",
+            "unconfigured",
+            "未连接数据库，演示数据残留未核验（离线 compose 验收不访问生产库；"
+            "请在目标数据库上运行不带 --compose 的检查）",
+            {"checked": False, "source": "none"},
+        )
+    db: Any = None
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        db = session_factory()
+        tables = set(sa_inspect(db.get_bind()).get_table_names())
+        present = [name for name in DEMO_REQUIRED_TABLES if name in tables]
+        missing = [name for name in DEMO_REQUIRED_TABLES if name not in tables]
+        if not present:
+            return _check(
+                DEMO_CHECK_ID,
+                "demo",
+                "演示数据残留",
+                "not_applicable",
+                "检测所需演示数据表均不存在（如仅含审计表的独立测试库），无演示残留可判定；"
+                "生产库应完成全部迁移后再执行本检查",
+                {"checked": False, "present_tables": 0, "missing_tables": missing},
+            )
+        if missing:
+            return _check(
+                DEMO_CHECK_ID,
+                "demo",
+                "演示数据残留",
+                "unconfigured",
+                "演示残留检测所需业务表不完整，未完成核验；缺少：" + ", ".join(missing),
+                {"checked": False, "present_tables": len(present), "missing_tables": missing},
+            )
+        # Lazy import: reuse the exact fixture recognition used by the purge tool.
+        from backend.scripts.purge_demo_data import collect_demo_counts
+
+        found = collect_demo_counts(db, include_infra=True, include_obs=True)
+        result = _demo_result_from_counts(
+            found,
+            source="purge_demo_data.collect_demo_counts(include_infra=True, include_obs=True)",
+        )
+        return result
+    except Exception as exc:
+        return _check(
+            DEMO_CHECK_ID,
+            "demo",
+            "演示数据残留",
+            "fail",
+            f"演示残留检测执行失败：{_exception_summary(exc)}",
+            {"checked": False, "error": _exception_summary(exc)},
+        )
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# 6. Static acceptance of a rendered production compose (offline)
+# ---------------------------------------------------------------------------
+
+
+def _sensitive_key(key: str) -> bool:
+    upper = key.upper()
+    return upper.endswith(
+        ("PASSWORD", "PASS", "PASSWD", "SECRET", "SECRET_KEY", "TOKEN", "DATA_KEY", "DATA_KEYS")
+    ) or upper.startswith("OPS_DATA_KEY")
+
+
+def _sensitive_value_problem(key: str, value: Any) -> str | None:
+    if not _sensitive_key(key):
+        return None
+    if not isinstance(value, str):
+        return f"{key} 必须使用环境变量插值"
+    match = _INTERPOLATION.match(value.strip())
+    if not match:
+        return f"{key} 含硬编码敏感值"
+    _name, operator, argument = match.groups()
+    operator = operator or ""
+    if operator in (":?", "?"):
+        return None
+    if operator in (":-", "-") and (argument or "") == "":
+        return None
+    return f"{key} 含非空敏感默认值或缺少必填标记"
+
+
+def _compose_dependency_problems(services: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
+    for name, service in services.items():
+        if not isinstance(service, Mapping):
+            continue
+        depends = service.get("depends_on")
+        if depends is None:
+            continue
+        if isinstance(depends, Mapping):
+            pairs = list(depends.items())
+        elif isinstance(depends, list):
+            pairs = [(item, None) for item in depends]
+        else:
+            problems.append(f"{name}.depends_on 不是映射或列表")
+            continue
+        for dependency, condition in pairs:
+            target = services.get(dependency)
+            if not isinstance(target, Mapping):
+                problems.append(f"{name} 依赖不存在的服务 {dependency}")
+                continue
+            if isinstance(condition, Mapping) and condition.get("condition") == "service_healthy":
+                healthcheck = target.get("healthcheck")
+                if (
+                    not isinstance(healthcheck, Mapping)
+                    or healthcheck.get("disable") is True
+                    or not healthcheck.get("test")
+                ):
+                    problems.append(f"{name} 依赖 {dependency} service_healthy 但后者没有可用健康探针")
+    return problems
+
+
+def _compose_port_problems(services: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
+    for name, service in services.items():
+        if not isinstance(service, Mapping):
+            continue
+        ports = service.get("ports")
+        if ports is None:
+            continue
+        if not isinstance(ports, list):
+            problems.append(f"{name}.ports 不是列表")
+            continue
+        for entry in ports:
+            if isinstance(entry, str):
+                if not entry.startswith("127.0.0.1:"):
+                    problems.append(f"{name} 发布非回环端口 {entry}")
+            elif isinstance(entry, Mapping):
+                if entry.get("host_ip") != "127.0.0.1":
+                    problems.append(f"{name} 发布端口缺少 host_ip=127.0.0.1：{entry}")
+            else:
+                problems.append(f"{name} 端口声明格式不可判定")
+    return problems
+
+
+def _compose_checks(compose_path: Path) -> list[dict[str, Any]]:
+    path = Path(compose_path)
+    try:
+        import yaml
+
+        raw = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw)
+        if not isinstance(data, Mapping) or not isinstance(data.get("services"), Mapping):
+            raise ValueError("缺少 services 映射")
+    except Exception as exc:
+        return [
+            _check(
+                "compose.load",
+                "compose",
+                "渲染 compose 可加载",
+                "fail",
+                f"无法加载渲染 compose：{_exception_summary(exc)}",
+                {"compose_file": str(path)},
+            )
+        ]
+    services: Mapping[str, Any] = data["services"]
+    checks: list[dict[str, Any]] = []
+    checks.append(
+        _check(
+            "compose.load",
+            "compose",
+            "渲染 compose 可加载",
+            "pass",
+            f"已离线解析渲染 compose，共 {len(services)} 个服务",
+            {"compose_file": str(path), "services": sorted(str(name) for name in services)},
+        )
+    )
+
+    services_text = yaml.safe_dump(dict(services), allow_unicode=True, sort_keys=True)
+    monolith_present = "aether-api" in services or "aether-api" in services_text
+    checks.append(
+        _check(
+            "compose.monolith_absent",
+            "compose",
+            "弃用单体 aether-api 不在新渲染中",
+            "fail" if monolith_present else "pass",
+            "渲染结果仍包含或引用 aether-api；仅 --include-monolith 逃生开关会保留弃用单体，"
+            "不具备新渲染投产验收资格"
+            if monolith_present
+            else "新渲染的 services、depends_on 与环境变量均不含弃用单体 aether-api",
+            {"monolith_present": monolith_present},
+        )
+    )
+
+    missing_services = [name for name in RENDER_REQUIRED_SERVICES if name not in services]
+    checks.append(
+        _check(
+            "compose.required_services",
+            "compose",
+            "渲染必需服务齐全",
+            "fail" if missing_services else "pass",
+            "缺少必需服务：" + ", ".join(missing_services)
+            if missing_services
+            else f"db/redis/celery-worker/scheduler 与五子系统共 {len(RENDER_REQUIRED_SERVICES)} 个服务齐全",
+            {"missing": missing_services, "required": list(RENDER_REQUIRED_SERVICES)},
+        )
+    )
+
+    production_problems: list[str] = []
+    for name, expected_port in RENDER_SUBSYSTEM_PORTS.items():
+        service = services.get(name)
+        if not isinstance(service, Mapping):
+            production_problems.append(f"{name} 缺失")
+            continue
+        env = service.get("environment")
+        if not isinstance(env, Mapping):
+            production_problems.append(f"{name}.environment 缺失")
+            env = {}
+        if str(env.get("OPS_ENV", "")).strip() != "production":
+            production_problems.append(f"{name}.OPS_ENV 不是 production")
+        if str(env.get("OPS_SEED_DEMO", "")).strip().lower() != "false":
+            production_problems.append(f"{name}.OPS_SEED_DEMO 不是 false")
+        if service.get("ports") != [expected_port]:
+            production_problems.append(f"{name}.ports 应为 {expected_port}")
+        if not isinstance(service.get("healthcheck"), Mapping):
+            production_problems.append(f"{name} 缺少健康探针")
+    checks.append(
+        _check(
+            "compose.production_subsystems",
+            "compose",
+            "五子系统生产环境与回环端口",
+            "fail" if production_problems else "pass",
+            "; ".join(production_problems[:12])
+            if production_problems
+            else "五子系统均为 production、OPS_SEED_DEMO=false、回环端口固定且带健康探针",
+            {"problems": production_problems},
+        )
+    )
+
+    port_problems = _compose_port_problems(services)
+    checks.append(
+        _check(
+            "compose.loopback_ports",
+            "compose",
+            "渲染中所有发布端口仅绑定回环",
+            "fail" if port_problems else "pass",
+            "; ".join(port_problems[:12]) if port_problems else "全部发布端口均绑定 127.0.0.1",
+            {"problems": port_problems},
+        )
+    )
+
+    secret_problems: list[str] = []
+    for name, service in services.items():
+        if not isinstance(service, Mapping):
+            continue
+        env = service.get("environment")
+        if not isinstance(env, Mapping):
+            continue
+        for key, value in env.items():
+            problem = _sensitive_value_problem(str(key), value)
+            if problem:
+                secret_problems.append(f"{name}.{problem}")
+    checks.append(
+        _check(
+            "compose.secret_hygiene",
+            "compose",
+            "渲染敏感配置不含硬编码默认值",
+            "fail" if secret_problems else "pass",
+            "; ".join(secret_problems[:12])
+            if secret_problems
+            else "敏感环境变量全部使用必填插值或显式空默认，未嵌入明文口令",
+            {"problems": secret_problems},
+        )
+    )
+
+    dependency_problems = _compose_dependency_problems(services)
+    checks.append(
+        _check(
+            "compose.dependencies",
+            "compose",
+            "渲染服务依赖图可解析",
+            "fail" if dependency_problems else "pass",
+            "; ".join(dependency_problems[:12])
+            if dependency_problems
+            else "depends_on 均指向现存服务，service_healthy 目标均有健康探针",
+            {"problems": dependency_problems},
+        )
+    )
+    return checks
+
+
+# ---------------------------------------------------------------------------
 # Report assembly and renderers
 # ---------------------------------------------------------------------------
 
@@ -799,6 +1196,43 @@ def _load_security_statuses(
     return cipher, secret, cipher_error, secret_error
 
 
+def _assemble_report(
+    checks: Sequence[dict[str, Any]],
+    demo: Mapping[str, Any],
+    *,
+    environment: str,
+    strict: bool,
+    now: datetime | None,
+    scope: str,
+    compose_file: str | None = None,
+) -> dict[str, Any]:
+    counts = {key: 0 for key in STATUS_KEYS}
+    for check in checks:
+        counts[check["status"]] = counts.get(check["status"], 0) + 1
+    unresolved = [check["id"] for check in checks if check["status"] in UNRESOLVED_STATUSES]
+    if demo.get("status") in DEMO_UNRESOLVED_STATUSES:
+        unresolved.append(str(demo.get("id") or DEMO_CHECK_ID))
+    ready = not unresolved
+    overall = "pass" if ready else ("fail" if counts["fail"] or demo.get("status") == "fail" else "warn")
+    report: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "tool": "prod_readiness_check",
+        "generated_at": _utc_iso(now or datetime.now(UTC)),
+        "environment": environment,
+        "scope": scope,
+        "strict": bool(strict),
+        "ready": ready,
+        "overall_status": overall,
+        "summary": {"total": len(checks), **counts},
+        "unresolved": unresolved,
+        "checks": checks,
+        "demo_residue": dict(demo),
+    }
+    if compose_file is not None:
+        report["compose_file"] = compose_file
+    return report
+
+
 def evaluate_readiness(
     settings_obj: Any | None = None,
     *,
@@ -809,8 +1243,30 @@ def evaluate_readiness(
     secret_status: Mapping[str, Any] | None = None,
     ldap_dependency_available: bool | None = None,
     now: datetime | None = None,
+    compose_path: str | Path | None = None,
+    demo_counts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a serializable readiness report without contacting external services."""
+    """Build a serializable readiness report without contacting external services.
+
+    Without ``compose_path`` this is the production-host readiness report (runtime
+    settings, DB audit chain, WORM and demo residue). With ``compose_path`` it is an
+    offline rendered-compose acceptance report: only static compose checks and demo
+    residue inspection (when a session factory or counts are supplied) run.
+    """
+    if compose_path is not None:
+        compose = Path(compose_path)
+        checks = _compose_checks(compose)
+        demo = _demo_residue_check(session_factory, counts=demo_counts)
+        return _assemble_report(
+            checks,
+            demo,
+            environment="",
+            strict=strict,
+            now=now,
+            scope="rendered-compose",
+            compose_file=str(compose),
+        )
+
     current = settings_obj if settings_obj is not None else settings
     if session_factory is None:
         from backend.core.database import SessionLocal
@@ -833,24 +1289,15 @@ def evaluate_readiness(
             _worm_check(current, archive_dir),
         ]
     )
-    counts = {key: 0 for key in STATUS_KEYS}
-    for check in checks:
-        counts[check["status"]] = counts.get(check["status"], 0) + 1
-    unresolved = [check["id"] for check in checks if check["status"] in UNRESOLVED_STATUSES]
-    ready = not unresolved
-    overall = "pass" if ready else ("fail" if counts["fail"] else "warn")
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "tool": "prod_readiness_check",
-        "generated_at": _utc_iso(now or datetime.now(UTC)),
-        "environment": str(getattr(current, "ENVIRONMENT", "") or ""),
-        "strict": bool(strict),
-        "ready": ready,
-        "overall_status": overall,
-        "summary": {"total": len(checks), **counts},
-        "unresolved": unresolved,
-        "checks": checks,
-    }
+    demo = _demo_residue_check(session_factory, counts=demo_counts)
+    return _assemble_report(
+        checks,
+        demo,
+        environment=str(getattr(current, "ENVIRONMENT", "") or ""),
+        strict=strict,
+        now=now,
+        scope="production",
+    )
 
 
 # Friendly alias for callers that treat the script as a gate function.
@@ -870,15 +1317,21 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     checks = report.get("checks", [])
     overall_labels = {"pass": "通过", "warn": "存在未就绪项", "fail": "存在阻断项"}
     overall = str(report.get("overall_status", "warn"))
+    scope_note = (
+        "本报告仅对渲染 compose 做离线静态验收；未显式连接数据库时演示残留如实标记为 unconfigured。"
+        if report.get("scope") == "rendered-compose"
+        else "外部基础设施仅核验配置/插件契约状态，不联网探活，也不把未接入项计为通过。"
+    )
     lines = [
         "# 银行业投产前安全与合规就绪报告",
         "",
         f"- 生成时间（UTC）：{report.get('generated_at', '')}",
         f"- 环境：{report.get('environment', '')}",
+        f"- 验收范围：{report.get('scope', 'production')}",
         f"- 总体状态：**{overall}（{overall_labels.get(overall, overall)}）**",
         f"- 达到投产就绪：**{'true' if report.get('ready') else 'false'}**",
         f"- 严格模式：{'true' if report.get('strict') else 'false'}",
-        "- 说明：外部基础设施仅核验配置/插件契约状态，不联网探活，也不把未接入项计为通过。",
+        f"- 说明：{scope_note}",
         "",
         "## 汇总",
         "",
@@ -903,6 +1356,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "database": "数据库",
         "audit": "审计链",
         "worm": "WORM 归档",
+        "compose": "渲染编排",
     }
     for check in checks:
         lines.append(
@@ -913,6 +1367,26 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 message=_md_cell(check.get("message", "")),
             )
         )
+    demo = report.get("demo_residue")
+    if isinstance(demo, Mapping):
+        demo_details = demo.get("details")
+        details_map = demo_details if isinstance(demo_details, Mapping) else {}
+        lines.extend(
+            [
+                "",
+                "## 演示数据残留",
+                "",
+                f"- 状态：**{_md_cell(demo.get('status', ''))}**",
+                f"- 说明：{_md_cell(demo.get('message', ''))}",
+            ]
+        )
+        if demo.get("status") in {"pass", "warn"}:
+            lines.append(f"- 识别总数：{_md_cell(details_map.get('total', 0))}")
+        nonzero = details_map.get("nonzero_counts")
+        if isinstance(nonzero, Mapping) and nonzero:
+            lines.extend(["", "| 识别集 | 残留条数 |", "|---|---:|"])
+            for key, value in nonzero.items():
+                lines.append(f"| {_md_cell(key)} | {_md_cell(value)} |")
     unresolved = report.get("unresolved", [])
     lines.extend(["", "## 未就绪项", ""])
     if unresolved:
@@ -940,6 +1414,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="严格退出码：只要存在 fail/warn/unconfigured 或未配置项即返回 1",
     )
+    parser.add_argument(
+        "--compose",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="对渲染后的生产 compose 做离线静态验收（跳过主机运行时检查；未显式注入数据库时不连接数据库）",
+    )
     return parser
 
 
@@ -952,6 +1433,7 @@ def main(
     cipher_status: Mapping[str, Any] | None = None,
     secret_status: Mapping[str, Any] | None = None,
     ldap_dependency_available: bool | None = None,
+    demo_counts: Mapping[str, Any] | None = None,
 ) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     report = evaluate_readiness(
@@ -962,11 +1444,13 @@ def main(
         cipher_status=cipher_status,
         secret_status=secret_status,
         ldap_dependency_available=ldap_dependency_available,
+        compose_path=args.compose,
+        demo_counts=demo_counts,
     )
     print(render_report(report, args.format))
     if args.strict:
         return 0 if report["ready"] else 1
-    return 1 if int(report["summary"]["fail"]) > 0 else 0
+    return 1 if int(report["summary"]["fail"]) > 0 or report["demo_residue"]["status"] == "fail" else 0
 
 
 if __name__ == "__main__":

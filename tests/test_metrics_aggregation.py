@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 
+from backend.api import metrics as metrics_module
 from backend.api.metrics import router as metrics_router
 from backend.core.security import hash_password
 from backend.core.time_utils import utc_now
@@ -83,10 +84,14 @@ def test_metrics_empty_database_is_explicit_and_requires_auth(isolated_api_facto
         assert client.get("/api/v1/metrics/release-journey", headers=headers).json() == {"items": []}
 
 
-def test_executive_metrics_compute_dora_trend_and_compliance(isolated_api_factory):
+def test_executive_metrics_compute_dora_trend_and_compliance(isolated_api_factory, monkeypatch):
     app_obj, session_local = isolated_api_factory(metrics_router)
     _seed_admin(session_local)
-    now = utc_now()
+    # Thursday: the previous-day deployment stays inside the current ISO week even
+    # on Mondays. Using the real wall clock made this test fail every Monday before
+    # the first deployment of the new week.
+    now = datetime(2026, 12, 17, 12, 0, 0)
+    monkeypatch.setattr(metrics_module, "utc_now", lambda: now)
     db = session_local()
     try:
         approval_success = ReleaseProductionApproval(

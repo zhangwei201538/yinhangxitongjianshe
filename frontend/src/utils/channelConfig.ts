@@ -11,6 +11,9 @@ export interface ChannelFormValues {
   sender: string
   username: string
   password: string
+  provider?: string
+  phone?: string
+  template?: string
 }
 
 export type ChannelConfigErrors = Record<string, string>
@@ -51,8 +54,15 @@ export function buildChannelConfig(
     return config
   }
 
+  if (channelType === 'sms') {
+    config.provider = (form.provider ?? '').trim()
+    config.phone = (form.phone ?? '').trim()
+    config.template = (form.template ?? '').trim()
+    return config
+  }
+
   config.webhook_url = form.webhook_url.trim()
-  if (channelType === 'dingtalk') {
+  if (channelType === 'dingtalk' || channelType === 'feishu') {
     config.secret = form.secret
   }
   return config
@@ -75,6 +85,17 @@ export function validateChannelForm(
       recipients.length > 0 && recipients.every(isValidEmail) ? '' : '请输入至少一个合法收件人邮箱（逗号分隔）'
     const sender = form.sender.trim()
     errors.sender = !sender || isValidEmail(sender) ? '' : '发件人必须是合法邮箱'
+    return errors
+  }
+
+  if (channelType === 'sms') {
+    const provider = (form.provider ?? '').trim()
+    const phone = (form.phone ?? '').trim()
+    const template = (form.template ?? '').trim()
+    const phoneMasked = editing && phone === CHANNEL_MASK
+    errors.provider = provider ? '' : '请输入短信服务商 (provider)'
+    errors.phone = phoneMasked || /^\+?\d{6,20}$/.test(phone) ? '' : '请输入合法手机号（支持国际区号，6-20位数字）'
+    errors.template = template ? '' : '请输入短信模板 ID/名称'
     return errors
   }
 

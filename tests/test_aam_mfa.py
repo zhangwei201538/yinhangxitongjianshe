@@ -300,10 +300,29 @@ def test_console_login_sso_cookie_does_not_bypass_enrolled_mfa():
         assert verify_r.status_code == 200
         client.cookies.clear()
 
-        # Password-only console login creates the aam_sso cookie with mfa_verified=False.
+        # A-43: password-only console login is now rejected for enrolled MFA users (no unverified aam_sso cookie).
         console = client.post("/api/v1/auth/login", json={"username": uname, "password": USER_PASS})
-        assert console.status_code == 200
-        assert "aam_sso" in client.cookies
+        assert console.status_code == 401
+        assert "aam_sso" not in client.cookies
+
+        # Even if an unverified aam_sso cookie exists (e.g. minted before MFA enrollment),
+        # /oauth/authorize must still refuse to auto-issue an authorization code without TOTP.
+        from types import SimpleNamespace
+
+        from backend.aam_portal import sso as aam_sso
+
+        db = SessionLocal()
+        try:
+            from backend.models.models import User
+
+            u_row = db.query(User).filter(User.username == uname).first()
+            assert u_row is not None
+            fake_req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={"user-agent": "pytest"})
+            cookie_val, _ = aam_sso.create_sso_session(db, u_row, fake_req, mfa_verified=False)
+            db.commit()
+        finally:
+            db.close()
+        client.cookies.set(aam_sso.SSO_COOKIE_NAME, cookie_val)
 
         verifier = secrets.token_urlsafe(32)
         params = {

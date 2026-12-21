@@ -291,7 +291,12 @@ def _viewer_mutation_allowed(path: str) -> bool:
         "/api/v1/auth/download-ticket",
     }:
         return True
-    return path.startswith("/api/v1/pam/sessions/") and path.endswith("/terminate")
+    if path.startswith("/api/v1/pam/sessions/") and path.endswith("/terminate"):
+        return True
+    # D-52: read-only liveness verification is a POST (it records a verify event),
+    # but it never accepts credential material. The route itself restricts this to
+    # admin/sec_admin; sec_admin stays read-only for every other non-GET endpoint.
+    return path.startswith("/api/v1/secrets/assets/") and path.endswith("/verify")
 
 
 def _download_ticket_key(raw_ticket: str) -> str:

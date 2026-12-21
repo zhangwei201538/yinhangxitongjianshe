@@ -34,8 +34,8 @@ jobs:
       - name: Run Ruff
         run: ruff check backend tests
       - name: Run Bandit SAST (medium+ severity, high confidence)
-        # legacy/aam_portal is owned by Aether (A-13..A-18); the DSH scope is scanned here.
-        run: bandit -q -r backend -x backend/aam_portal -ll -iii
+        # backend/aam_portal is Bandit-clean since round 5 (A-44); the -x exemption is removed.
+        run: bandit -q -r backend -ll -iii
       - name: Run mypy (configured module list in pyproject.toml)
         # Full-tree `mypy backend` is blocked by legacy Column(...) ORM typing in
         # backend/models/**. The gate expands as models migrate to Mapped[...].

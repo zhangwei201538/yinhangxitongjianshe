@@ -5,15 +5,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import VariableManagerPanel from '@/components/VariableManagerPanel.vue'
 import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
 import AppCenterView from '@/views/AppCenterView.vue'
-import CmdbView from '@/views/CmdbView.vue'
 import DevReleaseHubView from '@/views/DevReleaseHubView.vue'
 import ImageRegistryView from '@/views/ImageRegistryView.vue'
 import * as bankApi from '@/api/bankPlatform'
-import { api } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useAppContextStore } from '@/stores/appContext'
-import { useCmdbStore } from '@/stores/cmdb'
-import type { Asset, User } from '@/api/types'
+import type { User } from '@/api/types'
 
 const mockPush = vi.fn()
 
@@ -103,36 +100,6 @@ const mockVariables: bankApi.AppVariableItem[] = [
     updated_by: 'ops_bob',
     created_at: '2026-05-01T00:00:00Z',
     updated_at: '2026-05-01T00:00:00Z',
-  },
-]
-
-const mockAssets: Asset[] = [
-  {
-    id: 1,
-    hostname: 'pay-node-01',
-    ip: '10.20.1.10',
-    port: 22,
-    ssh_user: 'ops',
-    auth_type: 'simulated',
-    group_name: '支付核心组',
-    region: '上海同城',
-    os_info: 'Kylin V10',
-    cpu_cores: 16,
-    memory_gb: 64,
-    disk_gb: 500,
-    tags: ['prod', 'payment'],
-    status: 'online',
-    cpu_usage: 21,
-    mem_usage: 48,
-    disk_usage: 35,
-    disk_io_mbps: 12,
-    net_in_kbps: 120,
-    net_out_kbps: 95,
-    load_avg: 0.45,
-    services: { tongweb: 'up' },
-    description: '支付应用主机 1',
-    last_heartbeat: '2026-05-01T10:00:00Z',
-    created_at: '2026-01-01T00:00:00Z',
   },
 ]
 
@@ -495,114 +462,6 @@ describe('Task 8 Frontend Business Domains', () => {
         ]),
       }),
     )
-
-    wrapper.unmount()
-  })
-
-  it('CmdbView "+ 新增应用" modal calls bankApi.createApp and triggers appContextStore.refreshApps()', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const auth = useAuthStore()
-    auth.user = adminUser
-    const appContext = useAppContextStore()
-    const cmdb = useCmdbStore()
-    cmdb.allAssets = mockAssets
-    cmdb.assetsLoaded = true
-    cmdb.meta = { groups: ['支付核心组'], regions: ['上海同城'], tags: ['prod'] }
-    cmdb.metaLoaded = true
-
-    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path.startsWith('/cmdb/assets')) {
-        return { items: mockAssets, page: 1, page_size: 20, total: 1 }
-      }
-      if (path === '/cmdb/meta') {
-        return cmdb.meta
-      }
-      return []
-    })
-
-    const createdApp: bankApi.BankApplication = {
-      id: 205,
-      code: 'pay-core',
-      name: '核心支付系统',
-      department: '支付科技部',
-      tier: 'tier1',
-      owner_user_id: 1,
-      owner_username: 'admin',
-      status: 'active',
-      description: '核心支付清结算系统',
-      dev_registry: 'harbor-dev.bank.internal/pay-core',
-      preprod_registry: 'harbor-pre.bank.internal/pay-core',
-      prod_registry: 'harbor-prod.bank.internal/pay-core',
-      architecture_type: 'mermaid',
-      architecture_mermaid: '',
-      architecture_image_url: '',
-      created_by: 'admin',
-      created_at: '2026-05-01T10:00:00Z',
-      updated_at: '2026-05-01T10:00:00Z',
-      my_roles: ['admin'],
-      my_envs: ['dev', 'preprod', 'prod'],
-    }
-
-    const createAppSpy = vi.spyOn(bankApi, 'createApp').mockResolvedValue(createdApp)
-    const listMyAppsSpy = vi.spyOn(bankApi, 'listMyApps').mockResolvedValue([createdApp])
-    const refreshSpy = vi.spyOn(appContext, 'refreshApps')
-
-    const wrapper = mount(CmdbView, {
-      attachTo: document.body,
-      global: { plugins: [pinia] },
-    })
-    await flushPromises()
-
-    // Click "+ 新增应用" in CMDB top bar
-    await wrapper.get('[data-testid="cmdb-add-app-btn"]').trigger('click')
-    await flushPromises()
-
-    const modal = document.body.querySelector('[data-testid="create-app-modal"]')
-    expect(modal, 'create app modal should open in body').not.toBeNull()
-
-    const setField = (selector: string, value: string) => {
-      const el = document.body.querySelector<HTMLInputElement | HTMLSelectElement>(selector)
-      expect(el, `missing field ${selector}`).not.toBeNull()
-      el!.value = value
-      el!.dispatchEvent(new Event('input', { bubbles: true }))
-      el!.dispatchEvent(new Event('change', { bubbles: true }))
-    }
-
-    setField('[data-testid="app-code-input"]', 'pay-core')
-    setField('[data-testid="app-name-input"]', '核心支付系统')
-    setField('[data-testid="app-dept-input"]', '支付科技部')
-    setField('[data-testid="app-tier-select"]', 'tier1')
-    setField('[data-testid="app-dev-registry-input"]', 'harbor-dev.bank.internal/pay-core')
-    setField('[data-testid="app-preprod-registry-input"]', 'harbor-pre.bank.internal/pay-core')
-    setField('[data-testid="app-prod-registry-input"]', 'harbor-prod.bank.internal/pay-core')
-
-    const serverCheckbox = document.body.querySelector<HTMLInputElement>('[data-testid="app-server-checkbox-1"]')
-    expect(serverCheckbox).not.toBeNull()
-    serverCheckbox!.checked = true
-    serverCheckbox!.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushPromises()
-
-    const submitBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="app-create-submit-btn"]')
-    submitBtn!.click()
-    await flushPromises()
-
-    expect(createAppSpy).toHaveBeenCalledTimes(1)
-    expect(createAppSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        code: 'pay-core',
-        name: '核心支付系统',
-        department: '支付科技部',
-        tier: 'tier1',
-        dev_registry: 'harbor-dev.bank.internal/pay-core',
-        preprod_registry: 'harbor-pre.bank.internal/pay-core',
-        prod_registry: 'harbor-prod.bank.internal/pay-core',
-        servers: expect.arrayContaining([expect.objectContaining({ server_id: 1 })]),
-      }),
-    )
-    expect(refreshSpy).toHaveBeenCalledTimes(1)
-    expect(listMyAppsSpy).toHaveBeenCalled()
-    expect(appContext.authorizedApps.some((a) => a.code === 'pay-core')).toBe(true)
 
     wrapper.unmount()
   })

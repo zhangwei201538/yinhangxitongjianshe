@@ -1,5 +1,4 @@
 """Change request, CAB approval, PVT closure, rollback and freeze-gate routes."""
-import hashlib
 import json
 import secrets
 from datetime import datetime
@@ -7,23 +6,32 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
 from backend.core.time_utils import utc_now
-from backend.itsm_hub.models import ChangeApproval, ChangeRequest
+from backend.itsm_hub.models import ChangeApproval, ChangeRequest, EmergencyExemption
+from backend.itsm_hub.routes.change_center import (
+    _claim_legacy_decision,
+    _compute_change_metrics,
+    _validate_change_fields,
+)
 from backend.itsm_hub.routes.common import (
     CHANGE_STATUSES,
     CHANGE_TYPES,
     TIER_LABELS,
+    _approval_gate_satisfied,
     _as_naive_utc,
     _audit_failure,
+    _change_requires_post_review,
     _commit_audit,
     _get_change,
     _is_frozen,
     _loads,
     _normalize_tier,
+    _post_review_exists,
     _resolve_application,
     _serialize_change,
     _StrictRequest,
@@ -91,42 +99,6 @@ class RollbackIn(_StrictRequest):
     __module__ = "backend.itsm_hub.router"
 
     reason: str = Field(..., min_length=1, max_length=4000)
-
-
-def _validate_change_fields(db: Session, row: ChangeRequest) -> None:
-    if row.change_type not in CHANGE_TYPES:
-        raise HTTPException(status_code=400, detail="变更类型只能是 standard / major / emergency")
-    if not row.title.strip():
-        raise HTTPException(status_code=400, detail="变更标题不能为空")
-    if row.planned_start and row.planned_end and row.planned_end <= row.planned_start:
-        raise HTTPException(status_code=400, detail="计划结束时间必须晚于计划开始时间")
-    dual = row.change_type == "major" or row.system_tier == "A"
-    if dual and not row.rollback_plan.strip():
-        raise HTTPException(status_code=400, detail="重大或核心系统变更必须填写可执行的回退/回滚方案")
-    required = 2 if dual else 1
-    applicant = row.applicant
-    approvers = list(dict.fromkeys(str(x).strip() for x in _loads(row.cab_approvers_json, []) if str(x).strip()))
-    if len(approvers) < required:
-        # For ordinary changes without an explicit list, all other active admins are eligible CAB members.
-        if not approvers and not dual:
-            admins = (
-                db.query(User.username)
-                .filter(User.role == "admin", User.is_active == True, User.username != applicant)  # noqa: E712
-                .order_by(User.id.asc())
-                .all()
-            )
-            approvers = [name for (name,) in admins][:1]
-        else:
-            raise HTTPException(status_code=400, detail=f"该变更需要至少 {required} 名不同的 CAB 审批人（双人会签）")
-    eligible = [name for name in approvers if name != applicant]
-    if len(eligible) < required:
-        raise HTTPException(
-            status_code=400,
-            detail=f"强制职责分离：申请人不能作为会签人，至少需要 {required} 名其他 CAB 审批人",
-        )
-    row.cab_approvers_json = json.dumps(approvers, ensure_ascii=False)
-    row.dual_approval_required = dual
-    row.required_approvals = required
 
 
 @router.post("/changes", status_code=201)
@@ -208,6 +180,14 @@ def list_changes(
         query = query.filter(ChangeRequest.change_type == change_type)
     rows = query.order_by(ChangeRequest.id.desc()).limit(limit).all()
     return {"items": [_serialize_change(row) for row in rows], "total": len(rows)}
+
+
+@router.get("/changes/metrics")
+def get_change_metrics(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    return _compute_change_metrics(db)
 
 
 @router.get("/changes/{change_id}")
@@ -314,7 +294,19 @@ def submit_change(
         raise
     now = utc_now()
     if _is_frozen(db, now):
-        if row.change_type != "emergency" or not row.emergency_exemption_no.strip():
+        exemptions = (
+            db.query(EmergencyExemption).filter(EmergencyExemption.ticket_id == row.id).all()
+        )
+        if exemptions:
+            # Formal exemptions are time-bounded; an expired one never falls back to the
+            # legacy manual exemption number stored on the change.
+            exempted = any(
+                item.status == "active" and item.expires_at is not None and item.expires_at > now
+                for item in exemptions
+            )
+        else:
+            exempted = bool(row.emergency_exemption_no.strip())
+        if row.change_type != "emergency" or not exempted:
             _audit_failure(
                 db, user, request, "CHANGE_FREEZE_BLOCKED", row.change_no,
                 "封网期内仅允许带豁免批复的紧急变更",
@@ -323,13 +315,25 @@ def submit_change(
     else:
         # An exemption only matters during a freeze; keep it visible for audit but do not require it.
         pass
-    row.approvals.clear()
-    db.flush()
-    for level, approver in enumerate(_loads(row.cab_approvers_json, []), start=1):
-        row.approvals.append(ChangeApproval(change_id=row.id, approver=approver, level=level, decision="pending"))
+    staged = (row.approval_mode or "legacy") == "staged"
+    if not staged:
+        row.approvals.clear()
+        db.flush()
+        for level, approver in enumerate(_loads(row.cab_approvers_json, []), start=1):
+            row.approvals.append(
+                ChangeApproval(
+                    change_id=row.id,
+                    approver=approver,
+                    level=level,
+                    stage=str(level),
+                    required_role="admin",
+                    decision="pending",
+                )
+            )
     row.status = "pending_cab"
     row.submitted_at = now
     row.updated_at = now
+    approvers_text = ",".join(_loads(row.cab_approvers_json, [])) or "见审批阶段"
     _commit_audit(
         db,
         user=user,
@@ -337,8 +341,8 @@ def submit_change(
         action="CHANGE_SUBMIT",
         target=row.change_no,
         detail=(
-            f"提交 CAB 审批：类型={row.change_type}，等级={row.system_tier}，"
-            f"要求会签数={row.required_approvals}，审批人={','.join(_loads(row.cab_approvers_json, []))}"
+            f"提交 CAB 审批：类型={row.change_type}，等级={row.system_tier}，模式={'staged' if staged else 'legacy'}，"
+            f"要求通过数={row.required_approvals}，审批人={approvers_text}"
         ),
         app_id=row.application_id,
     )
@@ -362,6 +366,9 @@ def approve_change(
     if row.status != "pending_cab":
         _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", row.change_no, f"非法状态 {row.status}")
         raise HTTPException(status_code=409, detail="仅待 CAB 审批的变更单可以审批")
+    if (row.approval_mode or "legacy") == "staged":
+        _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", row.change_no, "多阶段审批必须调用 decide 端点")
+        raise HTTPException(status_code=409, detail="该变更已配置多阶段审批，请使用阶段决策接口")
     if user.username == row.applicant:
         _audit_failure(db, user, request, "CHANGE_SOD_DENIED", row.change_no, "申请人不得审批本人提交的变更")
         raise HTTPException(status_code=403, detail="职责分离：审批人必须不同于申请人")
@@ -384,44 +391,49 @@ def approve_change(
             required=True,
         )
     except DualControlError as exc:
-        _audit_failure(
-            db,
-            user,
-            request,
-            "CHANGE_APPROVE_DENIED",
-            row.change_no,
-            f"{exc.code}: {exc}",
-        )
+        _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", row.change_no, f"{exc.code}: {exc}")
         raise HTTPException(
             status_code=exc.http_status,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
     now = utc_now()
-    approval.decision = "approved"
-    approval.comment = payload.comment.strip()
-    approval.decided_at = now
-    approval.aam_verified = True
-    if payload.approval_token:
-        # Only a non-reversible reference is retained; a raw reusable token never enters audit/DB.
-        approval.approval_token = "sha256:" + hashlib.sha256(payload.approval_token.encode("utf-8")).hexdigest()
-    approved_count = sum(1 for a in row.approvals if a.decision == "approved")
+    change_id_value, change_no = row.id, row.change_no
+    approval_id = approval.id
+    username = user.username
+    comment = payload.comment.strip()
+    app_id = row.application_id
+    # Close the read snapshot before the conditional claim (PostgreSQL row lock, SQLite writer).
+    db.rollback()
+    claimed, reason = _claim_legacy_decision(
+        db, change_id=change_id_value, approval_id=approval_id, username=username,
+        decision="approved", comment=comment, now=now,
+        approval_token=payload.approval_token,
+    )
+    if not claimed:
+        _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", change_no, reason)
+        raise HTTPException(status_code=409, detail=reason)
+    approved_count = (
+        db.query(func.count(ChangeApproval.id))
+        .filter(ChangeApproval.change_id == change_id_value, ChangeApproval.decision == "approved")
+        .scalar()
+        or 0
+    )
     if approved_count >= int(row.required_approvals or 1):
-        row.status = "approved"
-    row.updated_at = now
+        db.execute(
+            update(ChangeRequest)
+            .where(ChangeRequest.id == change_id_value, ChangeRequest.status == "pending_cab")
+            .values(status="approved", updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
     _commit_audit(
-        db,
-        user=user,
-        request=request,
-        action="CHANGE_CAB_APPROVE",
-        target=row.change_no,
+        db, user=user, request=request, action="CHANGE_CAB_APPROVE", target=change_no,
         detail=(
-            f"CAB 会签通过 ({approved_count}/{row.required_approvals})；意见={approval.comment}"
+            f"CAB 会签通过 ({approved_count}/{row.required_approvals})；意见={comment}"
             f"；dual_ticket={decision.get('ticket_id', '')}"
         ),
-        app_id=row.application_id,
+        app_id=app_id,
     )
-    db.refresh(row)
-    return {"item": _serialize_change(row)}
+    return {"item": _serialize_change(_get_change(db, change_id_value))}
 
 
 @router.post("/changes/{change_id}/reject")
@@ -435,6 +447,9 @@ def reject_change(
     row = _get_change(db, change_id)
     if row.status != "pending_cab":
         raise HTTPException(status_code=409, detail="仅待 CAB 审批的变更单可以驳回")
+    if (row.approval_mode or "legacy") == "staged":
+        _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", row.change_no, "多阶段审批必须调用 decide 端点")
+        raise HTTPException(status_code=409, detail="该变更已配置多阶段审批，请使用阶段决策接口")
     if user.username == row.applicant:
         _audit_failure(db, user, request, "CHANGE_SOD_DENIED", row.change_no, "申请人不得处理本人变更审批")
         raise HTTPException(status_code=403, detail="职责分离：审批人必须不同于申请人")
@@ -442,22 +457,31 @@ def reject_change(
     if approval is None:
         raise HTTPException(status_code=403, detail="当前用户不在本变更单待会签人列表")
     now = utc_now()
-    approval.decision = "rejected"
-    approval.comment = payload.comment.strip()
-    approval.decided_at = now
-    row.status = "rejected"
-    row.updated_at = now
-    _commit_audit(
-        db,
-        user=user,
-        request=request,
-        action="CHANGE_CAB_REJECT",
-        target=row.change_no,
-        detail=f"CAB 驳回；意见={approval.comment}",
-        app_id=row.application_id,
+    change_id_value, change_no = row.id, row.change_no
+    approval_id = approval.id
+    username = user.username
+    comment = payload.comment.strip()
+    app_id = row.application_id
+    db.rollback()
+    claimed, reason = _claim_legacy_decision(
+        db, change_id=change_id_value, approval_id=approval_id, username=username,
+        decision="rejected", comment=comment, now=now,
     )
-    db.refresh(row)
-    return {"item": _serialize_change(row)}
+    if not claimed:
+        _audit_failure(db, user, request, "CHANGE_APPROVE_DENIED", change_no, reason)
+        raise HTTPException(status_code=409, detail=reason)
+    db.execute(
+        update(ChangeRequest)
+        .where(ChangeRequest.id == change_id_value, ChangeRequest.status == "pending_cab")
+        .values(status="rejected", updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    _commit_audit(
+        db, user=user, request=request, action="CHANGE_CAB_REJECT", target=change_no,
+        detail=f"CAB 驳回；意见={comment}",
+        app_id=app_id,
+    )
+    return {"item": _serialize_change(_get_change(db, change_id_value))}
 
 
 @router.post("/changes/{change_id}/execute")
@@ -471,6 +495,11 @@ def execute_change(
     if row.status != "approved":
         _audit_failure(db, user, request, "CHANGE_EXECUTE_DENIED", row.change_no, f"非法状态 {row.status}")
         raise HTTPException(status_code=409, detail="仅审批通过的变更单可以进入实施阶段")
+    if not _approval_gate_satisfied(db, row):
+        _audit_failure(
+            db, user, request, "CHANGE_EXECUTE_DENIED", row.change_no, "全部必需审批阶段尚未通过"
+        )
+        raise HTTPException(status_code=409, detail="全部必需审批阶段通过后才能进入实施阶段")
     _transition(db, row, {"approved"}, "executing")
     _commit_audit(
         db, user=user, request=request, action="CHANGE_EXECUTE", target=row.change_no,
@@ -522,6 +551,12 @@ def verify_pvt(
     row.pvt_verified_by = user.username
     row.pvt_verified_at = now
     if result == "passed":
+        if _change_requires_post_review(db, row) and not _post_review_exists(db, row.id):
+            _audit_failure(
+                db, user, request, "ITSM_POST_REVIEW_REQUIRED", row.change_no,
+                "失败、回滚或紧急豁免变更未完成复盘，禁止关闭",
+            )
+            raise HTTPException(status_code=409, detail="失败、回滚或紧急豁免变更必须先完成复盘，才能关闭")
         row.status = "closed"
         row.closed_at = now
     row.updated_at = now
@@ -551,7 +586,8 @@ def rollback_change(
     row.status = "rolled_back"
     row.pvt_result = "rolled_back"
     row.pvt_summary = payload.reason.strip()
-    row.closed_at = now
+    # Rollback is a failure outcome, not a closure; closure requires post-review.
+    row.closed_at = None
     row.updated_at = now
     _commit_audit(
         db, user=user, request=request, action="CHANGE_ROLLBACK", target=row.change_no,

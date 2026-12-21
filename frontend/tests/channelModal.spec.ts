@@ -25,17 +25,23 @@ const EMAIL_ONLY = [
   '#channel-smtp-password',
 ]
 
+const SMS_ONLY = ['#channel-sms-provider', '#channel-sms-phone', '#channel-sms-template']
+
 describe('channel modal field visibility', () => {
-  for (const channelType of ['dingtalk', 'wecom', 'webhook', 'email']) {
+  for (const channelType of ['dingtalk', 'feishu', 'wecom', 'webhook', 'email', 'sms']) {
     it(`renders only the fields valid for ${channelType}`, async () => {
       const wrapper = await mountWithType(channelType)
       const isEmail = channelType === 'email'
-      const isDingtalk = channelType === 'dingtalk'
+      const isSms = channelType === 'sms'
+      const hasSecret = channelType === 'dingtalk' || channelType === 'feishu'
 
-      expect(wrapper.find('#channel-secret').exists()).toBe(isDingtalk)
-      expect(wrapper.find('#channel-url').exists()).toBe(!isEmail)
+      expect(wrapper.find('#channel-secret').exists()).toBe(hasSecret)
+      expect(wrapper.find('#channel-url').exists()).toBe(!isEmail && !isSms)
       for (const selector of EMAIL_ONLY) {
         expect(wrapper.find(selector).exists()).toBe(isEmail)
+      }
+      for (const selector of SMS_ONLY) {
+        expect(wrapper.find(selector).exists()).toBe(isSms)
       }
       wrapper.unmount()
     })

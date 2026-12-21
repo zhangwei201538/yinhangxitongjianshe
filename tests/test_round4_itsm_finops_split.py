@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 ITSM_PATH_ORDER = [
     "/api/v1/itsm/changes",
+    "/api/v1/itsm/changes/metrics",
     "/api/v1/itsm/changes/{change_id}",
     "/api/v1/itsm/changes/{change_id}/submit",
     "/api/v1/itsm/changes/{change_id}/approve",
@@ -29,10 +30,17 @@ ITSM_PATH_ORDER = [
     "/api/v1/itsm/inbox",
     "/api/v1/itsm/inbox/unread-count",
     "/api/v1/itsm/inbox/{item_id}/read",
+    "/api/v1/itsm/changes/{change_id}/approvals",
+    "/api/v1/itsm/changes/{change_id}/approvals/{stage}/decide",
+    "/api/v1/itsm/calendar",
+    "/api/v1/itsm/changes/{change_id}/executions",
+    "/api/v1/itsm/changes/{change_id}/post-review",
+    "/api/v1/itsm/emergency-exemptions",
 ]
 
 ITSM_EXPECTED_METHODS = {
     "/api/v1/itsm/changes": {"get", "post"},
+    "/api/v1/itsm/changes/metrics": {"get"},
     "/api/v1/itsm/changes/{change_id}": {"delete", "get", "put"},
     "/api/v1/itsm/changes/{change_id}/submit": {"post"},
     "/api/v1/itsm/changes/{change_id}/approve": {"post"},
@@ -48,11 +56,20 @@ ITSM_EXPECTED_METHODS = {
     "/api/v1/itsm/inbox": {"get"},
     "/api/v1/itsm/inbox/unread-count": {"get"},
     "/api/v1/itsm/inbox/{item_id}/read": {"post"},
+    "/api/v1/itsm/changes/{change_id}/approvals": {"post"},
+    "/api/v1/itsm/changes/{change_id}/approvals/{stage}/decide": {"post"},
+    "/api/v1/itsm/calendar": {"get"},
+    "/api/v1/itsm/changes/{change_id}/executions": {"post"},
+    "/api/v1/itsm/changes/{change_id}/post-review": {"post"},
+    "/api/v1/itsm/emergency-exemptions": {"post"},
 }
 
 ITSM_CREATED_OPERATIONS = {
     "/api/v1/itsm/changes:post",
     "/api/v1/itsm/incidents:post",
+    "/api/v1/itsm/changes/{change_id}/executions:post",
+    "/api/v1/itsm/changes/{change_id}/post-review:post",
+    "/api/v1/itsm/emergency-exemptions:post",
 }
 
 FINOPS_PUBLIC_SYMBOLS = [
@@ -111,7 +128,7 @@ def test_itsm_routes_keep_paths_order_methods_status_codes_and_tags() -> None:
                 "201" if f"{path}:{method}" in ITSM_CREATED_OPERATIONS else "200"
             )
             assert expected_status in operation["responses"]
-    assert operation_count == 21
+    assert operation_count == 28
 
 
 def test_finops_facade_reexports_all_public_symbols_and_keeps_implementations() -> None:

@@ -114,17 +114,21 @@ MODEL_MODULES = (
     "backend.obs_collab.handover",
     "backend.dr_bcm.models",
     "backend.models.pam",
+    "backend.secrets_center.models",
 )
 
-# Physical schema snapshot for the 83 migrated tables. Historical Column(...) definitions and
+# Physical schema snapshot for the 88 migrated tables. Historical Column(...) definitions and
 # the Mapped[...] declarations must keep identical table names, column sets and column counts.
 EXPECTED_TABLE_COLUMNS = {
     "portal_maintenance_windows": 18,
     "portal_service_request_audits": 14,
     "portal_service_progress_nodes": 14,
     "portal_service_catalog_requests": 22,
-    "itsm_change_approvals": 10,
-    "itsm_change_requests": 27,
+    "itsm_change_approvals": 12,
+    "itsm_change_requests": 28,
+    "itsm_change_executions": 8,
+    "itsm_change_post_reviews": 9,
+    "itsm_emergency_exemptions": 12,
     "itsm_inbox_read_receipts": 4,
     "itsm_major_incident_reports": 20,
     "qa_quality_waivers": 8,
@@ -202,6 +206,8 @@ EXPECTED_TABLE_COLUMNS = {
     "dr_bcm_runbooks": 11,
     "dr_bcm_targets": 21,
     "pam_privilege_grants": 21,
+    "secrets_assets": 21,
+    "secrets_access_events": 7,
 }
 
 
@@ -257,7 +263,7 @@ def test_all_migrated_attributes_are_typed_with_mapped_annotations():
                 assert is_optional == bool(column.nullable), f"{cls.__name__}.{key}={annotation}"
             else:
                 assert annotation.startswith("Mapped[list["), f"{cls.__name__}.{key}={annotation}"
-    assert checked == len(EXPECTED_TABLE_COLUMNS) == 83
+    assert checked == len(EXPECTED_TABLE_COLUMNS) == 88
 
 
 def test_service_portal_defaults_and_progress_chain(db):

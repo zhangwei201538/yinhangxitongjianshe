@@ -1,6 +1,6 @@
 # AETHER-OPS 架构设计文档
 
-> 版本 3.0（应用版本 3.0.0）｜ 面向开发者、SRE、安全评审
+> 版本 3.1（应用版本 3.1.0）｜ 面向开发者、SRE、安全评审
 
 ## 1. 目标与范围
 
@@ -63,12 +63,12 @@ flowchart LR
 
 ## 3. 前端工程
 
-- **构建**：Vite 7 + Vue 3.5（`<script setup>` + TypeScript strict）+ Tailwind 3（PostCSS 构建期编译）+ Vue Router 4 + Pinia 3。依赖锁定在 `frontend/package.json` / `package-lock.json`，无任何 CDN 引用。
-- **产物托管**：`npm run build` 输出 `frontend/dist`；FastAPI 将 `/static` 映射到该目录，`/` 返回 `index.html`，并对非 `/api`、`/ws`、`/metrics`、`/health`、`/docs`、`/static` 的 GET 路径做 History 模式回退，支持刷新与深链接（如 `/observability?asset_id=3`）。静态资源由应用层 gzip（level 6，≥1KB）压缩；`/static/assets/` 下的内容哈希产物返回一年 `immutable` 缓存，`index.html` 与非哈希文件返回 `no-cache`，发版后入口立即刷新。
+- **构建**：Vite 7 + Vue 3.5（`<script setup>` + TypeScript strict）+ Tailwind 3（PostCSS 构建期编译）+ Vue Router 4 + Pinia 3。依赖锁定在 `frontend/package.json` / `package-lock.json`，无任何 CDN 引用。五个子系统各有独立入口 `frontend/apps/<app>/{index.html,main.ts,App.vue,router.ts}`（`aam`、`dev-release`、`release-audit`、`infra`、`obs`），共享代码在 `frontend/src/`。
+- **产物托管**：`npm run build` 通过 `frontend/scripts/build-all.mjs` 输出 `frontend/dist/<app>/` 五套产物；各子系统 FastAPI 由 `OPS_FRONTEND_DIST` 指向自己的目录并将 `/static` 映射到该目录，`/` 返回自己的 `index.html`，并对非 `/api`、`/ws`、`/metrics`、`/health`、`/docs`、`/static` 的 GET 路径做 History 模式回退，支持刷新与深链接。静态资源由应用层 gzip（level 6，≥1KB）压缩；`/static/assets/` 下的内容哈希产物返回一年 `immutable` 缓存，`index.html` 与非哈希文件返回 `no-cache`，发版后入口立即刷新。
 - **路由与权限**：路由 `meta.minRole` 由全局守卫校验；viewer 不显示/不能进入 SSH、用户管理页。刷新页面时地址栏保持，前进/后退有效。
 - **状态**：`auth` 保存内存中的 access token 与用户；`ui` 管理可堆叠 Toast 与 Promise 化确认框；`system` 缓存全局 KPI 并由布局层 5 秒轮询；`cmdb` 缓存全量资产供跨页选择。
 - **图表**：ECharts 5 在 `charts/echarts.ts` 集中按需注册（line/bar/heatmap/graph + grid/tooltip/legend/连续 visualMap + Canvas 渲染器），不再引入完整 `echarts` 入口；统一 `animation: false` 避免轮询全量动画；`ChartPanel` 用 `ResizeObserver` + 200ms 防抖 resize；拓扑/热力图 tooltip 的所有字段经 `escapeHtml` 转义（含 `=`，防止未加引号的属性注入）。
-- **启动与预取**：`main.ts` 并行等待 `/auth/config` 与刷新引导后再挂载（首屏只付一个网络往返）；未登录停留登录页时，在空闲时机（`requestIdleCallback` timeout 2s，不支持则 `setTimeout`；`navigator.connection.saveData` 为真时跳过）预取 `AppLayout` / `DashboardView` 分包及其静态依赖（含图表分包），登录后跳转不再等待下载。
+- **启动与预取**：各应用入口 `main.ts` 并行等待 `/auth/config` 与刷新引导后再挂载；未登录停留登录页时，在空闲时机预取对应布局/页面分包及其静态依赖，登录后跳转不再等待下载。
 - **Web SSH**：xterm.js + addon-fit；输入与 resize 使用带类型 WS 帧 `{"type":"input","data":...}` / `{"type":"resize","cols":...,"rows":...}`；ANSI 原样保留，Tab/Ctrl/方向键由终端处理。
 - **轮询健壮性**：`usePolling` 仅在上一请求结束后调度下一次，页面隐藏时暂停，恢复可见立即执行；列表请求用递增 token 丢弃过期响应；批量任务详情采用 1.5 倍指数退避（500ms→5s），总上限 5 分钟，离页清理。
 - **可访问性**：所有弹窗使用统一 `BaseModal`（`role=dialog`、`aria-modal`、标题关联、焦点陷阱、Esc 关闭、关闭后焦点还原、弹窗栈）；为消除空闲时逐帧样式重算（实测每个无限循环动画都会让主线程每帧重算），网格背景、告警光晕、状态圆环改为静态外观，不再有无限循环动画；其余过渡遵循 `prefers-reduced-motion`；表格/图表提供 loading 骨架。
@@ -88,7 +88,7 @@ erDiagram
   SERVER_ASSET ||--o{ BATCH_JOB_RESULT : target
 ```
 
-共 10 张基础运维表（`backend/models/models.py`），并新增 `backend/models/bank_platform.py` 的应用治理、变量、流水线、镜像晋级、协作、Wiki、公告与软件制品表。外键使用 `CASCADE`（指标、批量结果）或 `SET NULL`（日志、告警事件）。时间列统一存 naive UTC；JSON 字段以 `Text` 存储，迁移与 DDL 均可在 SQLite/PostgreSQL 上编译（测试覆盖 PostgreSQL 方言建表检查）。
+上图是核心运维关系示意而非完整清单。当前 SQLAlchemy metadata 共 **101 张表**（14 个模型模块，含 AAM、五子系统、ITSM、QA、PAM、DR/BCM、服务门户与凭据台账），逐表用途、保留策略、敏感级别、D-54 冻结窗口决策及字段索引见自动校验的 [数据模型](DATA_MODEL.md)。10 张基础运维表位于 `backend/models/models.py`，其余按域位于 `backend/models/` 与各业务包。时间列统一存 naive UTC；JSON 字段以 `Text` 存储，迁移与 DDL 均可在 SQLite/PostgreSQL 上编译。
 
 **中性默认值**：`ServerAsset` 的 `group_name` 默认 `未分组`，`region`/`os_info` 默认空字符串，`cpu_cores`/`memory_gb`/`disk_gb` 默认 0；`User` 的 `full_name`/`email` 默认空字符串。未填写的硬件信息在前端显示为 “—”，不再携带演示语义。**已有数据不做迁移、不改写**：该变更仅影响之后新插入的行（数据库列级默认值未修改，历史行保持原值）。password/key 资产 SSH 采集成功时，仅在对应字段为空/0 的情况下回填 `os_info`（`/etc/os-release` 的 `PRETTY_NAME` + `uname -m`）、`cpu_cores`（nproc）、`memory_gb`（MemTotal）、`disk_gb`（根分区总量），不覆盖人工填写的值。演示模式的资产种子数据显式传入原有分组/地域/操作系统/硬件数值，展示效果不变。
 
@@ -214,7 +214,7 @@ erDiagram
 | 模式 | 组件 | 适用 |
 |---|---|---|
 | 单机 | uvicorn（`OPS_RUN_COLLECTOR=true`）+ SQLite + 线程池 | 开发/演示 |
-| Compose | API + Worker + Scheduler + PostgreSQL + Redis + Prometheus | 测试/小规模生产 |
+| Compose | 13 个服务：五子系统 + Traefik + PostgreSQL + Redis + 旧单体 API/Worker/Scheduler（兼容）+ Prometheus + 一次性 OIDC 客户端同步；生产渲染默认不含旧单体 | 测试/小规模生产 |
 | 生产 | 统一入口反代 + API/Worker（有状态约束）+ Redis + PostgreSQL + 独立 Scheduler + 持久上传卷 + Prometheus | 按 §6 设置密钥、CORS、Metrics Token；多副本需外部共享上传卷 |
 
 Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 PostgreSQL URL、`OPS_SECRET_KEY`、`OPS_DATA_KEY`；Scheduler 是唯一采集者；Prometheus 从 `OPS_METRICS_TOKEN` 生成 `/tmp/metrics_token` 后抓取。`uploads` 命名卷挂到 API/Worker/Scheduler 的 `/app/data/uploads`。API/Worker/Scheduler 三个服务接收相同的 `OPS_UPLOAD_DIR`、`OPS_PIPELINE_LIVE_ENABLED`、`OPS_REGISTRY_MODE`、三库独立 `OPS_REGISTRY_<ENV>_USER|PASSWORD`、`OPS_REGISTRY_ALLOWED_HOSTS` 与 `OPS_REGISTRY_CA_FILE`（CA 文件本身需由部署额外只读挂载到三容器的同一路径）。
@@ -223,7 +223,7 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 
 镜像由 `deploy/Dockerfile` 三阶段构建：Node 22 构建前端产物（`npm run build` 含 vue-tsc），Python 3.11 slim 构建 wheels 并安装运行时依赖，最终以非 root `aether`（uid 10001）运行，内置 `HEALTHCHECK` 每 30s 用 Python 标准库 GET `http://127.0.0.1:8000/health/ready`（超时 5s，start-period 20s，3 次重试），启动 uvicorn 默认端口 8000 并只信任 `OPS_FORWARDED_ALLOW_IPS` 代理头。Compose 健康检查：API 同为上述就绪探针（Compose 显式声明间隔 30s/超时 5s/start 20s/重试 3）；PostgreSQL `pg_isready`；Redis 密码 `ping` 返回 PONG；Celery Worker 在容器内用 `celery inspect --timeout 5 --destination celery@$HOSTNAME ping` 检查控制通道应答（5s 超时、不依赖 HTTP）；Scheduler 由 `deploy/schedule_healthcheck.py` 同时检查 `/proc/1` 仍是运行 `python -m backend.scheduler` 且非僵尸的进程，以及 `/tmp/aether-scheduler-heartbeat` 心跳文件新鲜度（每轮采集/广播后由 scheduler 写入），可捕捉进程存活但事件循环卡死；Prometheus 以 `wget` 访问 `/-/ready`。
 
-工程门禁由 `pyproject.toml`、`requirements-dev.txt` 与 `.github/workflows/ci.yml` 固化：Ruff 选择 `E/F/I/B/UP`，line-length 120（少量框架/迁移规则及精确 per-file ignores 处理历史遗留）；mypy 当前门禁仅 `backend/core/config.py`（无参数 `mypy` 即校验该清单）；`mypy backend` 全树仍有约 800 处历史告警，根因是 `backend/models/**` 使用旧式 `Column(...)` 声明，mypy 把 ORM 属性当作 `Column[T]` 而非标量，需先迁移到 `Mapped[...]` 再扩大门禁；pytest 默认 `tests`。CI Backend 在 Python 3.11/3.12 矩阵上运行 Ruff、mypy、SQLite pytest，PostgreSQL 16 服务独立作业运行 `tests/test_migrations.py` 与登录冒烟；CI Frontend 在 Node 22 上运行 type-check、`npm test` 与 `npm run build`。PyYAML 只在开发依赖中供 compose/工作流测试使用。
+工程门禁由 `pyproject.toml`、`requirements-dev.txt` 与 `.github/workflows/ci.yml` 固化：Ruff 选择 `E/F/I/B/UP`，line-length 120（少量框架/迁移规则及精确 per-file ignores 处理历史遗留）；无参数 `mypy` 校验 `pyproject.toml` 的 **32 个模块**清单（核心配置/服务、已迁移 ORM、领域服务与路由），当前 0 错误；pytest 默认 `tests`。CI 实测 **8 个作业**：`backend`（Python 3.11/3.12，Ruff、Bandit、mypy、SQLite pytest 覆盖率）、`postgresql`（PG16 迁移/认证+登录冒烟）、`docker-build`、`frontend`（Node 22 type-check/Vitest/覆盖率/lint/format/build）、`e2e-smoke`（五子系统 Playwright）、`redis`、`dependency-audit`（pip-audit/npm audit）、`smoke`（本地五进程 SSO 冒烟）。PyYAML 只在开发依赖中供 compose/工作流测试使用。完整事实与命令见 [README](../README.md)。
 
 ## 8. 可观测性自身
 - `/health` 存活；`/health/ready` 校验数据库，失败 503。
@@ -231,18 +231,20 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 - 前端不再通过新标签打开 `/metrics`，改为弹窗内带 `Authorization` 拉取。
 
 ### 8.1 数据保留
-`scheduler` 每 `OPS_RETENTION_EVERY_TICKS` 个采集周期执行：每主机指标保留 `OPS_MAX_METRIC_POINTS`，日志保留 `OPS_MAX_LOG_ENTRIES`，审计删除早于 `OPS_AUDIT_RETENTION_DAYS` 的记录（0 表示不删）。
+`scheduler` 每 `OPS_RETENTION_EVERY_TICKS` 个采集周期执行：每主机指标保留 `OPS_MAX_METRIC_POINTS`，系统日志与 `obs_incident_timeline` 保留最新 `OPS_MAX_LOG_ENTRIES`，告警事件/批任务按各自 `OPS_ALERT_RETENTION_DAYS`/`OPS_BATCH_RETENTION_DAYS`，收件箱回执与终态 PAM 授权按 `OPS_INBOX_RECEIPT_RETENTION_DAYS`/`OPS_PAM_GRANT_RETENTION_DAYS`（各自 `0` 禁用）。`OPS_AUDIT_RETENTION_DAYS=0` 禁用审计清理；已入哈希链的审计行与 WORM 合规归档/录像证据不自动删除。
 
 ### 8.2 Schema 迁移
 `create_all` 只建缺失表；`core/migrations.py` 记录已应用版本，按序执行幂等步骤（失败不记录、下次重试）。新增列/索引用 `add_column_if_missing` / `CREATE INDEX IF NOT EXISTS`，须同时兼容 SQLite 与 PostgreSQL 并补测试。
 
 ## 9. 配置项
 
+`.env.example` 是全部变量的权威清单；下表为关键项摘要，默认值以 `backend/core/config.py` 与模板为准。
+
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `OPS_DATABASE_URL` | SQLite 文件 | 生产用 `postgresql+psycopg://...` |
-| `OPS_SECRET_KEY` | 内置默认 | **必须修改** |
-| `OPS_DATA_KEY` | 空 | 字段加密密钥；空则派生自 SECRET_KEY |
+| `OPS_SECRET_KEY` | 空 | 生产必须显式配置 ≥32 字符强随机值，缺失/占位拒绝启动 |
+| `OPS_DATA_KEY` | 空 | 独立字段加密密钥；生产必须显式配置且不得与签名密钥相同 |
 | `OPS_DATA_KEY_PREVIOUS` / `OPS_DATA_KEYS` | 空 | MultiFernet 历史解密密钥环（主密钥始终为 `OPS_DATA_KEY`，逗号分隔、去重）；轮换脚本 `backend/scripts/rotate_data_key.py --dry-run` 后可去除旧密钥 |
 | `OPS_CSP_STRICT_STYLE` | false | true 时业务页面 CSP 输出 `style-src 'self'`；默认关闭——Mermaid 渲染时注入内联样式，严格策略下架构图不可读，改造完成前保持 false；`/docs` Swagger 策略不变 |
 | `OPS_REQUIRE_CHANGE_TICKET` | false | true 时批量与 infra_ops 关键写操作必须提供有效 CR 变更单（封网窗口始终生效，不受该开关影响） |
@@ -269,7 +271,7 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_WS_TICKET_SECONDS` | 30 | WS 一次性票据 TTL |
 | `OPS_WS_REVALIDATE_SECONDS` | 2 | WS 完整 DB 复核周期（跨 Worker 关闭上界） |
 | `OPS_ALLOW_LOCAL_EXEC` | false | 本机 PTY/批量执行总开关；默认关闭，启用后仅 admin 并输出 `[SECURITY]` 告警 |
-| `OPS_CORS_ORIGINS` | `*` | 逗号分隔来源 |
+| `OPS_CORS_ORIGINS` | `http://127.0.0.1:8000` | 逗号分隔来源 allowlist；生产禁止 `*` |
 | `OPS_FORWARDED_ALLOW_IPS` | 127.0.0.1 | 仅这些代理 IP/CIDR 的 `X-Forwarded-*` 被信任；禁止 `*` |
 | `OPS_LOGIN_MAX_FAILURES` / `OPS_LOGIN_LOCK_SECONDS` | 5 / 300 | 登录限流 |
 | `OPS_USE_CELERY` 等 | false / redis | 异步执行 |
@@ -287,6 +289,9 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 | `OPS_SYSLOG_MAX_TCP_CONNECTIONS` | 64 | TCP 最大并发连接数，超出立即关闭 |
 | `OPS_MAX_METRIC_POINTS` / `OPS_MAX_LOG_ENTRIES` | 300 / 2000 | 保留上限 |
 | `OPS_AUDIT_RETENTION_DAYS` / `OPS_RETENTION_EVERY_TICKS` | 180 / 60 | 审计保留 / 清理频率 |
+| `OPS_SMS_PROVIDER` / `OPS_SMS_API_KEY` | 空 / 空 | SMS 渠道校验与发送配置；无内置真实 provider SPI 时诚实失败 |
+| `OPS_PLATFORM_SELFCHECK_INTERVAL_SECONDS` / `OPS_PLATFORM_DISK_WARN_PERCENT` | 3600 / 85 | leader-only 平台自监控周期与磁盘水位告警阈值 |
+| `OPS_INBOX_RECEIPT_RETENTION_DAYS` / `OPS_PAM_GRANT_RETENTION_DAYS` | 90 / 90 | 回执/终态 PAM 授权保留天数；0 禁用该策略 |
 
 - Compose 中 scheduler 服务显式接收采集、保留与 OPS_SEED_DEMO 等调优变量；各子系统只信任编排网段代理头。
 
@@ -362,7 +367,7 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 ### 14.2 ORM 与静态类型门禁
 
 - 核心 ORM 模型采用 SQLAlchemy 2.0 声明式类型：`Mapped[...]` + `mapped_column(...)`，保留原有表名、列名、默认值、索引与外键/级联语义；已由迁移 v32 等版本管理的 DDL 不因类型写法变化而漂移。
-- `pyproject.toml` `[tool.mypy] files` 从最初 6 个纯工具模块扩面到不少于 25 个模型、核心服务与路由模块。未迁移的 AAM 内部模块仍归 AAM 治理线；不得用伪造 `pass` 或删除门禁换取通过。
+- `pyproject.toml` `[tool.mypy] files` 从最初 6 个纯工具模块扩面到 **32 个**模型、核心服务与路由模块并保持 0 错误。未迁移的 AAM 内部模块仍归 AAM 治理线；不得用伪造 `pass` 或删除门禁换取通过。
 
 ### 14.3 旧单体下线与五子系统权威路由
 

@@ -340,3 +340,57 @@ def test_compose_config_structure_validates():
     assert "services:" in text
     assert "aam-portal:" in text
     assert "infra-ops:" in text
+
+
+def test_round5_backup_automation_files_and_systemd_contracts():
+    backup_dir = ROOT / "deploy" / "prod" / "backup"
+    expected_files = {
+        "backup_lib.py",
+        "nightly_backup.py",
+        "nightly_backup.sh",
+        "restore_drill.py",
+        "weekly_restore_drill.sh",
+        "install_backup_timer.sh",
+        "aether-backup.service",
+        "aether-backup.timer",
+        "aether-restore-drill.service",
+        "aether-restore-drill.timer",
+        "aether-backup-failure@.service",
+    }
+    missing = sorted(name for name in expected_files if not (backup_dir / name).is_file())
+    assert missing == []
+
+    backup_service = (backup_dir / "aether-backup.service").read_text(encoding="utf-8")
+    assert "OnFailure=aether-backup-failure@%n.service" in backup_service
+    assert "EnvironmentFile=-/etc/aether/backup.env" in backup_service
+    assert "ExecStart=/usr/local/lib/aether-backup/nightly_backup.sh" in backup_service
+    assert "Type=oneshot" in backup_service
+
+    backup_timer = (backup_dir / "aether-backup.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=daily" in backup_timer
+    assert "Persistent=true" in backup_timer
+    assert "Unit=aether-backup.service" in backup_timer
+    assert "WantedBy=timers.target" in backup_timer
+
+    drill_timer = (backup_dir / "aether-restore-drill.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=weekly" in drill_timer
+    assert "Unit=aether-restore-drill.service" in drill_timer
+    drill_service = (backup_dir / "aether-restore-drill.service").read_text(encoding="utf-8")
+    assert "ExecStart=/usr/local/lib/aether-backup/weekly_restore_drill.sh" in drill_service
+    assert "OnFailure=aether-backup-failure@%n.service" in drill_service
+
+    failure_service = (backup_dir / "aether-backup-failure@.service").read_text(encoding="utf-8")
+    assert "/usr/bin/logger" in failure_service
+    assert "--priority daemon.err" in failure_service
+    assert "unit %i failed" in failure_service
+
+    for script_name in ("nightly_backup.sh", "weekly_restore_drill.sh", "install_backup_timer.sh"):
+        script = (backup_dir / script_name).read_text(encoding="utf-8")
+        assert script.startswith("#!/usr/bin/env bash\n")
+        assert "set -Eeuo pipefail" in script
+        assert 'SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"' in script
+    assert 'exec "$PYTHON_BIN" "$SCRIPT_DIR/nightly_backup.py" "$@"' in (
+        backup_dir / "nightly_backup.sh"
+    ).read_text(encoding="utf-8")
+    installer = (backup_dir / "install_backup_timer.sh").read_text(encoding="utf-8")
+    assert 'systemctl enable --now aether-backup.timer aether-restore-drill.timer' in installer

@@ -23,8 +23,8 @@ def test_migrations_apply_once_and_are_idempotent():
     _prepare(eng)
     first = run_migrations(eng)
     assert first == [v for v, _, _ in migrations.MIGRATIONS]
-    assert first[-1] == 32
-    assert len(first) == 32
+    assert first[-1] == 34
+    assert len(first) == 34
     assert run_migrations(eng) == []  # nothing pending the second time
     with eng.connect() as c:
         idx = {r[0] for r in c.execute(text("SELECT name FROM sqlite_master WHERE type='index'"))}
@@ -105,7 +105,8 @@ def test_v32_aam_governance_tables_are_created_when_missing():
         assert all(not inspector.has_table(table) for table in expected_tables)
 
     applied = run_migrations(eng)
-    assert applied == [32]
+    # A database already at v31 now receives the complete pending suffix.
+    assert applied == [32, 33, 34]
 
     with eng.connect() as c:
         inspector = migrations.inspect(c)

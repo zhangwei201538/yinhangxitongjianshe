@@ -95,3 +95,31 @@ OPS_AAM_DEFAULT_ROLE=viewer
 - **RBAC 权限矩阵**：`/api/v1/aam/rbac` 返回 `enforced: false`，仅作为参考模型展示，**不参与运行时鉴权**（运行时鉴权使用 `users.role`：`viewer` / `operator` / `admin`）。
 - **审计链校验**：`GET /api/v1/aam/audit/verify` 与 `python -m backend.scripts.verify_aam_audit_chain` 按既有 canonical 格式逐行校验 `prev_hash` 与 `entry_hash`（历史局限：`ip_address` 不参与哈希计算）。
 - **生产种子门控与演示数据清理**：生产模式（`OPS_ENV=production`）绝不写入演示 OIDC 客户端、演示会话或演示审计；仅在非生产且 `OPS_SEED_DEMO=true` 时生成，且演示客户端密钥为随机生成的一次性密钥。管理员可通过控制台或 `POST /api/v1/aam/maintenance/purge-demo`（`{"confirm": true}`）清理 `seeded_demo=true` 的演示会话与审计（不会删除已登记的 OIDC 客户端）。
+
+## OIDC Introspection、Revocation 与 JWKS 轮换运维（A-47）
+
+### 端点契约
+
+- `/.well-known/openid-configuration` 已公布 `introspection_endpoint`（`/oauth/introspect`）与 `revocation_endpoint`（`/oauth/revoke`）。
+- `POST /oauth/introspect`（RFC 7662）：需通过 `client_secret_basic` 或 `client_secret_post` 客户端认证（失败返回 `401`）；有效令牌返回 `active: true`、`iss`、`aud`/`client_id`、`sub`、`sid`、`jti`、`iat`、`exp`、`scope`、`token_type`、`mfa_verified`（不返回邮箱/口令/组等敏感声明）；无效、过期或已吊销令牌返回 `200 {"active": false}`。
+- `POST /oauth/revoke`（RFC 7009）：需客户端认证（失败返回 `401`）；按 JWT 中的 `sid` 吊销对应 `AamSession` 并将 `jti` 写入共享状态吊销表，幂等返回 `200 {"ok": true}`。
+
+### JWKS `kid` 双密钥轮换流程（显式运维操作，不做自动轮换）
+
+AAM 签发的 RS256 JWT 均在 header 中携带 `kid`；`/.well-known/jwks.json` 同时发布 `active` 与 `retired` 公钥，轮换窗口内新旧令牌均可验签，无需停机。
+
+1. **查看当前密钥状态**：
+   ```bash
+   python -m backend.aam_portal.scripts.rotate_jwks --list
+   ```
+2. **演练（dry-run，不修改数据库）**：
+   ```bash
+   python -m backend.aam_portal.scripts.rotate_jwks --rotate --dry-run
+   ```
+3. **执行显式轮换**：
+   ```bash
+   python -m backend.aam_portal.scripts.rotate_jwks --rotate --actor <ops-username>
+   ```
+   操作会生成新的 2048-bit RSA 密钥并置为 `active`，将旧 `active` 密钥置为 `retired`（保留在 JWKS 中），同时写入哈希链审计事件 `KEY_ROTATED`。
+4. **验证双密钥共存**：访问 `/.well-known/jwks.json` 确认新旧 `kid` 并存；待旧令牌 TTL 全部过期后再按安全规范下线旧密钥。
+5. **控制台入口**：管理员亦可在 AAM 控制台「密钥与证书」Tab 经二次确认调用 `POST /api/v1/aam/keys/rotate`。

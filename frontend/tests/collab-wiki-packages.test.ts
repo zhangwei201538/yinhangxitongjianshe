@@ -4,7 +4,6 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
 import MonitorCollabView from '@/views/MonitorCollabView.vue'
-import WikiView from '@/views/WikiView.vue'
 import SoftwarePackagesView from '@/views/SoftwarePackagesView.vue'
 import GovernanceView from '@/views/GovernanceView.vue'
 import DashboardView from '@/views/DashboardView.vue'
@@ -221,108 +220,6 @@ describe('Task 9: Monitor @Collab, Per-App Wiki, Software Packages, Governance, 
     expect(wrapper.find('[data-testid="obs-stub"]').exists()).toBe(true)
     await wrapper.get('[data-testid="monitor-tab-alerts"]').trigger('click')
     expect(wrapper.find('[data-testid="alerts-stub"]').exists()).toBe(true)
-
-    wrapper.unmount()
-  })
-
-  it('WikiView loads per-app tree, filters via ?q= search, renders safe Markdown, and creates a new page', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const auth = useAuthStore()
-    auth.user = adminUser
-    const appContext = useAppContextStore()
-    appContext.authorizedApps = [mockApp, { ...mockApp, id: 102, code: 'unified-payment', name: '统一支付网关' }]
-    appContext.selectedAppId = 101
-    mockRoute.path = '/wiki'
-
-    const existingPage: bankApi.WikiPageItem = {
-      id: 1,
-      app_id: 101,
-      parent_id: null,
-      title: '核心账务部署 Runbook',
-      slug: 'core-deploy-runbook',
-      category: 'runbook',
-      version: 3,
-      updated_by: 'ops_bob',
-      created_at: '2026-05-01T08:00:00Z',
-      updated_at: '2026-05-01T10:00:00Z',
-      content_md: '# 部署手册\n\n确认 **DM8** 主备状态。<script>alert(1)</script>',
-      children: [],
-    }
-
-    const listWikiSpy = vi.spyOn(bankApi, 'listWikiPages').mockResolvedValue({
-      app_id: 101,
-      view: 'tree',
-      total: 1,
-      items: [existingPage],
-    })
-    vi.spyOn(bankApi, 'getWikiPage').mockResolvedValue(existingPage)
-    const createWikiSpy = vi.spyOn(bankApi, 'createWikiPage').mockResolvedValue({
-      id: 2,
-      app_id: 101,
-      parent_id: 1,
-      title: '达梦主备切换应急预案',
-      slug: 'dm8-failover',
-      category: 'runbook',
-      version: 1,
-      updated_by: 'admin',
-      created_at: '2026-05-01T11:00:00Z',
-      updated_at: '2026-05-01T11:00:00Z',
-      content_md: '## 切换步骤\n1. 检查主备同步延迟',
-    })
-
-    const wrapper = mount(WikiView, {
-      attachTo: document.body,
-      global: { plugins: [pinia] },
-    })
-    await flushPromises()
-
-    expect(listWikiSpy).toHaveBeenCalledWith(expect.objectContaining({ app_id: 101, view: 'tree' }))
-    expect(wrapper.text()).toContain('核心账务部署 Runbook')
-    expect(wrapper.text()).toContain('v3')
-    expect(wrapper.text()).toContain('ops_bob')
-    // Ensure XSS script tag is escaped and never rendered as an executable element
-    expect(wrapper.find('script').exists()).toBe(false)
-    expect(wrapper.html()).not.toContain('<script>')
-
-    // Keyword search ?q=
-    await wrapper.get('[data-testid="wiki-search-input"]').setValue('DM8')
-    await wrapper.get('[data-testid="wiki-search-btn"]').trigger('click')
-    await flushPromises()
-    expect(listWikiSpy).toHaveBeenLastCalledWith(expect.objectContaining({ app_id: 101, q: 'DM8' }))
-
-    // Create & save new Wiki document
-    await wrapper.get('[data-testid="wiki-new-page-btn"]').trigger('click')
-    await wrapper.get('[data-testid="wiki-title-input"]').setValue('达梦主备切换应急预案')
-    await wrapper.get('[data-testid="wiki-category-select"]').setValue('runbook')
-    await wrapper.get('[data-testid="wiki-content-input"]').setValue('## 切换步骤\n1. 检查主备同步延迟')
-    await wrapper.get('[data-testid="wiki-save-btn"]').trigger('click')
-    await flushPromises()
-
-    expect(createWikiSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        app_id: 101,
-        title: '达梦主备切换应急预案',
-        category: 'runbook',
-        content_md: '## 切换步骤\n1. 检查主备同步延迟',
-      }),
-    )
-
-    // Switching app via the header selector reloads Wiki tree for new app without cross-app residue
-    listWikiSpy.mockResolvedValueOnce({ app_id: 102, view: 'tree', total: 0, items: [] })
-    const appSwitch = wrapper.get('[data-testid="wiki-app-switch"]')
-    await appSwitch.setValue('102')
-    await flushPromises()
-    expect(appContext.selectedAppId).toBe(102)
-    expect(listWikiSpy).toHaveBeenLastCalledWith(expect.objectContaining({ app_id: 102, view: 'tree' }))
-    expect(wrapper.text()).not.toContain('核心账务部署 Runbook')
-
-    // Choosing the empty option returns to the authorized-app picker grid
-    await appSwitch.setValue('')
-    await flushPromises()
-    expect(appContext.selectedAppId).toBeNull()
-    expect(wrapper.text()).toContain('业务 Wiki 按应用隔离存储')
-    expect(wrapper.text()).toContain('统一支付网关')
 
     wrapper.unmount()
   })

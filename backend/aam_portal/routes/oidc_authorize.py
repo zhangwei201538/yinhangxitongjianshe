@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -36,6 +37,38 @@ from backend.core.security import login_ip_limiter, login_limiter
 from backend.models.models import User
 
 router = APIRouter()
+
+
+@dataclass(frozen=True)
+class LoginMfaDecision:
+    """Result of evaluating MFA requirements for a user login (authorize and console)."""
+
+    require_mfa: bool
+    user_has_totp: bool
+    must_verify_mfa: bool
+    high_risk_unenrolled: bool
+
+
+def evaluate_login_mfa_policy(db: Session, user: User) -> LoginMfaDecision:
+    """Single source of truth for whether a login must complete TOTP MFA."""
+    policy = get_default_policy(db)
+    require_mfa = bool(policy.mfa_required) if policy else False
+    user_has_totp = has_confirmed_totp(db, user.username)
+    gov_policy = get_governance_policy(db)
+    user_claims = get_user_identity_claims(db, user.username, user.role)
+    is_high_risk_user = (
+        (user.role or "").strip().lower() in HIGH_RISK_LOGIN_ROLES
+        or user_claims["triad_role"] in HIGH_RISK_LOGIN_ROLES
+    )
+    must_verify_mfa = (require_mfa and user_has_totp) or (
+        bool(gov_policy.mfa_enforce_high_risk_login) and is_high_risk_user
+    )
+    return LoginMfaDecision(
+        require_mfa=require_mfa,
+        user_has_totp=user_has_totp,
+        must_verify_mfa=must_verify_mfa,
+        high_risk_unenrolled=must_verify_mfa and not user_has_totp,
+    )
 
 
 @router.get(sso.LOGIN_CSS_PATH, include_in_schema=False)
@@ -254,9 +287,9 @@ def authorize_post(
         )
         return HTMLResponse(page, status_code=401, headers={"Cache-Control": "no-store"})
 
-    policy = get_default_policy(db)
-    require_mfa = bool(policy.mfa_required) if policy else False
-    user_has_totp = has_confirmed_totp(db, user.username)
+    mfa_decision = evaluate_login_mfa_policy(db, user)
+    require_mfa = mfa_decision.require_mfa
+    user_has_totp = mfa_decision.user_has_totp
 
     # Forced password change runs before OTP so the user performs one TOTP step total.
     pwd_required, pwd_reason = check_password_change_required(db, user)
@@ -282,18 +315,9 @@ def authorize_post(
         return HTMLResponse(page, status_code=403, headers={"Cache-Control": "no-store"})
 
     mfa_verified = False
-    gov_policy = get_governance_policy(db)
-    user_claims = get_user_identity_claims(db, user.username, user.role)
-    is_high_risk_user = (
-        (user.role or "").strip().lower() in HIGH_RISK_LOGIN_ROLES
-        or user_claims["triad_role"] in HIGH_RISK_LOGIN_ROLES
-    )
-    must_verify_mfa = (require_mfa and user_has_totp) or (
-        bool(gov_policy.mfa_enforce_high_risk_login) and is_high_risk_user
-    )
-    if must_verify_mfa:
+    if mfa_decision.must_verify_mfa:
         sub_id = f"aam-{hashlib.sha256(user.username.encode('utf-8')).hexdigest()[:12]}"
-        if not user_has_totp:
+        if mfa_decision.high_risk_unenrolled:
             login_limiter.record_failure(limiter_key)
             record_aam_audit(
                 db,

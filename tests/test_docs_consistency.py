@@ -50,7 +50,7 @@ def test_changelog_and_releasing_docs_exist_with_required_topics():
         "git tag",
         "SHA-256",
         "SHA-1",
-        "e043a81",
+        "3.1.0",
         "LICENSE",
         "用户确认",
     ):

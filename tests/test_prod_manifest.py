@@ -4,6 +4,8 @@ import importlib.util
 import py_compile
 from pathlib import Path
 
+import yaml
+
 
 def _load_script(rel: str):
     spec = importlib.util.spec_from_file_location(Path(rel).stem, ROOT / rel)
@@ -75,7 +77,15 @@ def test_render_prod_adds_jwks_loopback_ports_secret_placeholders_and_caddy(tmp_
     assert "aam.example.invalid" in caddy and "redir https://aam.example.invalid{uri} permanent" in caddy
     services = result["services"]
     assert "traefik" not in services
-    assert services["aether-api"]["ports"] == ["127.0.0.1:8000:8000"]
+    assert "aether-api" not in services
+    assert "aether-api" not in result["compose_text"]
+    assert services["scheduler"]["depends_on"] == {
+        "db": {"condition": "service_healthy"},
+        "redis": {"condition": "service_healthy"},
+    }
+    for name, service in services.items():
+        depends = service.get("depends_on") or {}
+        assert "aether-api" not in depends, name
     for name, port in (
         ("aam-portal", 8181),
         ("dev-release-hub", 8182),
@@ -94,6 +104,82 @@ def test_render_prod_adds_jwks_loopback_ports_secret_placeholders_and_caddy(tmp_
     for old in ("dev-hub-secret-2026", "release-audit-secret-2026", "infra-ops-secret-2026", "obs-collab-secret-2026"):
         assert old not in result["compose_text"]
     assert services["aam-portal"]["environment"]["OPS_AAM_DEV_AUTO_APPROVE"] == "${OPS_AAM_DEV_AUTO_APPROVE:-false}"
+
+
+def test_render_prod_retires_monolith_by_default_and_keeps_explicit_escape(tmp_path):
+    mod = _load_script("deploy/prod/render_standalone_prod.py")
+    source = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+    default_doc = mod.render_compose_dict(source, "example.invalid")
+    assert "aether-api" not in default_doc["services"]
+    for name in ("scheduler", "prometheus", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+        assert "aether-api" not in (default_doc["services"][name].get("depends_on") or {}), name
+    # The renderer must not mutate its input document or the checked-in base compose.
+    assert "aether-api" in source["services"]
+    assert "aether-api" in source["services"]["scheduler"]["depends_on"]
+    assert "aether-api" in yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+
+    escaped = mod.render_compose_dict(source, "example.invalid", include_monolith=True)
+    api = escaped["services"]["aether-api"]
+    assert api["ports"] == ["127.0.0.1:8000:8000"]
+    assert api["environment"]["OPS_ENV"] == "production"
+    assert api["environment"]["OPS_SEED_DEMO"] == "false"
+    assert api["environment"]["OPS_CORS_ORIGINS"] == (
+        "https://aam.example.invalid,https://dev.example.invalid,https://audit.example.invalid,"
+        "https://infra.example.invalid,https://obs.example.invalid"
+    )
+    assert api["environment"]["OPS_FORWARDED_ALLOW_IPS"] == "127.0.0.1,172.30.0.0/16"
+    assert escaped["services"]["scheduler"]["depends_on"] == {"aether-api": {"condition": "service_healthy"}}
+
+    default_out = tmp_path / "cli-default"
+    assert mod.main(["--domain", "example.invalid", "--sha", "CLI", "--out", str(default_out)]) == 0
+    cli_default = yaml.safe_load(
+        (default_out / "docker-compose.prod.CLI.yml").read_text(encoding="utf-8")
+    )
+    assert "aether-api" not in cli_default["services"]
+    assert "aether-api" not in (default_out / "docker-compose.prod.CLI.yml").read_text(encoding="utf-8")
+
+    escape_out = tmp_path / "cli-escape"
+    assert (
+        mod.main(
+            [
+                "--domain",
+                "example.invalid",
+                "--sha",
+                "ESCAPE",
+                "--out",
+                str(escape_out),
+                "--include-monolith",
+            ]
+        )
+        == 0
+    )
+    cli_escape = yaml.safe_load(
+        (escape_out / "docker-compose.prod.ESCAPE.yml").read_text(encoding="utf-8")
+    )
+    assert "aether-api" in cli_escape["services"]
+
+
+def test_render_prod_dependency_graph_strips_monolith_edges_in_dict_and_list_forms():
+    mod = _load_script("deploy/prod/render_standalone_prod.py")
+    doc = {
+        "services": {
+            "aether-api": {"environment": {}, "ports": ["8000:8000"]},
+            "scheduler": {"depends_on": {"aether-api": {"condition": "service_healthy"}}},
+            "worker-list": {"depends_on": ["aether-api"]},
+            "worker-mixed": {"depends_on": ["db", "aether-api"]},
+            "db": {"image": "postgres:16-alpine"},
+            "redis": {"image": "redis:7-alpine"},
+        }
+    }
+    mod._retire_monolith(doc["services"])
+    assert "aether-api" not in doc["services"]
+    assert doc["services"]["scheduler"]["depends_on"] == {
+        "db": {"condition": "service_healthy"},
+        "redis": {"condition": "service_healthy"},
+    }
+    assert "depends_on" not in doc["services"]["worker-list"]
+    assert doc["services"]["worker-mixed"]["depends_on"] == ["db"]
 
 
 def test_render_prod_injects_shared_redis_and_https_issuer_for_all_subsystems(tmp_path):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from datetime import timedelta
 from typing import Optional
 
@@ -26,9 +27,61 @@ from backend.aam_portal.service import (
     verify_rs256_jwt,
 )
 from backend.core.database import get_db
+from backend.core.state_store import get_state_store
 from backend.core.time_utils import utc_now
 
 router = APIRouter()
+
+_REVOKED_JTI_PREFIX = "aam:revoked_jti:"
+
+
+def _is_jti_revoked(jti: Optional[str]) -> bool:
+    if not jti:
+        return False
+    return get_state_store().get(f"{_REVOKED_JTI_PREFIX}{jti}") is not None
+
+
+def _revoke_jti(jti: Optional[str], exp: Optional[int]) -> None:
+    if not jti:
+        return
+    ttl = max(60, int(exp) - int(time.time())) if exp else 3600
+    get_state_store().set(f"{_REVOKED_JTI_PREFIX}{jti}", "1", ttl_seconds=ttl)
+
+
+def _authenticate_oidc_client(
+    db: Session,
+    request: Request,
+    *,
+    authorization: Optional[str],
+    client_id: Optional[str],
+    client_secret: Optional[str],
+    audit_event: str = "OIDC_TOKEN_FAILED",
+) -> AamOidcClient:
+    basic_id, basic_secret = extract_basic_client(authorization)
+    eff_client_id = client_id or basic_id
+    eff_secret = client_secret or basic_secret
+    ip = request.client.host if request.client else "127.0.0.1"
+
+    if not eff_client_id:
+        raise HTTPException(status_code=401, detail="invalid_client")
+    client = (
+        db.query(AamOidcClient)
+        .filter(AamOidcClient.client_id == eff_client_id, AamOidcClient.status == "active")
+        .first()
+    )
+    if client is None or not verify_client_credentials(client, eff_secret):
+        record_aam_audit(
+            db,
+            event_type=audit_event,
+            actor=eff_client_id or "unknown",
+            client_id=eff_client_id or "",
+            ip_address=ip,
+            status="failed",
+            detail="客户端凭据校验失败",
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="invalid_client_credentials")
+    return client
 
 
 @router.get("/.well-known/openid-configuration")
@@ -40,6 +93,8 @@ def openid_configuration(request: Request, db: Session = Depends(get_db)):
         "authorization_endpoint": f"{base}/oauth/authorize",
         "token_endpoint": f"{base}/oauth/token",
         "userinfo_endpoint": f"{base}/oauth/userinfo",
+        "introspection_endpoint": f"{base}/oauth/introspect",
+        "revocation_endpoint": f"{base}/oauth/revoke",
         "end_session_endpoint": f"{base}/oauth/logout",
         "jwks_uri": f"{base}/.well-known/jwks.json",
         "response_types_supported": ["code"],
@@ -47,6 +102,8 @@ def openid_configuration(request: Request, db: Session = Depends(get_db)):
         "id_token_signing_alg_values_supported": ["RS256"],
         "scopes_supported": ["openid", "profile", "email", "roles"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+        "introspection_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+        "revocation_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
         "code_challenge_methods_supported": ["S256"],
         "claims_supported": [
             "sub",
@@ -111,30 +168,15 @@ def token_endpoint(
     if grant_type != "authorization_code":
         raise HTTPException(status_code=400, detail="unsupported_grant_type")
 
-    basic_id, basic_secret = extract_basic_client(authorization)
-    eff_client_id = client_id or basic_id
-    eff_secret = client_secret or basic_secret
     ip = request.client.host if request.client else "127.0.0.1"
-
-    if not eff_client_id:
-        raise HTTPException(status_code=401, detail="invalid_client")
-    client = (
-        db.query(AamOidcClient)
-        .filter(AamOidcClient.client_id == eff_client_id, AamOidcClient.status == "active")
-        .first()
+    client = _authenticate_oidc_client(
+        db,
+        request,
+        authorization=authorization,
+        client_id=client_id,
+        client_secret=client_secret,
+        audit_event="OIDC_TOKEN_FAILED",
     )
-    if client is None or not verify_client_credentials(client, eff_secret):
-        record_aam_audit(
-            db,
-            event_type="OIDC_TOKEN_FAILED",
-            actor=eff_client_id or "unknown",
-            client_id=eff_client_id or "",
-            ip_address=ip,
-            status="failed",
-            detail="客户端凭据校验失败",
-        )
-        db.commit()
-        raise HTTPException(status_code=401, detail="invalid_client_credentials")
 
     if not code:
         raise HTTPException(status_code=400, detail="missing_code")
@@ -252,7 +294,7 @@ def userinfo_endpoint(authorization: Optional[str] = Header(None), db: Session =
         raise HTTPException(status_code=401, detail="missing_bearer_token")
     token = authorization.split(" ", 1)[1].strip()
     claims = verify_rs256_jwt(db, token)
-    if claims is None:
+    if claims is None or _is_jti_revoked(claims.get("jti")):
         raise HTTPException(status_code=401, detail="invalid_or_expired_token")
 
     sid = claims.get("sid")
@@ -284,3 +326,107 @@ def userinfo_endpoint(authorization: Optional[str] = Header(None), db: Session =
         "groups": claims.get("groups", []),
         "mfa_verified": bool(claims.get("mfa_verified", False)),
     }
+
+
+@router.post("/oauth/introspect")
+def introspect_endpoint(
+    request: Request,
+    token: str = Form(...),
+    token_type_hint: Optional[str] = Form(None),
+    client_id: Optional[str] = Form(None),
+    client_secret: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """RFC 7662 token introspection returning non-sensitive active status and metadata."""
+    ensure_seeded(db)
+    _authenticate_oidc_client(
+        db,
+        request,
+        authorization=authorization,
+        client_id=client_id,
+        client_secret=client_secret,
+        audit_event="OIDC_INTROSPECT_FAILED",
+    )
+    _ = token_type_hint
+    claims = verify_rs256_jwt(db, (token or "").strip())
+    if claims is None or _is_jti_revoked(claims.get("jti")):
+        return {"active": False}
+
+    sid = claims.get("sid")
+    if sid:
+        sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
+        if sess is None or sess.status != "active":
+            return {"active": False}
+        policy = get_default_policy(db)
+        now = utc_now()
+        if sess.expires_at < now or is_session_idle_expired(sess, policy, now=now):
+            return {"active": False}
+
+    return {
+        "active": True,
+        "token_type": "Bearer",
+        "iss": claims.get("iss"),
+        "aud": claims.get("aud"),
+        "client_id": claims.get("aud"),
+        "sub": claims.get("sub"),
+        "sid": sid,
+        "jti": claims.get("jti"),
+        "iat": claims.get("iat"),
+        "exp": claims.get("exp"),
+        "scope": claims.get("scope", "openid profile email"),
+        "mfa_verified": bool(claims.get("mfa_verified", False)),
+    }
+
+
+@router.post("/oauth/revoke")
+def revoke_endpoint(
+    request: Request,
+    token: str = Form(...),
+    token_type_hint: Optional[str] = Form(None),
+    client_id: Optional[str] = Form(None),
+    client_secret: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """RFC 7009 idempotent token revocation backed by AamSession status and jti denylist."""
+    ensure_seeded(db)
+    client = _authenticate_oidc_client(
+        db,
+        request,
+        authorization=authorization,
+        client_id=client_id,
+        client_secret=client_secret,
+        audit_event="OIDC_REVOKE_FAILED",
+    )
+    _ = token_type_hint
+    ip = request.client.host if request.client else "127.0.0.1"
+    raw = (token or "").strip()
+    claims = verify_rs256_jwt(db, raw)
+    if claims is None:
+        return {"ok": True}
+
+    sid = claims.get("sid")
+    jti = claims.get("jti")
+    exp = claims.get("exp")
+    if jti:
+        _revoke_jti(jti, exp)
+
+    if sid:
+        sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
+        if sess is not None and sess.status == "active" and sess.client_id in {client.client_id, sso.SSO_CLIENT_ID}:
+            sess.status = "revoked"
+            sess.revoked_at = utc_now()
+            sess.revoked_by = f"client:{client.client_id}"
+            record_aam_audit(
+                db,
+                event_type="OIDC_TOKEN_REVOKED",
+                actor=client.client_id,
+                subject=sess.subject,
+                client_id=client.client_id,
+                ip_address=ip,
+                status="success",
+                detail=f"经 /oauth/revoke 吊销会话 sid={sid}",
+            )
+            db.commit()
+    return {"ok": True}

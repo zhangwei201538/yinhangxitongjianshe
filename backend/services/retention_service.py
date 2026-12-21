@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.time_utils import utc_now
+from backend.itsm_hub.models import InboxReadReceipt
 from backend.models.models import AlertEvent, AuditLog, BatchJob, BatchJobResult, MetricSnapshot, SystemLog
+from backend.models.obs_collab import ObsIncidentTimeline
+from backend.models.pam import PrivilegeGrant
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -48,6 +51,10 @@ def purge_old_data(db: Session) -> Dict[str, int]:
     They require an explicit archive/checkpoint procedure with an anchor record.
     Alert deletion only removes already-resolved events; batch deletion only removes
     terminal jobs (pending/running jobs are never deleted).
+    Inbox receipts and terminal PAM grants use independent day-based policies (0
+    disables each). Incident timelines are bounded like system logs by keeping the
+    newest OPS_MAX_LOG_ENTRIES rows. Audit hash-chain rows and WORM compliance/
+    recording evidence directories are never deleted here.
     """
     now = utc_now()
     result = {
@@ -56,6 +63,9 @@ def purge_old_data(db: Session) -> Dict[str, int]:
         "audit_logs": 0,
         "alert_events": 0,
         "batch_jobs": 0,
+        "inbox_receipts": 0,
+        "pam_grants": 0,
+        "obs_incident_timeline": 0,
     }
     if settings.AUDIT_RETENTION_DAYS > 0:
         cutoff = now - timedelta(days=settings.AUDIT_RETENTION_DAYS)
@@ -92,5 +102,29 @@ def purge_old_data(db: Session) -> Dict[str, int]:
             .delete(synchronize_session=False)
         )
         db.query(BatchJobResult).filter(BatchJobResult.executed_at < cutoff).delete(synchronize_session=False)
+    if settings.INBOX_RECEIPT_RETENTION_DAYS > 0:
+        cutoff = now - timedelta(days=settings.INBOX_RECEIPT_RETENTION_DAYS)
+        result["inbox_receipts"] = (
+            db.query(InboxReadReceipt)
+            .filter(InboxReadReceipt.read_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+    if settings.PAM_GRANT_RETENTION_DAYS > 0:
+        cutoff = now - timedelta(days=settings.PAM_GRANT_RETENTION_DAYS)
+        # Pending rows may be waiting for dual approval and active rows may still be
+        # usable even with a stale timestamp; neither is ever removed by retention.
+        result["pam_grants"] = (
+            db.query(PrivilegeGrant)
+            .filter(
+                PrivilegeGrant.status.in_(("expired", "rejected", "revoked")),
+                PrivilegeGrant.expires_at.isnot(None),
+                PrivilegeGrant.expires_at < cutoff,
+            )
+            .delete(synchronize_session=False)
+        )
+    if settings.MAX_LOG_ENTRIES > 0:
+        result["obs_incident_timeline"] = _keep_newest_ids(
+            db, ObsIncidentTimeline, settings.MAX_LOG_ENTRIES
+        )
     db.commit()
     return result

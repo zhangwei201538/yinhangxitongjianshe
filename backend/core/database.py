@@ -66,6 +66,7 @@ def init_db():
     import backend.models.infra_ops  # noqa: F401
     import backend.models.obs_collab  # noqa: F401
     import backend.itsm_hub.models  # noqa: F401
+    import backend.secrets_center.models  # noqa: F401
     import backend.models.pam  # noqa: F401
     import backend.qa_gate.models  # noqa: F401
     import backend.dr_bcm.models  # noqa: F401

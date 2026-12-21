@@ -143,5 +143,35 @@ describe('channel form validation', () => {
     const masked = formValues({ webhook_url: CHANNEL_MASK })
     expect(validateChannelForm('dingtalk', masked, true).webhook_url).toBe('')
     expect(validateChannelForm('dingtalk', masked, false).webhook_url).toBeTruthy()
+    expect(validateChannelForm('feishu', masked, true).webhook_url).toBe('')
+    expect(validateChannelForm('feishu', masked, false).webhook_url).toBeTruthy()
+  })
+
+  it('builds and preserves masked secret for feishu channels', () => {
+    const base = { webhook_url: CHANNEL_MASK, secret: CHANNEL_MASK, extra: 'keep' }
+    const config = buildChannelConfig('feishu', base, formValues({ webhook_url: CHANNEL_MASK, secret: CHANNEL_MASK }))
+    expect(config).toEqual({ webhook_url: CHANNEL_MASK, secret: CHANNEL_MASK, extra: 'keep' })
+  })
+
+  it('builds and validates sms channel config with masked phone support on edit', () => {
+    const cfg = buildChannelConfig(
+      'sms',
+      undefined,
+      formValues({ provider: 'aliyun', phone: '+8613800138000', template: 'SMS_01' }),
+    )
+    expect(cfg).toEqual({ provider: 'aliyun', phone: '+8613800138000', template: 'SMS_01' })
+
+    expect(validateChannelForm('sms', formValues({ provider: '', phone: 'bad', template: '' }), false)).toEqual({
+      provider: expect.any(String),
+      phone: expect.any(String),
+      template: expect.any(String),
+    })
+    expect(
+      validateChannelForm('sms', formValues({ provider: 'aliyun', phone: CHANNEL_MASK, template: 'SMS_01' }), true),
+    ).toEqual({
+      provider: '',
+      phone: '',
+      template: '',
+    })
   })
 })

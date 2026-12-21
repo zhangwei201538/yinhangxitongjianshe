@@ -31,6 +31,20 @@ def _env_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _env_float_range(name: str, default: float, *, minimum: float, maximum: float) -> float:
+    """Finite float env setting within [minimum, maximum], else the safe default."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+    except (TypeError, ValueError):
+        return default
+    if value != value or value in (float("inf"), float("-inf")) or not minimum <= value <= maximum:
+        return default
+    return value
+
+
 def _env_port(name: str, default: int) -> int:
     """TCP/UDP port env setting; out-of-range values fall back to the default."""
     value = _env_int(name, default, minimum=1)
@@ -105,7 +119,7 @@ def password_is_strong(value: str, *, minimum: int = 12) -> bool:
 
 class Settings:
     APP_NAME: str = "AETHER-OPS // 软硬一体化可观测性、运维管控与发布审核中心"
-    APP_VERSION: str = "3.0.0"
+    APP_VERSION: str = "3.1.0"
     API_PREFIX: str = "/api/v1"
 
     # Upload root. Importing settings must not create directories; callers create
@@ -357,6 +371,10 @@ class Settings:
     ]
     WEBHOOK_TIMEOUT_SECONDS: int = _env_int("OPS_WEBHOOK_TIMEOUT_SECONDS", 5)
     WEBHOOK_MAX_RESPONSE_BYTES: int = _env_int("OPS_WEBHOOK_MAX_RESPONSE_BYTES", 65536)
+    # D-55 SMS provider SPI: config validation requires both values; dispatch also
+    # requires a real provider implementation to be registered (none is bundled).
+    SMS_PROVIDER: str = os.getenv("OPS_SMS_PROVIDER", "").strip().lower()
+    SMS_API_KEY: str = os.getenv("OPS_SMS_API_KEY", "").strip()
     # One-way audit SIEM/webhook export (opt-in; empty URL reports 未配置/待接入).
     SIEM_WEBHOOK_URL: str = os.getenv("OPS_SIEM_WEBHOOK_URL", "").strip()
     SIEM_WEBHOOK_TOKEN: str = os.getenv("OPS_SIEM_WEBHOOK_TOKEN", "").strip()
@@ -373,6 +391,17 @@ class Settings:
     ALERT_EVENT_RETENTION_DAYS: int = _env_int("OPS_ALERT_RETENTION_DAYS", 90, minimum=0)
     BATCH_RESULT_RETENTION_DAYS: int = _env_int("OPS_BATCH_RETENTION_DAYS", 90, minimum=0)
     RETENTION_EVERY_TICKS: int = _env_int("OPS_RETENTION_EVERY_TICKS", 60)
+    # D-56: bounded growth for actionable-inbox receipts and terminal PAM grants.
+    # 0 disables that policy; active grants are never deleted by retention.
+    INBOX_RECEIPT_RETENTION_DAYS: int = _env_int("OPS_INBOX_RECEIPT_RETENTION_DAYS", 90, minimum=0)
+    PAM_GRANT_RETENTION_DAYS: int = _env_int("OPS_PAM_GRANT_RETENTION_DAYS", 90, minimum=0)
+    # D-51: leader-only platform self-check cadence and data-filesystem warning watermark.
+    PLATFORM_SELFCHECK_INTERVAL_SECONDS: int = _env_int("OPS_PLATFORM_SELFCHECK_INTERVAL_SECONDS", 3600)
+    PLATFORM_DISK_WARN_PERCENT: float = _env_float_range(
+        "OPS_PLATFORM_DISK_WARN_PERCENT", 85.0, minimum=1.0, maximum=100.0
+    )
+    # D-52: leader-only T-30/T-7/T-1 expiry scan cadence (dedup makes hourly rescans cheap).
+    SECRET_EXPIRY_SCAN_INTERVAL_SECONDS: int = _env_int("OPS_SECRET_EXPIRY_SCAN_INTERVAL_SECONDS", 3600)
 
     def is_production(self) -> bool:
         return (self.ENVIRONMENT or "").strip().lower() == "production"

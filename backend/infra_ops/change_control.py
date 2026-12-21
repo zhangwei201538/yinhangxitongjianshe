@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from backend.core.config import settings
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.infra_ops import ChangeTicket, ChangeWindow
+from backend.release_audit.freeze import find_effective_infra_freeze
 from backend.services.audit_service import record_audit
 
 CHANGE_SCOPES = {"all", "batch", "infra"}
@@ -52,7 +53,7 @@ def _clean_text(value: object, field: str, max_length: int) -> str:
 
 def window_to_dict(row: ChangeWindow, *, now: Optional[datetime] = None) -> dict:
     current = now or utc_now()
-    active = bool(row.enabled) and row.starts_at <= current <= row.ends_at
+    active = bool(row.enabled) and row.starts_at <= current < row.ends_at
     return {
         "id": row.id,
         "name": row.name,
@@ -94,7 +95,7 @@ def find_active_freeze_window(
             ChangeWindow.enabled == True,  # noqa: E712
             ChangeWindow.scope.in_(["all", scope]),
             ChangeWindow.starts_at <= current,
-            ChangeWindow.ends_at >= current,
+            ChangeWindow.ends_at > current,
         )
         .order_by(ChangeWindow.id.desc())
         .first()
@@ -141,7 +142,7 @@ def enforce_change_control(
     """
     current = now or utc_now()
     normalized_ticket = (ticket_no or "").strip().upper()[:64] or None
-    active_window = find_active_freeze_window(db, scope=scope, now=current)
+    active_window = find_effective_infra_freeze(db, scope=scope, at=current)
     target = f"{operation}:{scope}"
 
     if normalized_ticket:
@@ -275,7 +276,7 @@ def list_change_windows(
         query = query.filter(
             ChangeWindow.enabled == True,  # noqa: E712
             ChangeWindow.starts_at <= current,
-            ChangeWindow.ends_at >= current,
+            ChangeWindow.ends_at > current,
         )
     return query.order_by(ChangeWindow.starts_at.desc(), ChangeWindow.id.desc()).all()
 

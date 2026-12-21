@@ -72,7 +72,6 @@ def test_prometheus_scrapes_monolith_and_all_five_subsystems():
     config = yaml.safe_load((ROOT / "deploy" / "prometheus.yml").read_text(encoding="utf-8"))
     targets = config["scrape_configs"][0]["static_configs"][0]["targets"]
     assert targets == [
-        "aether-api:8000",
         "aam-portal:8000",
         "dev-release-hub:8000",
         "release-audit:8000",

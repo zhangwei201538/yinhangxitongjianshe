@@ -601,6 +601,74 @@ def _m032_aam_governance_and_dual_control_tables(conn: Connection) -> None:
     AamGovernancePolicy.__table__.create(bind=conn, checkfirst=True)
 
 
+def _m033_itsm_change_center(conn: Connection) -> None:
+    """Extend ITSM approvals for staged decisions and add execution/review/exemption storage.
+
+    Older databases already have ``itsm_change_approvals`` for single-level CAB sign-off.
+    Those rows are retained as stage ``"<level>"`` and ``admin``-only; the new columns and
+    indexes are added in place without clearing audit or business history.
+    """
+    from backend.itsm_hub.models import (
+        ChangeApproval,
+        ChangeExecution,
+        ChangePostReview,
+        ChangeRequest,
+        EmergencyExemption,
+    )
+
+    inspector = inspect(conn)
+    had_requests = inspector.has_table("itsm_change_requests")
+    had_approvals = inspector.has_table("itsm_change_approvals")
+    if not had_requests:
+        ChangeRequest.__table__.create(bind=conn, checkfirst=True)
+    else:
+        add_column_if_missing(
+            conn, "itsm_change_requests", "approval_mode", "VARCHAR(16) NOT NULL DEFAULT 'legacy'"
+        )
+
+    if not had_approvals:
+        ChangeApproval.__table__.create(bind=conn, checkfirst=True)
+    else:
+        had_stage = column_exists(conn, "itsm_change_approvals", "stage")
+        add_column_if_missing(
+            conn, "itsm_change_approvals", "stage", "VARCHAR(64) NOT NULL DEFAULT '1'"
+        )
+        add_column_if_missing(
+            conn, "itsm_change_approvals", "required_role", "VARCHAR(32) NOT NULL DEFAULT 'admin'"
+        )
+        if not had_stage:
+            # Preserve legacy single-level semantics: one row per level, each stage unique.
+            conn.execute(
+                text(
+                    "UPDATE itsm_change_approvals "
+                    "SET stage = CAST(level AS VARCHAR(64))"
+                )
+            )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_itsm_change_approvals_change_stage_reviewer "
+                "ON itsm_change_approvals (change_id, stage, approver)"
+            )
+        )
+
+    ChangeExecution.__table__.create(bind=conn, checkfirst=True)
+    ChangePostReview.__table__.create(bind=conn, checkfirst=True)
+    EmergencyExemption.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m034_secrets_ledger_tables(conn: Connection) -> None:
+    """Create the D-52 secrets ledger tables (idempotent, additive; no existing table altered).
+
+    ``secrets_assets`` carries the C1 catalog fields with unique
+    ``(provider, provider_ref, version)``; ``secrets_access_events`` stores actor/action/
+    result and a non-secret evidence digest only (never plaintext/ciphertext/key material).
+    """
+    from backend.secrets_center.models import SecretsAccessEvent, SecretsAsset
+
+    SecretsAsset.__table__.create(bind=conn, checkfirst=True)
+    SecretsAccessEvent.__table__.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -634,6 +702,8 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (30, "dr_bcm_tables", _m030_dr_bcm_tables),
     (31, "service_portal_and_handover_tables", _m031_service_portal_and_handover_tables),
     (32, "aam_governance_and_dual_control_tables", _m032_aam_governance_and_dual_control_tables),
+    (33, "itsm_change_center", _m033_itsm_change_center),
+    (34, "secrets_ledger_tables", _m034_secrets_ledger_tables),
 ]
 
 

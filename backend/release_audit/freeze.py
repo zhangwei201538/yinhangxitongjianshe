@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from backend.core.database import Base
 from backend.core.time_utils import utc_iso_z, utc_now
+from backend.models.infra_ops import ChangeWindow
 
 
 class ChangeFreezeError(ValueError):
@@ -82,12 +83,83 @@ def find_active_freeze_window(
     )
 
 
+def find_effective_release_freeze(
+    db: Session,
+    *,
+    application: str,
+    at: Optional[datetime] = None,
+) -> Optional[ChangeFreezeWindow | ChangeWindow]:
+    """Return the active freeze that should block a production release.
+
+    D-54: release rows remain authoritative for application/global release freezes;
+    the legacy infra table's global (``scope='all'``) freeze is also binding.
+    The effective window uses the half-open interval ``[starts_at, ends_at)``.
+    """
+    now = normalize_freeze_time(at) if at is not None else utc_now()
+    own = find_active_freeze_window(db, application=application, at=now)
+    if own is not None:
+        return own
+    return (
+        db.query(ChangeWindow)
+        .filter(
+            ChangeWindow.enabled.is_(True),
+            ChangeWindow.scope == "all",
+            ChangeWindow.starts_at <= now,
+            ChangeWindow.ends_at > now,
+        )
+        .order_by(ChangeWindow.ends_at.asc(), ChangeWindow.id.asc())
+        .first()
+    )
+
+
+def find_effective_infra_freeze(
+    db: Session,
+    *,
+    scope: str,
+    at: Optional[datetime] = None,
+) -> Optional[ChangeWindow | ChangeFreezeWindow]:
+    """Return the active freeze that should block an infra/batch high-impact write.
+
+    D-54: the legacy table remains authoritative for ``all|batch|infra`` scoped
+    freezes; a global row in the release table is also binding. Application-only
+    release freezes do not block unrelated infrastructure writes.
+    """
+    now = normalize_freeze_time(at) if at is not None else utc_now()
+    legacy = (
+        db.query(ChangeWindow)
+        .filter(
+            ChangeWindow.enabled.is_(True),
+            ChangeWindow.scope.in_(["all", scope]),
+            ChangeWindow.starts_at <= now,
+            ChangeWindow.ends_at > now,
+        )
+        .order_by(ChangeWindow.ends_at.asc(), ChangeWindow.id.asc())
+        .first()
+    )
+    if legacy is not None:
+        return legacy
+    return (
+        db.query(ChangeFreezeWindow)
+        .filter(
+            ChangeFreezeWindow.enabled.is_(True),
+            ChangeFreezeWindow.application.is_(None) | (ChangeFreezeWindow.application == ""),
+            ChangeFreezeWindow.starts_at <= now,
+            ChangeFreezeWindow.ends_at > now,
+        )
+        .order_by(ChangeFreezeWindow.ends_at.asc(), ChangeFreezeWindow.id.asc())
+        .first()
+    )
+
+
 def ensure_release_window_open(db: Session, application: str, *, at: Optional[datetime] = None) -> None:
-    """Raise ChangeFreezeError when a production release falls inside an active window."""
-    window = find_active_freeze_window(db, application=application, at=at)
+    """Raise when a production release falls inside either effective freeze source (D-54)."""
+    window = find_effective_release_freeze(db, application=application, at=at)
     if window is None:
         return
-    scope = f"应用 {window.application}" if window.application else "全局"
+    if isinstance(window, ChangeFreezeWindow):
+        scope = f"应用 {window.application}" if window.application else "全局"
+    else:
+        scope = "全局（基础设施变更控制）"
     raise ChangeFreezeError(
         f"当前处于变更封板期（{window.name}，{scope}，截止 {utc_iso_z(window.ends_at)}），禁止生产发布"
     )

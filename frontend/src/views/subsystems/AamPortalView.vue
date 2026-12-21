@@ -14,12 +14,23 @@ import { getSubsystemUrlByClientId } from '@/config/subsystems'
 import { useAuthStore } from '@/stores/auth'
 
 const AamAppsTab = defineAsyncComponent(() => import('@/components/aam/AamAppsTab.vue'))
+const AamSecretsTab = defineAsyncComponent(() => import('@/components/aam/AamSecretsTab.vue'))
 const AamSsoTab = defineAsyncComponent(() => import('@/components/aam/AamSsoTab.vue'))
 const GovernanceView = defineAsyncComponent(() => import('@/views/GovernanceView.vue'))
 const UsersView = defineAsyncComponent(() => import('@/views/UsersView.vue'))
 
 type AamTab =
-  'overview' | 'apps' | 'access' | 'triad' | 'sso' | 'delegations' | 'keys' | 'audit' | 'permissions' | 'users'
+  | 'overview'
+  | 'apps'
+  | 'access'
+  | 'triad'
+  | 'sso'
+  | 'delegations'
+  | 'keys'
+  | 'secrets'
+  | 'audit'
+  | 'permissions'
+  | 'users'
 
 const VALID_TABS = new Set<AamTab>([
   'overview',
@@ -29,6 +40,7 @@ const VALID_TABS = new Set<AamTab>([
   'sso',
   'delegations',
   'keys',
+  'secrets',
   'audit',
   'permissions',
   'users',
@@ -37,13 +49,18 @@ const VALID_TABS = new Set<AamTab>([
 const route = useRoute()
 const auth = useAuthStore()
 const isAdmin = computed(() => auth.isAdmin)
+const canViewSecrets = computed(() => auth.isAdmin || auth.isSecAdmin || auth.isAuditor)
+const canVerifySecrets = computed(() => auth.isAdmin || auth.isSecAdmin)
 const portal = useAamPortal()
 
 function resolveInitialTab(): AamTab {
   if (route.path === '/users') return 'users'
   if (route.path === '/permissions') return 'permissions'
   const q = route.query.tab
-  if (typeof q === 'string' && VALID_TABS.has(q as AamTab)) return q as AamTab
+  if (typeof q === 'string' && VALID_TABS.has(q as AamTab)) {
+    if (q === 'secrets' && !canViewSecrets.value) return 'overview'
+    return q as AamTab
+  }
   return 'overview'
 }
 
@@ -63,6 +80,7 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'sso', label: 'MFA 与会话策略' },
   { id: 'delegations', label: '审批代理设置' },
   { id: 'keys', label: '密钥与证书' },
+  ...(canViewSecrets.value ? [{ id: 'secrets', label: '秘钥与证书台账' }] : []),
   {
     id: 'audit',
     label: '登录审计',
@@ -191,6 +209,11 @@ onMounted(() => {
       @open-rotate-confirm="portal.rotateConfirmOpen.value = true"
       @close-rotate-confirm="portal.rotateConfirmOpen.value = false"
       @confirm-rotate="portal.handleRotateSigningKey"
+    />
+    <AamSecretsTab
+      v-else-if="activeTab === 'secrets' && canViewSecrets"
+      :can-verify="canVerifySecrets"
+      :is-auditor-only="auth.isAuditor && !canVerifySecrets"
     />
     <AamAuditTab
       v-else-if="activeTab === 'audit'"

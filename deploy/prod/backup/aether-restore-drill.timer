@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly schedule for the Aether Ops restore drill
+Requires=aether-restore-drill.service
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+AccuracySec=1m
+RandomizedDelaySec=30m
+Unit=aether-restore-drill.service
+
+[Install]
+WantedBy=timers.target

@@ -1,14 +1,25 @@
-name: AETHER-OPS CI/CD
+name: AETHER-OPS offline release gate
 
+# Offline production-render acceptance on main. This workflow never talks to a
+# deployment control plane and never skips steps: missing tooling, a failed render
+# or any failed readiness check makes the run red.
 on:
   push:
     branches:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  verify:
+  standalone-prod-render-acceptance:
+    name: Standalone production render acceptance (offline)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AETHER_DOMAIN: ci.example.invalid
+      RENDER_SHA: offline-acceptance
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,72 +29,30 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install backend dependencies & run pytest
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-          python -m pytest tests/test_paas_integration.py tests/test_visual_pipelines.py tests/test_migrations.py -q
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install frontend dependencies, type-check, test & build
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          npm run type-check
-          npm test
-          npm run build
-
-  deploy:
-    needs: verify
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger Coolify deployment and wait for rollout
-        env:
-          COOLIFY_URL: ${{ secrets.COOLIFY_URL }}
-          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
-          COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
+      - name: Install offline gate dependencies
         run: |
           set -euo pipefail
-          if [ -z "$COOLIFY_URL" ] || [ -z "$COOLIFY_TOKEN" ] || [ -z "$COOLIFY_APP_UUID" ]; then
-            echo "COOLIFY_URL / COOLIFY_TOKEN / COOLIFY_APP_UUID not set in Gitea Actions secrets; skipping remote trigger."
-            exit 0
-          fi
-          base="${COOLIFY_URL%/}"
-          echo "Requesting Coolify deployment for $COOLIFY_APP_UUID"
-          response="$(curl --fail-with-body --silent --show-error --max-time 30 \
-            --request POST "$base/api/v1/deploy" \
-            --header "Authorization: Bearer $COOLIFY_TOKEN" \
-            --header "Accept: application/json" \
-            --header "Content-Type: application/json" \
-            --data "{\"uuid\":\"$COOLIFY_APP_UUID\",\"force\":false}")"
-          echo "$response" | jq .
-          deployment_uuid="$(jq -r '.deployments[0].deployment_uuid // empty' <<<"$response")"
-          test -n "$deployment_uuid"
-          echo "Coolify accepted deployment: $deployment_uuid"
-          for attempt in $(seq 1 120); do
-            deployment="$(curl --fail-with-body --silent --show-error --max-time 20 \
-              --header "Authorization: Bearer $COOLIFY_TOKEN" \
-              --header "Accept: application/json" \
-              "$base/api/v1/deployments/$deployment_uuid")"
-            status="$(jq -r '.status // empty' <<<"$deployment")"
-            echo "Rollout poll $attempt/120: status=$status"
-            case "$status" in
-              finished)
-                echo "DEPLOYMENT_OK application=$COOLIFY_APP_UUID deployment=$deployment_uuid"
-                exit 0
-                ;;
-              failed|cancelled|cancelled-by-user)
-                echo "Coolify deployment ended with status: $status" >&2
-                jq -r '.logs // empty' <<<"$deployment" | tail -c 5000 >&2 || true
-                exit 1
-                ;;
-            esac
-            sleep 5
-          done
-          echo "Timed out waiting for Coolify deployment $deployment_uuid" >&2
-          exit 1
+          python -m pip install --upgrade pip
+          python -m pip install "PyYAML>=6.0,<7.0"
+
+      - name: Verify standalone compose contract (offline dry-run)
+        run: |
+          set -euo pipefail
+          python -m backend.scripts.verify_compose_stack --mode standalone --dry-run
+
+      - name: Render production compose without the retired monolith
+        run: |
+          set -euo pipefail
+          python deploy/prod/render_standalone_prod.py \
+            --domain "$AETHER_DOMAIN" \
+            --sha "$RENDER_SHA" \
+            --out deploy/prod
+          test -s "deploy/prod/docker-compose.prod.${RENDER_SHA}.yml"
+
+      - name: Check rendered compose with production readiness gates
+        run: |
+          set -euo pipefail
+          python -m backend.scripts.prod_readiness_check \
+            --compose "deploy/prod/docker-compose.prod.${RENDER_SHA}.yml" \
+            --format markdown \
+            | tee rendered-compose-readiness.md

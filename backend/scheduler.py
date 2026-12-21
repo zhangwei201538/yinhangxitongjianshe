@@ -193,6 +193,14 @@ async def _run() -> None:
     heartbeat_file = os.getenv("OPS_SCHEDULER_HEARTBEAT_FILE", "/tmp/aether-scheduler-heartbeat")
     leader = build_scheduler_leader_elector()
     last_ldap_sync = 0.0
+    # Run the new maintenance jobs shortly after startup (at most 60s, or one full
+    # interval when shorter), then on their configured cadence. They must not delay
+    # the first heartbeat/monitor iteration of an existing scheduler.
+    _startup = time.monotonic()
+    _selfcheck_interval = max(1, int(settings.PLATFORM_SELFCHECK_INTERVAL_SECONDS))
+    _expiry_interval = max(1, int(settings.SECRET_EXPIRY_SCAN_INTERVAL_SECONDS))
+    last_platform_selfcheck = _startup - _selfcheck_interval + min(_selfcheck_interval, 60)
+    last_secret_expiry_scan = _startup - _expiry_interval + min(_expiry_interval, 60)
 
     def _touch_heartbeat() -> None:
         try:
@@ -203,7 +211,7 @@ async def _run() -> None:
             logger.exception("scheduler heartbeat write failed")
 
     async def _monitor_with_heartbeat() -> None:
-        nonlocal last_ldap_sync
+        nonlocal last_ldap_sync, last_platform_selfcheck, last_secret_expiry_scan
         tick = 0
         standby_poll = max(
             0.1,
@@ -246,6 +254,45 @@ async def _run() -> None:
                 escalations = await asyncio.to_thread(evaluate_alert_escalations)
                 if escalations.get("new"):
                     logger.info("告警超时自动升级通知 %s 条", escalations["new"])
+                # D-51: platform self-monitoring is leader-only like every other
+                # maintenance job. The JSON snapshot it writes is what /metrics and
+                # platform_alerts channels consume across processes.
+                selfcheck_interval = max(1, int(settings.PLATFORM_SELFCHECK_INTERVAL_SECONDS))
+                if (
+                    leader.is_leader
+                    and (time.monotonic() - last_platform_selfcheck) >= selfcheck_interval
+                ):
+                    from backend.services.platform_selfcheck import run_platform_selfcheck
+
+                    report = await asyncio.to_thread(run_platform_selfcheck, lease_ok=leader.is_leader)
+                    last_platform_selfcheck = time.monotonic()
+                    if not report.get("ok"):
+                        failed = [
+                            name
+                            for name, result in report.get("probes", {}).items()
+                            if result.get("status") == "failed"
+                        ]
+                        logger.warning("[SELFCHECK] 平台自检异常 probes=%s", ",".join(failed) or "unknown")
+                    else:
+                        logger.info("[SELFCHECK] 平台自检通过 checked_at=%s", report.get("checked_at"))
+                # D-52: expiry ledger scan runs only under the same valid leader lease.
+                expiry_interval = max(1, int(settings.SECRET_EXPIRY_SCAN_INTERVAL_SECONDS))
+                if (
+                    leader.is_leader
+                    and (time.monotonic() - last_secret_expiry_scan) >= expiry_interval
+                ):
+                    from backend.secrets_center.expiry_scan import run_secret_expiry_scan
+
+                    expiry_stats = await asyncio.to_thread(run_secret_expiry_scan)
+                    last_secret_expiry_scan = time.monotonic()
+                    if expiry_stats.get("alerts_created") or expiry_stats.get("newly_expired"):
+                        logger.info(
+                            "[SECRETS] 到期扫描新建告警 %s 条、新过期 %s 条",
+                            expiry_stats.get("alerts_created", 0),
+                            expiry_stats.get("newly_expired", 0),
+                        )
+                    if expiry_stats.get("audit_error"):
+                        logger.error("[SECRETS] 到期扫描审计写入失败：%s", expiry_stats["audit_error"])
                 ldap_interval = max(0, int(settings.LDAP_SYNC_INTERVAL_SECONDS))
                 if settings.LDAP_ENABLED and ldap_interval and (time.monotonic() - last_ldap_sync) >= ldap_interval:
                     from backend.services.directory_sync import DirectorySyncService, DirectorySyncUnavailable

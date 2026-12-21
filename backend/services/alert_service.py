@@ -7,9 +7,10 @@ import logging
 import smtplib
 import socket
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from email.mime.text import MIMEText
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
@@ -33,7 +34,42 @@ _METRIC_ATTRS = {
     "load_avg": "load_avg",
 }
 
-_HTTP_CHANNEL_TYPES = ("dingtalk", "wecom", "webhook")
+_HTTP_CHANNEL_TYPES = ("dingtalk", "wecom", "webhook", "feishu")
+
+
+@dataclass(frozen=True)
+class SMSMessage:
+    """Immutable payload handed to an explicitly registered SMS provider SPI."""
+
+    provider: str
+    phone: str
+    template: str
+    text: str
+    api_key: str = field(repr=False)
+
+
+SMSProvider = Callable[[SMSMessage], Tuple[bool, str]]
+_SMS_PROVIDERS: Dict[str, SMSProvider] = {}
+
+
+def register_sms_provider(name: str, sender: SMSProvider) -> None:
+    """Register a real SMS provider implementation for the given provider name.
+
+    The repository ships no vendor client. Deployments (or isolated tests) must
+    explicitly inject one; an unregistered provider never reports fake success.
+    """
+    normalized = str(name or "").strip().lower()
+    if not normalized:
+        raise ValueError("SMS provider 名称不能为空")
+    if not callable(sender):
+        raise TypeError("SMS provider 必须是可调用对象")
+    _SMS_PROVIDERS[normalized] = sender
+
+
+def unregister_sms_provider(name: str) -> None:
+    """Remove a previously registered provider implementation (primarily for tests)."""
+    _SMS_PROVIDERS.pop(str(name or "").strip().lower(), None)
+
 
 # In-memory sustained-breach tracker keyed by (rule_id, asset_id) -> first breach UTC time.
 _pending_breaches: Dict[Tuple[int, int], datetime] = {}
@@ -95,6 +131,13 @@ def _dingtalk_signed_url(url: str, secret: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(query)))
 
 
+def _feishu_signature(timestamp: str, secret: str) -> str:
+    """Official Feishu bot signature: HMAC-SHA256(key="<timestamp>\\n<secret>", msg="")."""
+    string_to_sign = f"{timestamp}\n{secret}"
+    digest = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("utf-8")
+
+
 def _interpret_http_response(resp) -> Tuple[bool, str]:
     """A 2xx is only a success unless the JSON body carries a non-zero `errcode`."""
     status = resp.status_code
@@ -116,11 +159,131 @@ def _interpret_http_response(resp) -> Tuple[bool, str]:
     return True, f"HTTP {status}"
 
 
+def _interpret_feishu_response(resp) -> Tuple[bool, str]:
+    """D-55/C3 Feishu contract: HTTP 2xx is success; non-2xx is failure."""
+    status = resp.status_code
+    if 200 <= status < 300:
+        return True, f"HTTP {status}"
+    return False, f"HTTP {status}"
+
+
 def _is_demo_placeholder(ctype: str, url: str, smtp_host: str) -> bool:
     """Legacy demo/placeholder targets, now only eligible for dry-run in DEMO_MODE."""
     if ctype == "email":
         return not smtp_host or ".internal" in smtp_host.lower()
     return not url or "demo_" in url.lower() or ".internal" in url.lower()
+
+
+_FEISHU_PLACEHOLDER_MARKERS = (
+    "demo_",
+    "demo-",
+    "your-webhook",
+    "your_webhook",
+    "replace-with",
+    "placeholder",
+    "changeme",
+    "xxxx",
+)
+
+
+def _normalize_sms_provider(value: object) -> str:
+    return str(value or "").strip().lower()
+
+
+def _is_feishu_placeholder_url(url: str) -> bool:
+    """Reject documented/demo placeholders; allowlisted enterprise ``.internal`` stays usable."""
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    low = raw.lower()
+    if any(marker in low for marker in _FEISHU_PLACEHOLDER_MARKERS):
+        return True
+    try:
+        parsed = urlparse(raw)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if (parsed.scheme or "").lower() == "https" else 80)
+    except ValueError:
+        return True
+    if host == "invalid" or host.endswith(".invalid"):
+        return True
+    token = parsed.path.rstrip("/").rsplit("/", 1)[-1].lower()
+    if (
+        token in {"demo", "test", "token", "webhook", "placeholder", "xxxx", "xxxxxx"}
+        or token.startswith(("demo_", "demo-", "your_", "your-", "replace-", "test_", "test-"))
+        or (bool(token) and set(token) <= {"x"})
+    ):
+        return True
+    if not _is_demo_placeholder("feishu", raw, ""):
+        return False
+    return not _host_port_in_allowlist(host, port, settings.WEBHOOK_ALLOWED_HOSTS)
+
+
+def _sms_missing_fields(cfg: Dict) -> List[str]:
+    return [
+        key
+        for key in ("provider", "phone", "template")
+        if not str(cfg.get(key) or "").strip()
+    ]
+
+
+def _sms_runtime_issue(provider: str) -> Optional[str]:
+    """Return an explicit readiness error shared by config validation and dispatch."""
+    configured = _normalize_sms_provider(getattr(settings, "SMS_PROVIDER", ""))
+    if not configured:
+        return "SMS 未配置：缺少 OPS_SMS_PROVIDER"
+    api_key = str(getattr(settings, "SMS_API_KEY", "") or "").strip()
+    if not api_key:
+        return "SMS 未配置：缺少 OPS_SMS_API_KEY"
+    if provider != configured:
+        return f"SMS 渠道 provider={provider!r} 与 OPS_SMS_PROVIDER={configured!r} 不一致"
+    return None
+
+
+def validate_notification_channel_config(channel_type: str, config: Dict) -> Tuple[bool, str]:
+    """Type-specific channel config validation shared with the channel API.
+
+    Legacy types keep their historical permissive config contract. Feishu requires
+    a real ``webhook_url``; SMS requires all three channel fields plus a selected
+    runtime provider/key. Provider SPI implementation readiness is checked only
+    at dispatch time, so a configured channel can still be saved for later wiring.
+    """
+    ctype = str(channel_type or "").strip().lower()
+    if not isinstance(config, dict):
+        return False, "config 必须是 JSON 对象"
+    if ctype == "feishu":
+        raw_url = config.get("webhook_url")
+        url = str(raw_url).strip() if raw_url is not None else ""
+        if not url:
+            return False, "飞书渠道必须配置 webhook_url"
+        if _is_feishu_placeholder_url(url):
+            return False, "飞书 webhook_url 不能使用演示/占位地址"
+        try:
+            parsed = urlparse(url)
+            scheme = (parsed.scheme or "").lower()
+            hostname = parsed.hostname or ""
+            port = parsed.port
+        except ValueError:
+            return False, "飞书 webhook_url 格式无效"
+        if not hostname or (port is not None and not 1 <= port <= 65535):
+            return False, "飞书 webhook_url 格式无效"
+        scheme_allowed = scheme == "https" or (
+            scheme == "http"
+            and settings.ALLOW_INSECURE_WEBHOOK_DEV
+            and not settings.is_production()
+        )
+        if not scheme_allowed:
+            return False, "飞书 webhook_url 仅支持 https 协议（本地开发例外需显式开启开关）"
+        return True, ""
+    if ctype == "sms":
+        missing = _sms_missing_fields(config)
+        if missing:
+            return False, "SMS 渠道配置缺少必填字段: " + ", ".join(missing)
+        provider = _normalize_sms_provider(config.get("provider"))
+        issue = _sms_runtime_issue(provider)
+        if issue:
+            return False, issue
+        return True, ""
+    return True, ""
 
 
 def _resolve_host_addresses(hostname: str, port: int) -> List[str]:
@@ -595,13 +758,49 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):
         raise RuntimeError("没有可用的校验地址")
 
 
+def _dispatch_sms(cfg: Dict, title: str, message: str) -> Tuple[bool, str]:
+    """Honest SMS dispatch: configured env + fields + injected SPI are all required."""
+    missing = _sms_missing_fields(cfg)
+    if missing:
+        return False, "SMS 渠道配置缺少必填字段: " + ", ".join(missing)
+    provider = _normalize_sms_provider(cfg.get("provider"))
+    issue = _sms_runtime_issue(provider)
+    if issue:
+        return False, issue
+    sender = _SMS_PROVIDERS.get(provider)
+    if sender is None:
+        return (
+            False,
+            f"SMS 已配置 OPS_SMS_PROVIDER={provider!r}，但未接入真实 provider SPI 实现，未发送",
+        )
+    sms = SMSMessage(
+        provider=provider,
+        phone=str(cfg.get("phone") or "").strip(),
+        template=str(cfg.get("template") or "").strip(),
+        text=f"{title}\n{message}",
+        api_key=str(settings.SMS_API_KEY).strip(),
+    )
+    try:
+        result = sender(sms)
+    except Exception as exc:
+        return False, _safe_dispatch_error(exc)
+    if not isinstance(result, tuple) or len(result) != 2 or not isinstance(result[0], bool):
+        return False, "SMS provider SPI 返回格式无效"
+    ok, info = result
+    detail = str(info).strip()
+    if not detail:
+        detail = "SMS OK" if ok else "SMS 发送失败"
+    return ok, detail
+
+
 def dispatch_notification(channel: NotificationChannel, title: str, message: str) -> Tuple[bool, str]:
     """
-    Dispatch alert to Webhook / DingTalk / WeCom / Email.
+    Dispatch alert to Webhook / DingTalk / WeCom / Feishu / Email / SMS.
 
     Delivery is only reported as successful when the HTTP response is 2xx (and,
     for robot APIs, `errcode == 0`). Dry-run "success" is strictly limited to
-    OPS_SEED_DEMO; production/non-demo installs report real configuration or delivery errors.
+    legacy channels in OPS_SEED_DEMO; Feishu placeholders and all SMS paths never
+    fabricate success. SMS additionally requires a registered real provider SPI.
     """
     try:
         cfg = json.loads(channel.config_json or "{}")
@@ -611,11 +810,24 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
         cfg = {}
 
     ctype = (channel.channel_type or "").lower()
-    url = str(cfg.get("webhook_url") or cfg.get("url") or "").strip()
+    if ctype == "feishu":
+        url = str(cfg.get("webhook_url") or "").strip()
+    else:
+        url = str(cfg.get("webhook_url") or cfg.get("url") or "").strip()
     smtp_host = str(cfg.get("smtp_host") or "").strip()
 
-    if ctype not in ("email", *_HTTP_CHANNEL_TYPES):
+    if ctype not in ("email", *_HTTP_CHANNEL_TYPES, "sms"):
         return False, f"不支持的通知渠道类型: {ctype}"
+
+    if ctype == "sms":
+        # Never enter the legacy OPS_SEED_DEMO simulation branch for SMS.
+        return _dispatch_sms(cfg, title, message)
+
+    if ctype == "feishu":
+        if not url:
+            return False, "未配置飞书 webhook_url，无法发送 feishu 通知"
+        if _is_feishu_placeholder_url(url):
+            return False, "飞书 webhook_url 是演示/占位地址，已拒绝发送"
 
     if settings.SEED_DEMO and _is_demo_placeholder(ctype, url, smtp_host):
         if ctype == "email":
@@ -693,6 +905,18 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
         payload = {"msgtype": "markdown", "markdown": {"content": f"**{title}**\n{message}"}}
         return _notify_with_retry(
             lambda: _interpret_http_response(_post_json_pinned(url, payload, **pinned_kwargs)),
+            breaker_name=f"webhook:{hostname}",
+        )
+
+    if ctype == "feishu":
+        payload: Dict = {"msg_type": "text", "content": {"text": f"{title}\n{message}"}}
+        secret = str(cfg.get("secret") or "").strip()
+        if secret:
+            timestamp = str(int(time.time()))
+            payload["timestamp"] = timestamp
+            payload["sign"] = _feishu_signature(timestamp, secret)
+        return _notify_with_retry(
+            lambda: _interpret_feishu_response(_post_json_pinned(url, payload, **pinned_kwargs)),
             breaker_name=f"webhook:{hostname}",
         )
 

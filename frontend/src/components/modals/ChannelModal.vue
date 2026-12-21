@@ -30,6 +30,9 @@ const form = reactive({
   sender: configString('sender'),
   username: configString('username'),
   password: configString('password'),
+  provider: configString('provider'),
+  phone: configString('phone'),
+  template: configString('template'),
   enabled: props.channel?.enabled ?? true,
 })
 
@@ -106,12 +109,14 @@ async function save(): Promise<void> {
           class="cyber-input mt-1 w-full rounded-control px-3 py-2 disabled:opacity-50"
         >
           <option value="dingtalk">钉钉机器人 (DingTalk)</option>
+          <option value="feishu">飞书机器人 (Feishu)</option>
           <option value="wecom">企业微信 (WeCom)</option>
           <option value="webhook">通用 Webhook</option>
           <option value="email">邮件 (SMTP Email)</option>
+          <option value="sms">短信通知 (SMS)</option>
         </select>
       </div>
-      <div v-if="form.channel_type !== 'email'">
+      <div v-if="form.channel_type !== 'email' && form.channel_type !== 'sms'">
         <label class="text-ink-muted" for="channel-url">
           Webhook URL {{ editing ? '(保留 ****** 则不修改原地址)' : '' }}
         </label>
@@ -210,7 +215,53 @@ async function save(): Promise<void> {
           </div>
         </div>
       </template>
-      <div v-if="form.channel_type === 'dingtalk'">
+      <template v-if="form.channel_type === 'sms'">
+        <div>
+          <label class="text-ink-muted" for="channel-sms-provider">短信服务商 (provider) *</label>
+          <input
+            id="channel-sms-provider"
+            v-model.trim="form.provider"
+            class="cyber-input mt-1 w-full rounded-control px-3 py-2"
+            placeholder="例如 aliyun / tencent（需后端配置 OPS_SMS_PROVIDER）"
+            :aria-invalid="Boolean(errors.provider)"
+            :aria-describedby="errors.provider ? 'channel-provider-error' : undefined"
+          />
+          <p v-if="errors.provider" id="channel-provider-error" role="alert" class="mt-1 text-status-danger">
+            {{ errors.provider }}
+          </p>
+        </div>
+        <div>
+          <label class="text-ink-muted" for="channel-sms-phone">
+            接收手机号 (phone) * {{ editing ? '(保留 ****** 则不修改原号码)' : '' }}
+          </label>
+          <input
+            id="channel-sms-phone"
+            v-model.trim="form.phone"
+            class="cyber-input mt-1 w-full rounded-control px-3 py-2"
+            placeholder="+8613800138000"
+            :aria-invalid="Boolean(errors.phone)"
+            :aria-describedby="errors.phone ? 'channel-phone-error' : undefined"
+          />
+          <p v-if="errors.phone" id="channel-phone-error" role="alert" class="mt-1 text-status-danger">
+            {{ errors.phone }}
+          </p>
+        </div>
+        <div>
+          <label class="text-ink-muted" for="channel-sms-template">短信模板 (template) *</label>
+          <input
+            id="channel-sms-template"
+            v-model.trim="form.template"
+            class="cyber-input mt-1 w-full rounded-control px-3 py-2"
+            placeholder="SMS_ALERT_001"
+            :aria-invalid="Boolean(errors.template)"
+            :aria-describedby="errors.template ? 'channel-template-error' : undefined"
+          />
+          <p v-if="errors.template" id="channel-template-error" role="alert" class="mt-1 text-status-danger">
+            {{ errors.template }}
+          </p>
+        </div>
+      </template>
+      <div v-if="form.channel_type === 'dingtalk' || form.channel_type === 'feishu'">
         <label class="text-ink-muted" for="channel-secret">加签密钥 (secret)</label>
         <input
           id="channel-secret"
@@ -218,7 +269,7 @@ async function save(): Promise<void> {
           type="password"
           autocomplete="new-password"
           class="cyber-input mt-1 w-full rounded-control px-3 py-2"
-          placeholder="钉钉机器人加签 secret（可选）"
+          :placeholder="form.channel_type === 'feishu' ? '飞书机器人签名密钥（可选）' : '钉钉机器人加签 secret（可选）'"
         />
         <p v-if="editing" class="mt-1 text-[11px] text-ink-subtle">
           编辑时保持 ****** 表示不修改；清空并保存表示清除。

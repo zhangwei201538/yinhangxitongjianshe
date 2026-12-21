@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Moon, Radar, Sun } from '@lucide/vue'
+import { ApiError } from '@/api/client'
 import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
@@ -14,8 +15,9 @@ const auth = useAuthStore()
 const ui = useUiStore()
 const appContext = useAppContextStore()
 
-const form = reactive({ username: '', password: '' })
-const errors = reactive({ username: '', password: '' })
+const form = reactive({ username: '', password: '', otp: '' })
+const errors = reactive({ username: '', password: '', otp: '' })
+const mfaRequired = ref(false)
 const loginError = ref('')
 const loading = ref(false)
 const forcePasswordChangeOpen = ref(false)
@@ -46,7 +48,13 @@ if (aamErrorCode) loginError.value = AAM_ERRORS[aamErrorCode] || 'AAM 登录验�
 function validate(): boolean {
   errors.username = form.username.trim() ? '' : '请输入用户名'
   errors.password = form.password ? '' : '请输入密码'
-  return !errors.username && !errors.password
+  errors.otp = mfaRequired.value && !/^\d{6}$/.test(form.otp.trim()) ? '请输入 6 位数字动态口令' : ''
+  return !errors.username && !errors.password && !errors.otp
+}
+
+function extractMfaRequired(error: unknown): boolean {
+  if (!(error instanceof ApiError) || !error.detail || typeof error.detail !== 'object') return false
+  return Boolean((error.detail as { mfa_required?: unknown }).mfa_required)
 }
 
 async function submit(): Promise<void> {
@@ -54,7 +62,7 @@ async function submit(): Promise<void> {
   if (!validate() || loading.value) return
   loading.value = true
   try {
-    const user = await auth.login(form.username.trim(), form.password)
+    const user = await auth.login(form.username.trim(), form.password, mfaRequired.value ? form.otp.trim() : undefined)
     if (auth.passwordChangeRequired) {
       forcePasswordReason.value = auth.passwordChangeReason || '根据口令安全策略，请先修改密码后再进入控制台。'
       forcePasswordChangeOpen.value = true
@@ -63,6 +71,9 @@ async function submit(): Promise<void> {
     ui.notify(`欢迎回来，${user.full_name || user.username}`, 'success')
     void router.replace(nextPath())
   } catch (error) {
+    if (extractMfaRequired(error)) {
+      mfaRequired.value = true
+    }
     loginError.value = (error as Error).message || '登录失败'
   } finally {
     loading.value = false
@@ -73,12 +84,16 @@ async function onForcedPasswordSaved(): Promise<void> {
   forcePasswordChangeOpen.value = false
   forcePasswordReason.value = null
   form.password = ''
+  form.otp = ''
+  mfaRequired.value = false
   await auth.logout()
 }
 
 function fillDemoAccount(username: string, password: string): void {
   form.username = username
   form.password = password
+  form.otp = ''
+  mfaRequired.value = false
   loginError.value = ''
 }
 </script>
@@ -145,6 +160,26 @@ function fillDemoAccount(username: string, password: string): void {
         <p v-if="errors.password" id="login-password-error" class="-mt-2 text-xs text-status-danger" role="alert">
           {{ errors.password }}
         </p>
+        <template v-if="mfaRequired">
+          <label for="login-otp" class="field-label">
+            动态口令 (TOTP)
+            <input
+              id="login-otp"
+              v-model.trim="form.otp"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="6"
+              class="field-input w-full px-3 py-2.5 text-sm"
+              placeholder="请输入 6 位动态口令"
+              :aria-invalid="Boolean(errors.otp)"
+              :aria-describedby="errors.otp ? 'login-otp-error' : undefined"
+            />
+          </label>
+          <p v-if="errors.otp" id="login-otp-error" class="-mt-2 text-xs text-status-danger" role="alert">
+            {{ errors.otp }}
+          </p>
+        </template>
         <p
           v-if="loginError"
           id="login-form-error"

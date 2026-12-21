@@ -2,6 +2,11 @@ global:
   scrape_interval: 10s
   evaluation_interval: 10s
 
+# D-51: minimal platform-self-monitoring rules. Mount this path from
+# deploy/prometheus-rules.yml (see docker-compose.yml prometheus service).
+rule_files:
+  - /etc/prometheus/prometheus-rules.yml
+
 scrape_configs:
   - job_name: 'aether-ops-control-center'
     metrics_path: '/metrics'
@@ -10,10 +15,10 @@ scrape_configs:
       # Written at container start from OPS_METRICS_TOKEN by prometheus-entrypoint.sh.
       credentials_file: /tmp/metrics_token
     static_configs:
-      # Monolith + infra/obs expose /metrics today. AAM/dev/audit targets are ready for
-      # the Antigravity-side one-line install_subsystem_metrics(instance) integration.
+      # D-58: production renders retire the deprecated monolith, so only the five
+      # authoritative subsystem hosts are scraped. Every host serves the shared
+      # token-gated /metrics exporter (including platform/selfcheck samples).
       - targets:
-          - 'aether-api:8000'
           - 'aam-portal:8000'
           - 'dev-release-hub:8000'
           - 'release-audit:8000'

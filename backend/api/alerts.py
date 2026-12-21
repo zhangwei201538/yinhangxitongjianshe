@@ -23,6 +23,7 @@ from backend.services.alert_service import (
     dispatch_notification,
     evaluate_alert_rules,
     notify_alert_resolved,
+    validate_notification_channel_config,
 )
 from backend.services.audit_service import record_audit
 
@@ -58,7 +59,7 @@ def _serialize_rule(r: AlertRule) -> dict:
 
 
 MASK = "******"
-_SENSITIVE_HINTS = ("password", "secret", "token", "key", "sign", "webhook", "url")
+_SENSITIVE_HINTS = ("password", "secret", "token", "key", "sign", "webhook", "url", "phone")
 
 
 def _is_sensitive(k: str) -> bool:
@@ -84,6 +85,12 @@ def _merge_config(old: dict, new: dict) -> dict:
             continue
         merged[key] = value
     return merged
+
+
+def _ensure_valid_channel_config(channel_type: str, config: dict) -> None:
+    ok, reason = validate_notification_channel_config(channel_type, config)
+    if not ok:
+        raise HTTPException(status_code=422, detail=reason)
 
 
 def _serialize_channel(c: NotificationChannel) -> dict:
@@ -451,6 +458,7 @@ def create_channel(
 ):
     if db.query(NotificationChannel).filter(NotificationChannel.name == req.name).first():
         raise HTTPException(status_code=409, detail="同名通知渠道已存在")
+    _ensure_valid_channel_config(req.channel_type, req.config)
     ch = NotificationChannel(
         name=req.name,
         channel_type=req.channel_type.lower(),
@@ -490,15 +498,22 @@ def update_channel(
     if req.name is not None and req.name != ch.name:
         if db.query(NotificationChannel).filter(NotificationChannel.name == req.name).first():
             raise HTTPException(status_code=409, detail="同名通知渠道已存在")
+    try:
+        old_cfg = json.loads(ch.config_json or "{}")
+        if not isinstance(old_cfg, dict):
+            old_cfg = {}
+    except Exception:
+        old_cfg = {}
+    effective_type = req.channel_type if req.channel_type is not None else ch.channel_type
+    merged_cfg = _merge_config(old_cfg, req.config) if req.config is not None else old_cfg
+    if req.channel_type is not None or req.config is not None:
+        _ensure_valid_channel_config(effective_type, merged_cfg)
+    if req.name is not None and req.name != ch.name:
         ch.name = req.name
     if req.channel_type is not None:
-        ch.channel_type = req.channel_type
+        ch.channel_type = req.channel_type.lower()
     if req.config is not None:
-        try:
-            old_cfg = json.loads(ch.config_json or "{}")
-        except Exception:
-            old_cfg = {}
-        ch.config_json = json.dumps(_merge_config(old_cfg, req.config), ensure_ascii=False)
+        ch.config_json = json.dumps(merged_cfg, ensure_ascii=False)
     if req.enabled is not None:
         ch.enabled = req.enabled
     try:

@@ -147,6 +147,15 @@ def get_prometheus_metrics_bytes() -> bytes:
     for labels, asset in rows:
         lines.append(f"aether_node_up{{{labels}}} {0 if asset.status == 'offline' else 1}")
 
+    # D-51/D-56: persisted self-check health plus read-only storage gauges. Imported
+    # lazily so monitor service startup has no dependency on optional evidence paths.
+    from backend.services.platform_selfcheck import render_platform_selfcheck_metrics
+    from backend.services.storage_usage import render_storage_dir_metrics
+    from backend.secrets_center.metrics import render_secret_metrics_lines
+
+    lines.extend(render_platform_selfcheck_metrics())
+    lines.extend(render_storage_dir_metrics())
+    lines.extend(render_secret_metrics_lines())
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 

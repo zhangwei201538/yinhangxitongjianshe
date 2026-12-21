@@ -1,0 +1,55 @@
+# D-51 minimal self-monitoring rules. A Prometheus rule evaluation without an
+# Alertmanager only records ALERTS series; paging still goes through the
+# scheduler self-check and opted-in platform_alerts notification channels.
+groups:
+  - name: aether-platform-self-monitoring
+    rules:
+      - alert: AetherPlatformTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "Aether platform scrape target is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (job={{ $labels.job }})."
+
+      - alert: AetherPlatformSelfcheckFailed
+        expr: aether_platform_selfcheck_up == 0
+        for: 10m
+        labels:
+          severity: warning
+          component: platform
+        annotations:
+          summary: "Aether platform self-check failed or has not produced a snapshot"
+          description: "At least one probe (DB, Redis, uploads disk, audit chain, lease or backup freshness) failed."
+
+      - alert: AetherPlatformDiskWatermarkExceeded
+        expr: aether_platform_disk_used_percent{dir="uploads"} >= 85
+        for: 10m
+        labels:
+          severity: warning
+          component: platform
+        annotations:
+          summary: "Aether uploads data filesystem is above its warning watermark"
+          description: "Uploads data filesystem usage is {{ $value }} percent (default threshold 85%)."
+
+      - alert: AetherAuditChainBroken
+        expr: aether_audit_chain_ok == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: audit
+        annotations:
+          summary: "Aether audit hash chain verification failed"
+          description: "The latest platform self-check did not verify the audit hash chain or has not run yet."
+
+      - alert: AetherBackupStale
+        expr: aether_backup_age_seconds > 90000
+        for: 5m
+        labels:
+          severity: critical
+          component: backup
+        annotations:
+          summary: "Aether production backup is older than 25 hours"
+          description: "Seconds since the last successful paired DB+uploads backup: {{ $value }} (threshold 90000s / 25h)."

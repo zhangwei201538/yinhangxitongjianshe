@@ -1,6 +1,6 @@
 [project]
 name = "aether-ops-control-center"
-version = "3.0.0"
+version = "3.1.0"
 description = "AETHER-OPS 企业级可观测性、运维管控与发布审核中心"
 requires-python = ">=3.11"
 

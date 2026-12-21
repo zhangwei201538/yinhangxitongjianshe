@@ -258,7 +258,7 @@ def _validate_optional_channel_config(config: Optional[Dict[str, Any]]) -> Optio
     return _validate_channel_config(config)
 
 
-ChannelType = Literal["webhook", "dingtalk", "wecom", "email"]
+ChannelType = Literal["webhook", "dingtalk", "wecom", "email", "feishu", "sms"]
 
 
 def _normalize_channel_type(value):
@@ -267,7 +267,7 @@ def _normalize_channel_type(value):
 
 class NotificationChannelCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
-    channel_type: ChannelType  # webhook / dingtalk / wecom / email
+    channel_type: ChannelType  # webhook / dingtalk / wecom / email / feishu / sms
     config: Dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
 

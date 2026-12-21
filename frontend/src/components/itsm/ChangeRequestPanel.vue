@@ -5,20 +5,24 @@ import {
   closeChangeRequestPvt,
   createChangeRequest,
   executeChangeRequest,
+  fetchChangeMetrics,
   listChangeRequests,
   rejectChangeRequest,
   rollbackChangeRequest,
   startPvtChangeRequest,
   submitChangeRequest,
   type ChangeLevel,
+  type ChangeMetricsResponse,
   type ChangeRequestItem,
   type ChangeStatus,
   type DataSourceStatus,
 } from '@/api/itsm'
 import DualControlModal, { type DualControlConfirmPayload } from '@/components/DualControlModal.vue'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
+import ChangeCalendarView from '@/components/itsm/ChangeCalendarView.vue'
 import ChangeRequestCreateForm, { type ChangeRequestFormState } from '@/components/itsm/ChangeRequestCreateForm.vue'
 import ChangeRequestDetail from '@/components/itsm/ChangeRequestDetail.vue'
+import ChangeWorkflowExtras from '@/components/itsm/ChangeWorkflowExtras.vue'
 import { useFormDraft } from '@/composables/useFormDraft'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -26,7 +30,10 @@ import { useUiStore } from '@/stores/ui'
 const auth = useAuthStore()
 const ui = useUiStore()
 const canWrite = computed(() => auth.can('operator'))
+const isAdmin = computed(() => auth.isAdmin)
 
+const activeSubView = ref<'list' | 'calendar'>('list')
+const metrics = ref<ChangeMetricsResponse | null>(null)
 const loading = ref(false)
 const acting = ref(false)
 const source = ref<DataSourceStatus>('live')
@@ -285,6 +292,9 @@ function handleMobileAction(id: string) {
 
 onMounted(() => {
   void loadChanges()
+  void fetchChangeMetrics().then((res) => {
+    metrics.value = res
+  })
 })
 </script>
 
@@ -296,6 +306,24 @@ onMounted(() => {
         <span class="bank-card-meta">分级管控（常规/重大/紧急）、影响面与回退方案强校验、双人复核令牌会签</span>
       </div>
       <div class="cr-head-actions">
+        <button
+          type="button"
+          class="bank-btn is-sm"
+          :class="{ 'is-primary': activeSubView === 'list' }"
+          data-testid="cr-tab-list"
+          @click="activeSubView = 'list'"
+        >
+          变更单
+        </button>
+        <button
+          type="button"
+          class="bank-btn is-sm"
+          :class="{ 'is-primary': activeSubView === 'calendar' }"
+          data-testid="cr-tab-calendar"
+          @click="activeSubView = 'calendar'"
+        >
+          变更日历
+        </button>
         <button type="button" class="bank-btn is-sm" data-testid="cr-refresh-btn" @click="loadChanges">刷新</button>
         <button
           v-if="canWrite"
@@ -309,63 +337,93 @@ onMounted(() => {
       </div>
     </div>
 
+    <div v-if="metrics && metrics.source === 'live'" class="cr-metrics-bar" data-testid="cr-metrics-bar">
+      <span
+        >冻结窗口：<b>{{ metrics.active_freeze_windows ?? '—' }}</b></span
+      >
+      <span
+        >平均审批(h)：<b>{{ metrics.avg_approval_hours ?? '—' }}</b></span
+      >
+      <span
+        >成功率：<b>{{ metrics.change_success_rate != null ? `${metrics.change_success_rate}%` : '—' }}</b></span
+      >
+      <span
+        >回滚率：<b>{{ metrics.rollback_rate != null ? `${metrics.rollback_rate}%` : '—' }}</b></span
+      >
+      <span
+        >待复盘：<b>{{ metrics.unreviewed_count ?? '—' }}</b></span
+      >
+    </div>
+
     <div v-if="source === 'unavailable'" class="cr-fallback-banner" role="status" data-testid="cr-fallback-banner">
       {{ statusNote || '未接入：/api/v1/itsm/changes 暂不可用。' }}
     </div>
 
-    <ChangeRequestCreateForm
-      v-if="formOpen && canWrite"
-      :form="form"
-      :form-error="formError"
-      :has-draft-restored="crDraftRestored"
-      @submit="handleCreateSubmit"
-      @cancel="formOpen = false"
-      @clear-draft="clearCrDraft(true)"
-      @update:form="(next) => Object.assign(form, next)"
-    />
+    <ChangeCalendarView v-if="activeSubView === 'calendar'" />
 
-    <div class="cr-grid">
-      <div class="cr-list">
-        <div v-if="loading" class="bank-empty">正在加载变更单…</div>
-        <div v-else-if="items.length === 0" class="bank-empty">暂无变更单记录。</div>
-        <button
-          v-for="item in items"
-          :key="item.id"
-          type="button"
-          class="bank-list-item"
-          :class="{ 'is-active': selected?.id === item.id }"
-          @click="selectedId = item.id"
-        >
-          <span class="bank-list-title">
-            <span class="bank-mono">{{ item.cr_number }}</span>
-            <span class="bank-badge" :class="item.change_level === 'emergency' ? 'is-bad' : 'is-warn'">
-              {{ LEVEL_LABELS[item.change_level] }}
-            </span>
-          </span>
-          <span class="bank-list-sub">{{ item.title }} · {{ STEP_LABELS[item.status] }}</span>
-        </button>
-      </div>
-
-      <ChangeRequestDetail
-        v-if="selected"
-        v-model:reject-comment="rejectComment"
-        v-model:pvt-note="pvtNote"
-        v-model:rollback-reason="rollbackReason"
-        :selected="selected"
-        :steps="STEPS"
-        :step-labels="STEP_LABELS"
-        :can-write="canWrite"
-        :can-rollback="canRollback"
-        :acting="acting"
-        @submit-cab="handleSubmitCab"
-        @open-dual-approve="dualModalOpen = true"
-        @reject="handleReject"
-        @execute="handleExecute"
-        @start-pvt="handleStartPvt"
-        @pvt-close="handlePvtClose"
-        @rollback="handleRollback"
+    <template v-else>
+      <ChangeRequestCreateForm
+        v-if="formOpen && canWrite"
+        :form="form"
+        :form-error="formError"
+        :has-draft-restored="crDraftRestored"
+        @submit="handleCreateSubmit"
+        @cancel="formOpen = false"
+        @clear-draft="clearCrDraft(true)"
+        @update:form="(next) => Object.assign(form, next)"
       />
-    </div>
+
+      <div class="cr-grid">
+        <div class="cr-list">
+          <div v-if="loading" class="bank-empty">正在加载变更单…</div>
+          <div v-else-if="items.length === 0" class="bank-empty">暂无变更单记录。</div>
+          <button
+            v-for="item in items"
+            :key="item.id"
+            type="button"
+            class="bank-list-item"
+            :class="{ 'is-active': selected?.id === item.id }"
+            @click="selectedId = item.id"
+          >
+            <span class="bank-list-title">
+              <span class="bank-mono">{{ item.cr_number }}</span>
+              <span class="bank-badge" :class="item.change_level === 'emergency' ? 'is-bad' : 'is-warn'">
+                {{ LEVEL_LABELS[item.change_level] }}
+              </span>
+            </span>
+            <span class="bank-list-sub">{{ item.title }} · {{ STEP_LABELS[item.status] }}</span>
+          </button>
+        </div>
+
+        <div v-if="selected" class="cr-right-col">
+          <ChangeRequestDetail
+            v-model:reject-comment="rejectComment"
+            v-model:pvt-note="pvtNote"
+            v-model:rollback-reason="rollbackReason"
+            :selected="selected"
+            :steps="STEPS"
+            :step-labels="STEP_LABELS"
+            :can-write="canWrite"
+            :can-rollback="canRollback"
+            :acting="acting"
+            @submit-cab="handleSubmitCab"
+            @open-dual-approve="dualModalOpen = true"
+            @reject="handleReject"
+            @execute="handleExecute"
+            @start-pvt="handleStartPvt"
+            @pvt-close="handlePvtClose"
+            @rollback="handleRollback"
+          />
+          <ChangeWorkflowExtras
+            :selected="selected"
+            :current-username="auth.user?.username || ''"
+            :is-admin="isAdmin"
+            :can-write="canWrite"
+            @updated="loadChanges"
+          />
+        </div>
+      </div>
+    </template>
 
     <DualControlModal
       :open="dualModalOpen"
@@ -396,6 +454,21 @@ onMounted(() => {
 .cr-head-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cr-metrics-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 6px 14px;
+  border-bottom: 1px solid #e5e7eb;
+  background: #f9fafb;
+  font-size: 12px;
+}
+
+.cr-right-col {
+  min-width: 0;
 }
 
 .cr-fallback-banner {

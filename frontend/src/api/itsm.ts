@@ -43,13 +43,79 @@ export type ChangeStatus =
 export interface ChangeApprovalRecord {
   id?: number
   stage: string
+  required_role?: string
   level?: number
   approver: string
+  reviewer?: string
   decision: 'approved' | 'rejected' | 'pending'
   comment: string
   aam_verified?: boolean
   approval_token_ref?: string
   decided_at: string | null
+}
+
+export interface ChangeStageConfigItem {
+  stage: string
+  required_role: string
+}
+
+export interface ChangeCalendarFreezeWindow {
+  id?: number | string
+  title?: string
+  name?: string
+  application?: string
+  start?: string
+  end?: string
+  starts_at?: string
+  ends_at?: string
+  reason?: string
+}
+
+export interface ChangeCalendarConflict {
+  application?: string
+  window?: string
+  detail?: string
+  reason?: string
+  change_ids?: Array<number | string>
+}
+
+export interface ChangeCalendarResponse {
+  freeze_windows: ChangeCalendarFreezeWindow[]
+  changes: ChangeRequestItem[]
+  capacity_conflicts: ChangeCalendarConflict[]
+  source: DataSourceStatus
+  message?: string
+}
+
+export interface ChangeExecutionPayload {
+  center: 'release' | 'pipeline' | 'manual'
+  external_run_ref: string
+  result: string
+  evidence_digest: string
+}
+
+export interface ChangePostReviewPayload {
+  outcome: string
+  incident_ref?: string
+  lesson: string
+  action_items: string[]
+}
+
+export interface EmergencyExemptionPayload {
+  ticket_id: string
+  reason: string
+  expires_at: string
+  reviewer: string
+}
+
+export interface ChangeMetricsResponse {
+  active_freeze_windows: number | null
+  avg_approval_hours: number | null
+  change_success_rate: number | null
+  rollback_rate: number | null
+  unreviewed_count: number | null
+  source: DataSourceStatus
+  message?: string
 }
 
 export interface ChangeRequestItem {
@@ -124,7 +190,10 @@ export interface MajorIncidentReportItem {
 interface BackendChangeApproval {
   id?: number
   change_id?: number
+  stage?: string
+  required_role?: string
   approver?: string
+  reviewer?: string
   level?: number
   decision?: string
   comment?: string
@@ -264,11 +333,20 @@ function errorText(err: unknown, fallback: string): string {
 function mapApproval(raw: BackendChangeApproval): ChangeApprovalRecord {
   const decision = raw.decision === 'approved' || raw.decision === 'rejected' ? raw.decision : 'pending'
   const verified = Boolean(raw.aam_verified)
+  const stage =
+    typeof raw.stage === 'string' && raw.stage.trim()
+      ? raw.stage.trim()
+      : typeof raw.level === 'number'
+        ? `第 ${raw.level} 级会签`
+        : 'CAB 会签'
+  const reviewer = raw.reviewer || raw.approver || ''
   return {
     id: raw.id,
     level: raw.level,
-    stage: typeof raw.level === 'number' ? `第 ${raw.level} 级会签` : 'CAB 会签',
-    approver: raw.approver || '',
+    stage,
+    required_role: raw.required_role || '',
+    approver: reviewer,
+    reviewer,
     decision,
     comment: raw.comment || '',
     aam_verified: verified,
@@ -612,6 +690,116 @@ export async function listMajorIncidents(): Promise<{
       items: [],
       source: 'unavailable',
       message: errorText(err, '未接入：/api/v1/itsm/incidents 暂不可用'),
+    }
+  }
+}
+
+export async function configureChangeApprovals(crId: number, stages: ChangeStageConfigItem[]): Promise<unknown> {
+  return api.post(`/itsm/changes/${crId}/approvals`, stages)
+}
+
+export async function decideChangeApprovalStage(
+  crId: number,
+  stage: string,
+  payload: { decision: 'approved' | 'rejected'; comment: string },
+): Promise<ChangeRequestItem> {
+  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(
+    `/itsm/changes/${crId}/approvals/${encodeURIComponent(stage)}/decide`,
+    { decision: payload.decision, comment: payload.comment.trim() },
+  )
+  return mapBackendChange(unwrapItem(res))
+}
+
+export async function fetchChangeCalendar(params?: {
+  application?: string
+  from?: string
+  to?: string
+}): Promise<ChangeCalendarResponse> {
+  const sp = new URLSearchParams()
+  if (params?.application) sp.set('application', params.application)
+  if (params?.from) sp.set('from', params.from)
+  if (params?.to) sp.set('to', params.to)
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  try {
+    const res = await api.get<{
+      freeze_windows?: ChangeCalendarFreezeWindow[]
+      changes?: BackendChangeRequest[]
+      capacity_conflicts?: ChangeCalendarConflict[]
+    }>(`/itsm/calendar${qs}`, { timeoutMs: 6000 })
+    return {
+      freeze_windows: Array.isArray(res?.freeze_windows) ? res.freeze_windows : [],
+      changes: Array.isArray(res?.changes) ? res.changes.map(mapBackendChange) : [],
+      capacity_conflicts: Array.isArray(res?.capacity_conflicts) ? res.capacity_conflicts : [],
+      source: 'live',
+    }
+  } catch (err) {
+    const statusSuffix =
+      err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+        ? `（HTTP ${(err as { status: number }).status}）`
+        : ''
+    return {
+      freeze_windows: [],
+      changes: [],
+      capacity_conflicts: [],
+      source: 'unavailable',
+      message: `${errorText(err, '未接入：/api/v1/itsm/calendar 暂不可用')}${statusSuffix}`,
+    }
+  }
+}
+
+export async function recordChangeExecution(crId: number, payload: ChangeExecutionPayload): Promise<unknown> {
+  return api.post(`/itsm/changes/${crId}/executions`, {
+    center: payload.center,
+    external_run_ref: payload.external_run_ref.trim(),
+    result: payload.result.trim(),
+    evidence_digest: payload.evidence_digest.trim(),
+  })
+}
+
+export async function submitChangePostReview(crId: number, payload: ChangePostReviewPayload): Promise<unknown> {
+  return api.post(`/itsm/changes/${crId}/post-review`, {
+    outcome: payload.outcome.trim(),
+    incident_ref: (payload.incident_ref || '').trim(),
+    lesson: payload.lesson.trim(),
+    action_items: payload.action_items.map((item) => item.trim()).filter(Boolean),
+  })
+}
+
+export async function createEmergencyExemption(payload: EmergencyExemptionPayload): Promise<unknown> {
+  return api.post('/itsm/emergency-exemptions', {
+    ticket_id: payload.ticket_id.trim(),
+    reason: payload.reason.trim(),
+    expires_at: toIsoUtcOrUndefined(payload.expires_at) || payload.expires_at.trim(),
+    reviewer: payload.reviewer.trim(),
+  })
+}
+
+export async function fetchChangeMetrics(): Promise<ChangeMetricsResponse> {
+  try {
+    const res = await api.get<{
+      active_freeze_windows?: number | null
+      avg_approval_hours?: number | null
+      change_success_rate?: number | null
+      rollback_rate?: number | null
+      unreviewed_count?: number | null
+    }>('/itsm/changes/metrics', { timeoutMs: 5000 })
+    return {
+      active_freeze_windows: typeof res?.active_freeze_windows === 'number' ? res.active_freeze_windows : null,
+      avg_approval_hours: typeof res?.avg_approval_hours === 'number' ? res.avg_approval_hours : null,
+      change_success_rate: typeof res?.change_success_rate === 'number' ? res.change_success_rate : null,
+      rollback_rate: typeof res?.rollback_rate === 'number' ? res.rollback_rate : null,
+      unreviewed_count: typeof res?.unreviewed_count === 'number' ? res.unreviewed_count : null,
+      source: 'live',
+    }
+  } catch (err) {
+    return {
+      active_freeze_windows: null,
+      avg_approval_hours: null,
+      change_success_rate: null,
+      rollback_rate: null,
+      unreviewed_count: null,
+      source: 'unavailable',
+      message: errorText(err, '未接入：/api/v1/itsm/changes/metrics 暂不可用'),
     }
   }
 }

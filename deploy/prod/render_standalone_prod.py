@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Render production compose + Caddyfile from the repository docker-compose.yml.
 
+The default standalone production topology retires the deprecated ``aether-api``
+monolith: it is removed from ``services`` together with every ``depends_on`` edge
+pointing at it. ``--include-monolith`` exists only as an explicit escape hatch for
+compatibility diagnostics; normal renders never include it.
+
 All credentials remain ${VAR:?err} / ${VAR:-default} interpolations resolved from the
 server-side .env; this script never embeds secrets. Generated compose/tarballs are not tracked.
 """
@@ -33,6 +38,7 @@ SECRET_ENV = {
     "obs": "OBS_AAM_CLIENT_SECRET",
 }
 FWD = "127.0.0.1,172.30.0.0/16"
+MONOLITH_SERVICE = "aether-api"
 
 
 def _domain(value: str) -> str:
@@ -42,7 +48,39 @@ def _domain(value: str) -> str:
     return host
 
 
-def render_compose_dict(compose_doc: dict, domain: str) -> dict:
+def _retire_monolith(services: dict) -> None:
+    """Drop the monolith and keep the remaining dependency graph resolvable."""
+    if services.pop(MONOLITH_SERVICE, None) is None:
+        return
+    for name, service in services.items():
+        if not isinstance(service, dict):
+            continue
+        depends = service.get("depends_on")
+        if isinstance(depends, dict):
+            depends.pop(MONOLITH_SERVICE, None)
+            if not depends:
+                service.pop("depends_on", None)
+                if name == "scheduler":
+                    # The scheduler used the API health gate as its DB/Redis start barrier.
+                    # Keep that ordering without reintroducing the retired monolith.
+                    service["depends_on"] = {
+                        "db": {"condition": "service_healthy"},
+                        "redis": {"condition": "service_healthy"},
+                    }
+        elif isinstance(depends, list):
+            remaining = [item for item in depends if item != MONOLITH_SERVICE]
+            if remaining:
+                service["depends_on"] = remaining
+            else:
+                service.pop("depends_on", None)
+                if name == "scheduler":
+                    service["depends_on"] = {
+                        "db": {"condition": "service_healthy"},
+                        "redis": {"condition": "service_healthy"},
+                    }
+
+
+def render_compose_dict(compose_doc: dict, domain: str, *, include_monolith: bool = False) -> dict:
     domain = _domain(domain)
     hosts = {k: f"{k}.{domain}" for k in KINDS}
     origins = {k: f"https://{h}" for k, h in hosts.items()}
@@ -52,13 +90,18 @@ def render_compose_dict(compose_doc: dict, domain: str) -> dict:
     services.pop("traefik", None)
     for key in [k for k in data if str(k).startswith("x-")]:
         data.pop(key)
-    api = services["aether-api"]
-    api["ports"] = ["127.0.0.1:8000:8000"]
-    api_env = api["environment"]
-    api_env["OPS_ENV"] = "production"
-    api_env["OPS_SEED_DEMO"] = "false"
-    api_env["OPS_CORS_ORIGINS"] = origin_list
-    api_env["OPS_FORWARDED_ALLOW_IPS"] = FWD
+    if include_monolith:
+        if MONOLITH_SERVICE not in services:
+            raise ValueError("--include-monolith requested but source compose has no aether-api service")
+        api = services[MONOLITH_SERVICE]
+        api["ports"] = ["127.0.0.1:8000:8000"]
+        api_env = api["environment"]
+        api_env["OPS_ENV"] = "production"
+        api_env["OPS_SEED_DEMO"] = "false"
+        api_env["OPS_CORS_ORIGINS"] = origin_list
+        api_env["OPS_FORWARDED_ALLOW_IPS"] = FWD
+    else:
+        _retire_monolith(services)
     for name, key in SERVICE_KEY.items():
         service = services[name]
         env = service["environment"]
@@ -106,12 +149,26 @@ def render_compose_dict(compose_doc: dict, domain: str) -> dict:
     return data
 
 
-def render(compose_path: Path, out_dir: Path, domain: str, sha: str = "WORKTREE", *, write: bool = True) -> dict:
+def render(
+    compose_path: Path,
+    out_dir: Path,
+    domain: str,
+    sha: str = "WORKTREE",
+    *,
+    write: bool = True,
+    include_monolith: bool = False,
+) -> dict:
     compose_doc = yaml.safe_load(Path(compose_path).read_text(encoding="utf-8"))
-    rendered = render_compose_dict(compose_doc, domain)
+    rendered = render_compose_dict(compose_doc, domain, include_monolith=include_monolith)
+    monolith_note = (
+        "# Monolith: aether-api retained by the explicit --include-monolith escape hatch (deprecated).\n"
+        if include_monolith
+        else "# Monolith: retired; the deprecated monolith is intentionally absent from this render.\n"
+    )
     compose_text = (
         "# Rendered by deploy/prod/render_standalone_prod.py for the 5-system standalone topology.\n"
-        f"# Hostnames: {', '.join(f'{k}.{domain}' for k in KINDS)}\n"
+        + monolith_note
+        + f"# Hostnames: {', '.join(f'{k}.{domain}' for k in KINDS)}\n"
         + yaml.safe_dump(rendered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=100000)
     )
     template = (HERE / "Caddyfile.template").read_text(encoding="utf-8")
@@ -127,16 +184,27 @@ def render(compose_path: Path, out_dir: Path, domain: str, sha: str = "WORKTREE"
     return {"compose_text": compose_text, "caddy_text": caddy_text, "services": rendered["services"]}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Render production compose + Caddyfile")
     parser.add_argument("--domain", default=os.getenv("AETHER_DOMAIN", ""), help="apex domain, e.g. example.invalid")
     parser.add_argument("--sha", default="WORKTREE")
     parser.add_argument("--repo", default=str(REPO))
     parser.add_argument("--out", default=str(HERE))
-    args = parser.parse_args()
+    parser.add_argument(
+        "--include-monolith",
+        action="store_true",
+        help="escape hatch only: keep the deprecated aether-api service (default: retired)",
+    )
+    args = parser.parse_args(argv)
     if not args.domain:
         parser.error("--domain or AETHER_DOMAIN is required")
-    render(Path(args.repo) / "docker-compose.yml", Path(args.out), args.domain, args.sha)
+    render(
+        Path(args.repo) / "docker-compose.yml",
+        Path(args.out),
+        args.domain,
+        args.sha,
+        include_monolith=bool(args.include_monolith),
+    )
     return 0
 
 

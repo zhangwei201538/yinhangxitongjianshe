@@ -1,0 +1,6 @@
+[Unit]
+Description=Log failure of the Aether Ops backup unit %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/logger --tag aether-backup-failure --priority daemon.err -- "backup/restore unit %i failed; inspect with: journalctl -u %i"

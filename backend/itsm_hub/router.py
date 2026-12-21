@@ -13,7 +13,21 @@ from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.itsm_hub.models import ChangeApproval, ChangeRequest, InboxReadReceipt, MajorIncidentReport
-from backend.itsm_hub.routes import changes, inbox, incidents
+from backend.itsm_hub.routes import change_center, changes, inbox, incidents
+from backend.itsm_hub.routes.change_center import (
+    ApprovalStageIn,
+    ApprovalStagesIn,
+    EmergencyExemptionIn,
+    ExecutionIn,
+    PostReviewIn,
+    StageDecisionIn,
+    configure_approval_stages,
+    create_change_post_review,
+    create_emergency_exemption,
+    decide_approval_stage,
+    get_change_calendar,
+    record_change_execution,
+)
 from backend.itsm_hub.routes.changes import (
     ChangeCreate,
     ChangeUpdate,
@@ -90,10 +104,12 @@ router = APIRouter(prefix="/itsm", tags=["ITSM 变更与重大故障"])
 router.include_router(changes.router)
 router.include_router(incidents.router)
 router.include_router(inbox.router)
+router.include_router(change_center.router)
 
 __all__ = [
     "AamDualControlChallenge",
     "ActionCloseIn",
+    "ApprovalStageIn", "ApprovalStagesIn",
     "AlertEvent",
     "Application",
     "CHANGE_STATUSES",
@@ -106,6 +122,8 @@ __all__ = [
     "ChangeWindow",
     "DecisionIn",
     "DualControlError",
+    "EmergencyExemptionIn",
+    "ExecutionIn",
     "INCIDENT_SEVERITIES",
     "INCIDENT_STATUSES",
     "IncidentCreate",
@@ -114,9 +132,11 @@ __all__ = [
     "MajorIncidentReport",
     "ObsIncident",
     "PermissionRequest",
+    "PostReviewIn",
     "PvtIn",
     "ReleaseProductionApproval",
     "RollbackIn",
+    "StageDecisionIn",
     "TIER_ALIASES",
     "TIER_LABELS",
     "User",
@@ -140,13 +160,18 @@ __all__ = [
     "_transition",
     "_validate_change_fields",
     "approve_change",
+    "configure_approval_stages",
     "close_incident_action",
     "close_incident_report",
     "create_change",
+    "create_change_post_review",
+    "create_emergency_exemption",
     "create_incident_report",
     "delete_change",
+    "decide_approval_stage",
     "execute_change",
     "get_change",
+    "get_change_calendar",
     "get_current_user",
     "get_db",
     "get_incident_report",
@@ -156,6 +181,7 @@ __all__ = [
     "logger",
     "mark_inbox_item_read",
     "record_audit",
+    "record_change_execution",
     "reject_change",
     "require_admin",
     "require_operator",

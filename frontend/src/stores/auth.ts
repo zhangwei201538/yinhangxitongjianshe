@@ -90,9 +90,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function login(username: string, password: string): Promise<User> {
+  async function login(username: string, password: string, otp?: string): Promise<User> {
     return runExclusiveRefresh(async () => {
-      const data = await api.post<LoginResponse>('/auth/login', { username, password }, { autoRefresh: false })
+      const payload: { username: string; password: string; otp?: string } = { username, password }
+      if (otp && otp.trim()) payload.otp = otp.trim()
+      const data = await api.post<LoginResponse>('/auth/login', payload, { autoRefresh: false })
       applySession(data)
       return data.user
     })
