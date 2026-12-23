@@ -29,5 +29,6 @@ python -m backend.scripts.verify_audit_chain
 
 ## 远端与发布边界
 
-- 五轮交付已合入 `main`；当前尚无 v3.1.0 tag 与远端推送，tag/push 与生产部署需由用户与编排确认后执行。
+- 六轮交付已合入 `main`，GitHub `main` 已同步到第六轮快照（含 GitHub 流水线配置）。本地 Git 为 SHA-1 对象格式；`origin`（GitHub）为 SHA-256 对象格式的独立快照历史，不能直接 `git push`，发布时从本地 `main` 导出树并在 SHA-256 仓库追加快照提交（历史见 GitHub `main` 的 `round N` 快照提交）。`gitea` 远端仍停留在第五轮 `d88c627`。
+- 当前尚无 v3.1.0 tag 与生产部署；tag/push 与生产部署需由用户与编排确认后执行。
 - 生产部署清单见 `deploy/prod/README.md`；本仓库不自行添加 LICENSE，许可证类型待用户确认。
