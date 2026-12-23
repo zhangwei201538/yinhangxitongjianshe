@@ -2,6 +2,35 @@
 
 ## 3.1.0 — 2026-12-21
 
+### 六轮修复（2026-12-23，A-50..A-56 / D-60..D-65）
+- **A-50 回收授权原因必填**：`revokePermissionGrant(grantId, { reason })` 发送非空去空白 `reason`；
+  `PermissionRevokeModal.vue`（`mode="admin"`）空/纯空白禁用确认并原样呈现 422/403/409 `detail`。
+- **A-51 应用权限申请入口与我的授权自助撤销**：`GovernanceView.vue` 在权限审批/我的授权页签挂「申请应用权限」
+  与 403 非审批人引导并挂载 `PermissionRequestModal.vue`（`initialTab="apply"`）；新增 `revokeMyPermission`
+  调 `POST /permissions/my/{perm_id}/revoke`；新增无负责人字段的 `AppBasicItem` 对齐 `scope=all` DTO。
+- **A-52 五子系统壳修改密码入口**：`ChangePasswordModal.vue` 改调 `POST /api/v1/auth/change-password`；
+  `BankUserMenu.vue` / `BankOpsShell.vue` 恢复「修改密码」菜单项并挂载弹窗，`@saved` 后清理会话并走 AAM 登出。
+- **A-53 前端死代码第二轮清理**：删除 7 个生产不可达文件（`AppLayout.vue`、`AuditChainStatusCard.vue`、
+  `ChangeFreezeBanner.vue`、`DangerConfirmModal.vue`、`shared/DataTable.vue`、`utils/prefetch.ts`、
+  `api/platform/wiki.ts`）、2 个孤儿测试与零调用 helper；`frontend/src` 219 → 213 文件。
+- **A-54 Playwright E2E 扩充**：新增权限申请、我的授权自助撤销、五子系统壳改密入口用例（17..19），
+  `test:e2e --list` 32 → 38；同时把 E2E 默认主机名与 `local_subsystems.py` 的 `*.localhost` 对齐。
+- **A-55/A-56 文档与门禁**：更新 `docs/FRONTEND_ROUTE_MAP.md`、新增 `docs/ui-review/2026-12-23-round6.md`。
+- **D-60 前端 dist 新鲜度门禁**：`deploy/local_subsystems.py` 在存在性检查后比较
+  `frontend/src/**`、`frontend/apps/**`、`frontend/package.json`、`frontend/vite.config.ts` 的最新 mtime
+  与每套 `frontend/dist/<app>/index.html`；落后即列出 `stale: <app> (...)` 并以退出码 2 终止，
+  新增 `--allow-stale-dist` 逃生开关（只警告不失败），`--skip-dist-check` 跳过全部 dist 检查。
+- **D-61 统一自助改密**：新增 `POST /api/v1/auth/change-password`（五宿主均挂载 `auth.router`），
+  与既有 `POST /api/v1/users/me/change-password` 共用同一业务实现（策略/历史复用/审计/会话失效一致）。
+- **D-62 本人应用授权自助撤销**：新增 `POST /api/v1/permissions/my/{perm_id}/revoke`（`reason` 可选 ≤500），
+  仅本人可撤、非本人/不存在统一 404、重复撤销 409、过期未撤销可撤，写 `PERMISSION/self_revoke_permission` 审计。
+- **D-64 文档/脚本纠偏**：修正 README、`docs/RELEASING.md`、`docs/OPERATIONS.md`、`docs/RELEASE_AUDIT.md`
+  （加 v3.0.0 历史快照声明）与 `start.sh`/`start.ps1`（改用 `OPS_SEED_DEMO`）的陈旧陈述，并增加防回归断言。
+- **D-65 废弃环境变量启动告警**：`config.py` 检测仍存在的 `OPS_DEMO_MODE`、`OPS_SSH_HOST_KEY_POLICY`、
+  `OPS_KNOWN_HOSTS_FILE`，通过 `insecure_defaults()` 启动告警明确提示“已废弃/已移除并已忽略”，不读取也不打印值。
+- **D-63 契约白名单清零**：A-53 合入后删除 `tests/test_frontend_api_contract.py` 的全部 4 条 `GAP_WHITELIST`
+  条目，白名单为空元组且零漂移（合并演练收尾，随六轮合并进入 main）。
+
 ### 五轮集成修复（合并演练发现）
 - 秘钥台账宿主挂载：`secrets_router` 此前仅挂载于弃用单体，五独立宿主 `/api/v1/secrets/*` 全部 404，
   AAM 控制台「秘钥与证书」不可用——现挂载到 AAM 宿主（`backend/aam_portal/main.py`），

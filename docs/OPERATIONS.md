@@ -276,7 +276,7 @@ install_subsystem_metrics(instance)    # 一行挂载只读 GET /metrics
 
 - **新增环境变量默认兼容**：未设置 `OPS_UPLOAD_DIR` 时本地仍为 `data/uploads`、Compose 默认 `/app/data/uploads`；`OPS_PIPELINE_LIVE_ENABLED` 默认 `false`；`OPS_REGISTRY_MODE` 默认 `simulation`；白名单/三库凭据为空、CA 未设置用系统信任库。不配置这些变量升级不会自动开启 live 或联网晋级。
 - **上传无需数据迁移**：旧库中的绝对上传路径无需批量改写，按 §6.4 保留卷内原文件名和布局即可兼容；新上传记录写入相对文件名。部署时确保三应用服务挂载同一个新 `uploads` 卷（不要误把空命名卷当作旧本地 `data/uploads` 的迁移结果，已有本地文件需复制进卷并核对）。
-- **前端版本**：`frontend/package.json` 与 `frontend/package-lock.json` 已统一为 `3.0.0`；`UI_DESIGN_V3.md` 的样式链接已改为仓库相对路径。
+- **前端版本**：`frontend/package.json` 与 `frontend/package-lock.json` 已统一为 `3.0.0`（历史版本；当前版本为 **3.1.0**，见 README 与 CHANGELOG）；`UI_DESIGN_V3.md` 的样式链接已改为仓库相对路径。
 - **回退到旧应用版本**：v3 新写入的相对文件名记录不被更早版本按绝对路径直接读取（旧实现可能把相对值解析到错误位置或拒绝），因此“仅回退镜像、保留 v3 数据库与卷”可能导致新上传的软件包/架构图无法访问；请优先前滚修复，或按同一备份集恢复升级前的数据库与上传卷。仅回退代码、保留 v3 环境变量通常无害，旧版本忽略不认识的新变量；`OPS_REGISTRY_MODE=harbor` 等新开关不会被旧版本消费，需按旧版能力重新评估。
 - **回滚期间的一致性**：还原后清除/重新登录浏览器与 Redis 临时会话并按 §6 验证下载、架构图与审计；不要在回滚窗口继续上传，避免在旧代码不认识的新记录/文件上产生新的不一致。
 
@@ -465,7 +465,7 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 - 离线压测：`python -m tests.perf.load_baseline --quick`（完整检查去 `--quick`，`--output` 存 JSON，`--baseline` 对比）；覆盖批量并发 P95/P99、SQLite WAL 日志吞吐、鉴权接口延迟。CLI 使用隔离临时库；模板见 `tests/perf/BASELINE_TEMPLATE.md`。
 - 混沌回归：`tests/chaos/test_resilience.py` 注入 Redis 连接失败与恢复、AAM 双人复核超时/熔断/半开恢复、Webhook 超时熔断。Redis 状态与租约在故障期间本地降级，恢复后回主通道；下游调用失败关闭，不伪造成功。
-- CI：backend 增 `bandit -q -r backend -x backend/aam_portal -ll -iii`，mypy 范围扩至纯核心模块与离线解析器（配置见 `pyproject.toml`，`pam.py` 新模型已迁移 `Mapped`）；frontend 同时跑 `npm test` 与 `npm run test:coverage`；新增 `e2e-smoke` job 启五子系统并跑 `npm run test:e2e`。契约防漂移见 `tests/test_openapi_contract_drift.py`。
+- CI：backend 增 `bandit -q -r backend -ll -iii`（全仓扫描，已无 `aam_portal` 豁免），mypy 按 `pyproject.toml` 的 `files` 显式模块清单校验（覆盖核心、认证/权限/数据库、已迁移 ORM 模型、领域服务与路由模块；全树 `mypy backend` 仍受旧式 `Column(...)` 类型债阻塞）；frontend 同时跑 `npm test` 与 `npm run test:coverage`；新增 `e2e-smoke` job 启五子系统并跑 `npm run test:e2e`。契约防漂移见 `tests/test_openapi_contract_drift.py`。
 
 ## 17. 高可用与持久化异步流水线（D-34）
 

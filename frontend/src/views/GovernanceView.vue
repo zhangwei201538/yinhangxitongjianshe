@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   FileSearch,
   KeyRound,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sliders,
@@ -13,6 +14,8 @@ import {
   XCircle,
 } from '@lucide/vue'
 import PageHeader from '@/components/PageHeader.vue'
+import PermissionRequestModal from '@/components/PermissionRequestModal.vue'
+import PermissionRevokeModal from '@/components/PermissionRevokeModal.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import AuditView from '@/views/AuditView.vue'
 import ReleaseSettingsView from '@/views/ReleaseSettingsView.vue'
@@ -21,6 +24,7 @@ import {
   listAppPermissionGrants,
   listMyActivePermissions,
   listPendingPermissionRequests,
+  revokeMyPermission,
   revokePermissionGrant,
   reviewPermissionRequest,
   type ActivePermissionItem,
@@ -69,8 +73,15 @@ const loadingPending = ref(false)
 const loadingMyGrants = ref(false)
 const forbiddenNotice = ref('')
 const loadError = ref('')
+const myGrantsError = ref('')
 const busyReqIds = ref(new Set<number>())
 const busyPermIds = ref(new Set<number>())
+const busyMyGrantIds = ref(new Set<number>())
+const revokeGrantTarget = ref<(ActivePermissionItem & { username?: string }) | null>(null)
+const revokeGrantError = ref('')
+const revokeMyGrantTarget = ref<ActivePermissionItem | null>(null)
+const revokeMyGrantError = ref('')
+const applyModalOpen = ref(false)
 
 const durationDrafts = reactive<Record<number, string | number>>({})
 const commentDrafts = reactive<Record<number, string>>({})
@@ -106,13 +117,70 @@ async function loadActiveGrants(token: number): Promise<void> {
 
 async function loadMyGrants(): Promise<void> {
   loadingMyGrants.value = true
+  myGrantsError.value = ''
   try {
     const list = await listMyActivePermissions()
     myGrants.value = Array.isArray(list) ? list : []
-  } catch {
+  } catch (err) {
     myGrants.value = []
+    myGrantsError.value = (err as Error).message || '加载我的授权列表失败'
   } finally {
     loadingMyGrants.value = false
+  }
+}
+
+function openSelfRevokeModal(grant: ActivePermissionItem): void {
+  if (busyMyGrantIds.value.has(grant.id)) return
+  revokeMyGrantError.value = ''
+  revokeMyGrantTarget.value = grant
+}
+
+function closeSelfRevokeModal(): void {
+  if (revokeMyGrantTarget.value && busyMyGrantIds.value.has(revokeMyGrantTarget.value.id)) return
+  revokeMyGrantTarget.value = null
+  revokeMyGrantError.value = ''
+}
+
+function formatMyGrantTargetLabel(grant: ActivePermissionItem): string {
+  const app = grant.app_name || grant.app_code || `App #${grant.app_id}`
+  return `「${app}」(${grant.role}/${grant.envs})`
+}
+
+async function confirmSelfRevoke(reason: string): Promise<void> {
+  const grant = revokeMyGrantTarget.value
+  if (!grant || busyMyGrantIds.value.has(grant.id)) return
+  busyMyGrantIds.value.add(grant.id)
+  revokeMyGrantError.value = ''
+  try {
+    const trimmed = reason.trim()
+    await revokeMyPermission(grant.id, trimmed ? { reason: trimmed } : undefined)
+    ui.notify(`已撤销「${grant.app_name || grant.app_code || `App #${grant.app_id}`}」的 ${grant.role} 授权`, 'success')
+    revokeMyGrantTarget.value = null
+    await loadMyGrants()
+    if (!forbiddenNotice.value) {
+      await loadPendingRequests()
+    }
+    void appContext.refreshApps()
+  } catch (err) {
+    const msg = (err as Error).message || '撤销授权失败'
+    revokeMyGrantError.value = msg
+    ui.notify(msg, 'error')
+  } finally {
+    busyMyGrantIds.value.delete(grant.id)
+  }
+}
+
+function handlePermissionSubmitted(): void {
+  void loadMyGrants()
+  if (!forbiddenNotice.value) {
+    void loadPendingRequests()
+  }
+}
+
+function handlePermissionSelfRevoked(): void {
+  void loadMyGrants()
+  if (!forbiddenNotice.value) {
+    void loadPendingRequests()
   }
 }
 
@@ -184,19 +252,47 @@ async function handleReview(req: PermissionRequestItem, action: 'approve' | 'rej
   }
 }
 
-async function handleRevokeActiveGrant(perm: ActivePermissionItem & { username?: string }): Promise<void> {
+function openRevokeActiveGrantModal(perm: ActivePermissionItem & { username?: string }): void {
   if (busyPermIds.value.has(perm.id)) return
+  revokeGrantError.value = ''
+  revokeGrantTarget.value = perm
+}
+
+function closeRevokeActiveGrantModal(): void {
+  if (revokeGrantTarget.value && busyPermIds.value.has(revokeGrantTarget.value.id)) return
+  revokeGrantTarget.value = null
+  revokeGrantError.value = ''
+}
+
+function formatGrantTargetLabel(perm: ActivePermissionItem & { username?: string }): string {
+  const who = perm.username || `User #${perm.user_id}`
+  const app = perm.app_name || perm.app_code || `App #${perm.app_id}`
+  return `${who} 在「${app}」(${perm.role}/${perm.envs})`
+}
+
+async function confirmRevokeActiveGrant(reason: string): Promise<void> {
+  const perm = revokeGrantTarget.value
+  if (!perm || busyPermIds.value.has(perm.id)) return
+  const trimmed = reason.trim()
+  if (!trimmed) {
+    revokeGrantError.value = '撤销授权必须填写原因'
+    return
+  }
   busyPermIds.value.add(perm.id)
+  revokeGrantError.value = ''
   try {
-    await revokePermissionGrant(perm.id)
+    await revokePermissionGrant(perm.id, { reason: trimmed })
     ui.notify(
       `已回收 ${perm.username || `User#${perm.user_id}`} 的「${perm.app_name || perm.app_code}」授权`,
       'success',
     )
+    revokeGrantTarget.value = null
     await loadPendingRequests()
     void appContext.refreshApps()
   } catch (err) {
-    ui.notify((err as Error).message || '回收权限失败', 'error')
+    const msg = (err as Error).message || '回收权限失败'
+    revokeGrantError.value = msg
+    ui.notify(msg, 'error')
   } finally {
     busyPermIds.value.delete(perm.id)
   }
@@ -311,14 +407,54 @@ void loadPendingRequests()
             </p>
           </div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingPending" @click="loadPendingRequests">
-          <RefreshCw class="h-3.5 w-3.5" />
-          <span>刷新待办</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="gov-open-apply-btn"
+            class="btn btn-primary btn-sm"
+            @click="applyModalOpen = true"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>申请应用权限</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            :disabled="loadingPending"
+            @click="loadPendingRequests"
+          >
+            <RefreshCw class="h-3.5 w-3.5" />
+            <span>刷新待办</span>
+          </button>
+        </div>
       </div>
 
-      <div v-if="forbiddenNotice" class="info-callout text-xs">
-        {{ forbiddenNotice }}
+      <div v-if="forbiddenNotice" class="info-callout flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div>
+          <div class="font-medium text-ink-strong">{{ forbiddenNotice }}</div>
+          <p class="mt-1 text-ink-muted">
+            您仍可自助申请所需业务系统的角色与环境权限，或在「我的授权」页签查看及撤销本人已有授权。
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="gov-forbidden-apply-btn"
+            class="btn btn-primary btn-sm"
+            @click="applyModalOpen = true"
+          >
+            申请应用权限
+          </button>
+          <button
+            v-if="isTabAllowed('my-grants')"
+            type="button"
+            data-testid="gov-forbidden-my-grants-btn"
+            class="btn btn-secondary btn-sm"
+            @click="activeTab = 'my-grants'"
+          >
+            查看我的授权
+          </button>
+        </div>
       </div>
       <div
         v-else-if="loadError"
@@ -467,7 +603,7 @@ void loadPendingRequests()
                     :data-testid="`gov-revoke-perm-${perm.id}`"
                     class="btn btn-danger btn-sm"
                     :disabled="busyPermIds.has(perm.id)"
-                    @click="handleRevokeActiveGrant(perm)"
+                    @click="openRevokeActiveGrantModal(perm)"
                   >
                     {{ busyPermIds.has(perm.id) ? '回收中...' : '回收授权' }}
                   </button>
@@ -489,10 +625,30 @@ void loadPendingRequests()
             <p class="text-xs text-ink-muted">展示当前账号在各业务系统已生效的角色与环境权限明细。</p>
           </div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingMyGrants" @click="loadMyGrants">
-          <RefreshCw class="h-3.5 w-3.5" />
-          <span>刷新我的授权</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="gov-my-grants-apply-btn"
+            class="btn btn-primary btn-sm"
+            @click="applyModalOpen = true"
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>申请应用权限</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loadingMyGrants" @click="loadMyGrants">
+            <RefreshCw class="h-3.5 w-3.5" />
+            <span>刷新我的授权</span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="myGrantsError"
+        role="alert"
+        data-testid="my-grants-error"
+        class="rounded-control border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-status-danger"
+      >
+        {{ myGrantsError }}
       </div>
 
       <div class="table-shell">
@@ -505,14 +661,15 @@ void loadPendingRequests()
                 <th class="px-4 py-2.5">环境范围</th>
                 <th class="px-4 py-2.5">授权人</th>
                 <th class="px-4 py-2.5">有效期</th>
+                <th class="px-4 py-2.5 text-right">操作</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-line">
               <tr v-if="loadingMyGrants && myGrants.length === 0">
-                <td colspan="5" class="px-4 py-10 text-center text-ink-subtle">加载我的授权列表中...</td>
+                <td colspan="6" class="px-4 py-10 text-center text-ink-subtle">加载我的授权列表中...</td>
               </tr>
               <tr v-else-if="myGrants.length === 0">
-                <td colspan="5" class="px-4 py-10 text-center text-ink-subtle">暂无生效中的应用授权</td>
+                <td colspan="6" class="px-4 py-10 text-center text-ink-subtle">暂无生效中的应用授权</td>
               </tr>
               <tr v-for="grant in myGrants" :key="grant.id" class="hover:bg-surface-hover/60">
                 <td class="px-4 py-2.5">
@@ -537,6 +694,17 @@ void loadPendingRequests()
                 <td class="px-4 py-2.5 text-ink-muted">{{ grant.granted_by || '—' }}</td>
                 <td class="tabular-mono px-4 py-2.5 text-ink-muted">
                   {{ grant.expires_at ? fmtTime(grant.expires_at) : '长期有效' }}
+                </td>
+                <td class="px-4 py-2.5 text-right">
+                  <button
+                    type="button"
+                    :data-testid="`my-grant-revoke-${grant.id}`"
+                    class="btn btn-danger btn-sm"
+                    :disabled="busyMyGrantIds.has(grant.id)"
+                    @click="openSelfRevokeModal(grant)"
+                  >
+                    {{ busyMyGrantIds.has(grant.id) ? '撤销中...' : '撤销' }}
+                  </button>
                 </td>
               </tr>
             </tbody>
@@ -565,5 +733,33 @@ void loadPendingRequests()
         当前账号为运维/审批人角色（operator），仅系统管理员（admin）可修改 AI 发布审核模型接入配置。
       </div>
     </div>
+
+    <PermissionRevokeModal
+      v-if="revokeGrantTarget"
+      mode="admin"
+      :target-label="formatGrantTargetLabel(revokeGrantTarget)"
+      :busy="busyPermIds.has(revokeGrantTarget.id)"
+      :error-message="revokeGrantError"
+      @close="closeRevokeActiveGrantModal"
+      @confirm="confirmRevokeActiveGrant"
+    />
+
+    <PermissionRevokeModal
+      v-if="revokeMyGrantTarget"
+      mode="self"
+      :target-label="formatMyGrantTargetLabel(revokeMyGrantTarget)"
+      :busy="busyMyGrantIds.has(revokeMyGrantTarget.id)"
+      :error-message="revokeMyGrantError"
+      @close="closeSelfRevokeModal"
+      @confirm="confirmSelfRevoke"
+    />
+
+    <PermissionRequestModal
+      v-if="applyModalOpen"
+      initial-tab="apply"
+      @close="applyModalOpen = false"
+      @submitted="handlePermissionSubmitted"
+      @revoked="handlePermissionSelfRevoked"
+    />
   </section>
 </template>

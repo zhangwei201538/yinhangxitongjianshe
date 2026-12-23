@@ -69,7 +69,15 @@ def test_env_template_covers_all_ops_variables():
     config_names = set(re.findall(r"OPS_[A-Z0-9_]+", config))
     config_names.discard("OPS_REGISTRY_")
     example_names = set(re.findall(r"^\s*(OPS_[A-Z0-9_]+)\s*=", example, re.M))
-    excluded = {"OPS_DATABASE_URL", "OPS_FORWARDED_ALLOW_IPS"}
+    # Deprecated env vars are referenced only for startup warnings (D-65) and must not
+    # reappear in the authoritative .env.example template.
+    excluded = {
+        "OPS_DATABASE_URL",
+        "OPS_FORWARDED_ALLOW_IPS",
+        "OPS_DEMO_MODE",
+        "OPS_SSH_HOST_KEY_POLICY",
+        "OPS_KNOWN_HOSTS_FILE",
+    }
     missing = (config_names - excluded) - example_names
     assert not missing, f"missing OPS_* in .env.example: {sorted(missing)}"
 

@@ -224,3 +224,46 @@ def test_compose_forwards_shared_settings_to_api():
     for key, value in expected.items():
         assert api_env[key] == value, key
     assert not any(key.startswith("OPS_HARBOR_") for key in api_env)
+
+
+def test_deprecated_env_vars_warn_once_without_leaking_values(monkeypatch):
+    from backend.core.config import settings
+
+    for name in ("OPS_DEMO_MODE", "OPS_SSH_HOST_KEY_POLICY", "OPS_KNOWN_HOSTS_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    baseline = settings.deprecated_env_warnings()
+    assert baseline == []
+    assert not any("OPS_DEMO_MODE" in warning for warning in settings.insecure_defaults())
+
+    monkeypatch.setenv("OPS_DEMO_MODE", "true-secret-value-123")
+    monkeypatch.setenv("OPS_SSH_HOST_KEY_POLICY", "tofu-secret-value-456")
+    monkeypatch.setenv("OPS_KNOWN_HOSTS_FILE", "/secret/known_hosts")
+    warnings = settings.deprecated_env_warnings()
+    assert len(warnings) == 3
+    demo = [w for w in warnings if w.startswith("OPS_DEMO_MODE ")]
+    assert len(demo) == 1
+    assert "OPS_SEED_DEMO" in demo[0]
+    assert "已废弃" in demo[0] and "已忽略" in demo[0]
+    for name in ("OPS_SSH_HOST_KEY_POLICY", "OPS_KNOWN_HOSTS_FILE"):
+        matched = [w for w in warnings if w.startswith(f"{name} ")]
+        assert len(matched) == 1
+        assert "已移除" in matched[0] and "已忽略" in matched[0]
+    joined = "\n".join(warnings)
+    for value in ("true-secret-value-123", "tofu-secret-value-456", "/secret/known_hosts"):
+        assert value not in joined
+
+    # The same warnings surface through the standard startup channel and never block.
+    assert settings.fatal_security_error() is None
+    insecure = settings.insecure_defaults()
+    assert [w for w in warnings if w in insecure] == warnings
+
+
+def test_deprecated_env_vars_do_not_change_insecure_defaults_when_absent(monkeypatch):
+    from backend.core.config import settings
+
+    for name in ("OPS_DEMO_MODE", "OPS_SSH_HOST_KEY_POLICY", "OPS_KNOWN_HOSTS_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    before = list(settings.insecure_defaults())
+    deprecated_names = ("OPS_DEMO_MODE", "OPS_SSH_HOST_KEY_POLICY", "OPS_KNOWN_HOSTS_FILE")
+    assert not any(name in item for item in before for name in deprecated_names)
+    assert settings.deprecated_env_warnings() == []

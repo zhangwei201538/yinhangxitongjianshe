@@ -287,11 +287,15 @@ def consume_ws_ticket(
 def _viewer_mutation_allowed(path: str) -> bool:
     if path in {
         "/api/v1/users/me/change-password",
+        "/api/v1/auth/change-password",
         "/api/v1/auth/ws-ticket",
         "/api/v1/auth/download-ticket",
     }:
         return True
     if path.startswith("/api/v1/pam/sessions/") and path.endswith("/terminate"):
+        return True
+    # D-62: withdrawing one's own app grant is self-service; the route enforces ownership.
+    if path.startswith("/api/v1/permissions/my/") and path.endswith("/revoke"):
         return True
     # D-52: read-only liveness verification is a POST (it records a verify event),
     # but it never accepts credential material. The route itself restricts this to

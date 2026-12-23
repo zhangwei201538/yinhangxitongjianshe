@@ -37,7 +37,8 @@ from backend.core.token_service import (
     revoke_refresh_token,
 )
 from backend.models.models import ServerAsset, User
-from backend.schemas.schemas import LoginRequest, TokenResponse, UserOut
+from backend.schemas.schemas import LoginRequest, PasswordChange, TokenResponse, UserOut
+from backend.services.account_password import self_change_password
 from backend.services.audit_service import record_audit
 from backend.services.aam_service import (
     AAMError,
@@ -444,6 +445,24 @@ def logout(request: Request, response: Response):
 @router.get("/me", response_model=UserOut)
 def me(current_user: User = Depends(get_current_user)):
     return UserOut.model_validate(current_user)
+
+
+@router.post("/change-password")
+def change_password(
+    req: PasswordChange,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Self-service password change available on every host that mounts auth.router."""
+    self_change_password(
+        db,
+        current_user,
+        old_password=req.old_password,
+        new_password=req.new_password,
+        client_ip=request.client.host if request.client else "127.0.0.1",
+    )
+    return {"status": "ok"}
 
 
 @router.post("/ws-ticket")

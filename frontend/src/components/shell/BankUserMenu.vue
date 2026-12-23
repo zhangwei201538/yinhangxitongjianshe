@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { ChevronDown, LogOut } from '@lucide/vue'
+import { ChevronDown, KeyRound, LogOut } from '@lucide/vue'
 
 defineProps<{
   displayName: string
@@ -13,6 +13,7 @@ defineProps<{
 
 const emit = defineEmits<{
   (e: 'aamLogin'): void
+  (e: 'changePassword'): void
   (e: 'logout'): void
 }>()
 
@@ -22,6 +23,11 @@ const userWrap = ref<HTMLElement | null>(null)
 function onDocumentClick(event: MouseEvent) {
   const target = event.target as Node
   if (userWrap.value && !userWrap.value.contains(target)) userMenuOpen.value = false
+}
+
+function handleChangePasswordClick() {
+  userMenuOpen.value = false
+  emit('changePassword')
 }
 
 function handleLogoutClick() {
@@ -58,6 +64,15 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
         @click="emit('aamLogin')"
       >
         AAM 单点登录刷新
+      </button>
+      <button
+        type="button"
+        class="bank-menu-item"
+        data-testid="bank-menu-change-password"
+        @click="handleChangePasswordClick"
+      >
+        <KeyRound :size="14" />
+        <span>修改密码</span>
       </button>
       <button type="button" class="bank-menu-item is-danger" @click="handleLogoutClick">
         <LogOut :size="14" />

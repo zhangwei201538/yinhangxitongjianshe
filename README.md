@@ -144,8 +144,8 @@ GitHub Actions CI（`.github/workflows/ci.yml`）实测共 **8 个作业**：
 
 ## 版本与发布一致性
 
-- 当前统一版本：`pyproject.toml`、`backend/core/config.py` 的 `APP_VERSION`、`CHANGELOG.md` 标题与本 README 均为 **3.1.0**。
-- `frontend/package.json` 的版本字段由主分支合并方同步；当前工作线不改 `frontend/**`。本次交付清单记录待改值，发版前应核对前后端一致。
+- 当前统一版本：`pyproject.toml`、`backend/core/config.py` 的 `APP_VERSION`、`frontend/package.json`、`CHANGELOG.md` 标题与本 README 均为 **3.1.0**。
+- `frontend/package.json`（及 `package-lock.json`）已随合并同步为 `3.1.0`；发版前仍应核对前后端版本一致。
 - 版本号契约由 `tests/test_engineering_contract.py` 校验；Compose 服务数、CI 作业数、mypy 模块清单、`.env.example` 覆盖、API 模块清单、文档与数据字典同步也在该测试与专门回归测试中核对。
 - git tag、远端 push、生产部署与 LICENSE 类型均不在本轮自动执行；流程见 [发布流程](docs/RELEASING.md)。
 

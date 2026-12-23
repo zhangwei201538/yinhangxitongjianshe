@@ -41,7 +41,7 @@ async function submit(): Promise<void> {
   if (!validate() || saving.value) return
   saving.value = true
   try {
-    await api.post('/users/me/change-password', {
+    await api.post('/auth/change-password', {
       old_password: form.old_password,
       new_password: form.new_password,
     })

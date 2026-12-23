@@ -18,6 +18,11 @@ class LoginRequest(BaseModel):
     password: str = Field(..., max_length=256)
 
 
+class PasswordChange(BaseModel):
+    old_password: str = Field(max_length=256)
+    new_password: str = Field(max_length=256)
+
+
 class UserOut(BaseModel):
     id: int
     username: str

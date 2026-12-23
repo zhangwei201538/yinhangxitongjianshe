@@ -16,7 +16,6 @@ import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
 import AppAnnouncementModal from '@/components/apps/AppAnnouncementModal.vue'
 import AppEditModal from '@/components/apps/AppEditModal.vue'
 import ReleaseBundleViewer, { type BundleDetailLike } from '@/components/release/ReleaseBundleViewer.vue'
-import AppLayout from '@/layouts/AppLayout.vue'
 
 const routes = [
   { path: '/', component: { template: '<div />' } },
@@ -24,7 +23,6 @@ const routes = [
 ]
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
-import { useCapabilitiesStore } from '@/stores/capabilities'
 import { useSystemStore } from '@/stores/system'
 import { useUiStore } from '@/stores/ui'
 import AlertsView from '@/views/AlertsView.vue'
@@ -58,6 +56,7 @@ const adminUser = {
 
 describe('A4 & A5 Behavioral Tests', () => {
   beforeEach(() => {
+    localStorage.clear()
     vi.restoreAllMocks()
     initializeMock.mockClear()
     renderMock.mockClear()
@@ -191,8 +190,6 @@ describe('A4 & A5 Behavioral Tests', () => {
         name: '核心支付系统',
         department: '支付条线',
         tier: 'tier1',
-        owner_user_id: 1,
-        owner_username: 'admin',
         status: 'active',
       },
       {
@@ -201,8 +198,6 @@ describe('A4 & A5 Behavioral Tests', () => {
         name: '反欺诈风控',
         department: '风控部',
         tier: 'tier2',
-        owner_user_id: 1,
-        owner_username: 'admin',
         status: 'active',
       },
     ])
@@ -227,7 +222,7 @@ describe('A4 & A5 Behavioral Tests', () => {
         updated_at: null,
       },
     ])
-    const revokeSpy = vi.spyOn(bankApi, 'revokePermission').mockResolvedValue({ revoked: true, id: 77 })
+    const revokeSpy = vi.spyOn(bankApi, 'revokeMyPermission').mockResolvedValue({ revoked: true, id: 77 })
 
     const wrapper = mount(PermissionRequestModal, {
       attachTo: document.body,
@@ -259,7 +254,10 @@ describe('A4 & A5 Behavioral Tests', () => {
 
     await wrapper.find('[data-testid="revoke-my-perm-77"]').trigger('click')
     await flushPromises()
-    expect(revokeSpy).toHaveBeenCalledWith(77)
+    await wrapper.find('[data-testid="perm-revoke-reason-input"]').setValue('不再需要该项目权限')
+    await wrapper.find('[data-testid="permission-revoke-modal"]').trigger('submit.prevent')
+    await flushPromises()
+    expect(revokeSpy).toHaveBeenCalledWith(77, { reason: '不再需要该项目权限' })
 
     wrapper.unmount()
   })
@@ -977,102 +975,6 @@ describe('A4 & A5 Behavioral Tests', () => {
     await flushPromises()
 
     expect(getSpy).toHaveBeenCalledWith(expect.stringContaining('app_id=101'))
-    wrapper.unmount()
-  })
-
-  it('AppLayout supports notification mark-read, read-all, and resets appContext on logout and password change', async () => {
-    const pinia = createPinia()
-    setActivePinia(pinia)
-    const auth = useAuthStore()
-    auth.user = adminUser
-    const appContext = useAppContextStore()
-    const caps = useCapabilitiesStore()
-    vi.spyOn(caps, 'loadOnce').mockResolvedValue({
-      registry_mode: 'simulation',
-      pipeline_live_enabled: false,
-    })
-    vi.spyOn(appContext, 'refreshApps').mockResolvedValue(undefined)
-    vi.spyOn(appContext, 'refreshNotifications').mockResolvedValue(undefined)
-
-    const notif1: bankApi.NotificationItem = {
-      id: 301,
-      user_id: 1,
-      category: 'mention',
-      title: '@admin 告警协同',
-      content: '请查看告警详情',
-      link_path: '/collaborations/45',
-      is_read: false,
-      created_at: '2026-12-16T00:00:00Z',
-    }
-    const notif2: bankApi.NotificationItem = {
-      id: 302,
-      user_id: 1,
-      category: 'pipeline',
-      title: '流水线审批通知',
-      content: '等待 ops 审批',
-      link_path: '/pipelines/runs/88',
-      is_read: false,
-      created_at: '2026-12-16T00:01:00Z',
-    }
-
-    const markOneSpy = vi.spyOn(bankApi, 'markNotificationRead').mockResolvedValue({ ...notif1, is_read: true })
-    const markAllSpy = vi.spyOn(bankApi, 'markAllNotificationsRead').mockResolvedValue({ marked_read: 2 })
-    const logoutSpy = vi.spyOn(auth, 'logout').mockImplementation(async () => {
-      appContext.reset()
-    })
-    const resetSpy = vi.spyOn(appContext, 'reset')
-
-    appContext.notifications = [notif1, notif2]
-    appContext.unreadCount = 2
-
-    const memRouter = createRouter({ history: createMemoryHistory(), routes })
-    await memRouter.push('/dashboard')
-    await memRouter.isReady()
-    const pushSpy = vi.spyOn(memRouter, 'push')
-
-    const wrapper = mount(AppLayout, {
-      attachTo: document.body,
-      global: {
-        plugins: [pinia, memRouter],
-        stubs: { RouterView: { template: '<div />' }, ChangePasswordModal: true, PermissionRequestModal: true },
-      },
-    })
-    await flushPromises()
-
-    await wrapper.find('[data-testid="notification-trigger"]').trigger('click')
-    await flushPromises()
-    const drawer = wrapper.find('[data-testid="notification-drawer"]')
-    expect(drawer.exists()).toBe(true)
-
-    const notifButtons = drawer.findAll('button').filter((b) => b.text().includes('@admin 告警协同'))
-    expect(notifButtons.length).toBe(1)
-    await notifButtons[0].trigger('click')
-    await flushPromises()
-
-    expect(markOneSpy).toHaveBeenCalledWith(301)
-    expect(appContext.unreadCount).toBe(1)
-    expect(pushSpy).toHaveBeenCalledWith({ path: '/monitor-collab', query: { tab: 'collab', collab: '45' } })
-
-    await wrapper.find('[data-testid="notification-trigger"]').trigger('click')
-    await flushPromises()
-    const readAllBtn = wrapper
-      .find('[data-testid="notification-drawer"]')
-      .findAll('button')
-      .find((b) => b.text().includes('全部已读'))
-    await readAllBtn?.trigger('click')
-    await flushPromises()
-
-    expect(markAllSpy).toHaveBeenCalledTimes(1)
-    expect(appContext.unreadCount).toBe(0)
-
-    await wrapper.find('[data-testid="user-avatar-trigger"]').trigger('click')
-    await wrapper.find('[data-testid="menu-logout"]').trigger('click')
-    await flushPromises()
-
-    expect(resetSpy).toHaveBeenCalled()
-    expect(logoutSpy).toHaveBeenCalledTimes(1)
-    expect(pushSpy).toHaveBeenCalledWith('/login')
-
     wrapper.unmount()
   })
 

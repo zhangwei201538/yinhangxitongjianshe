@@ -3,9 +3,14 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
@@ -126,11 +131,11 @@ jobs:
       SMOKE_ADMIN_PASS: Smoke-Ci-Passw0rd!2026
       E2E_ADMIN_USER: admin
       E2E_ADMIN_PASS: Smoke-Ci-Passw0rd!2026
-      AAM_URL: http://127.0.0.1:8181
-      DEV_RELEASE_URL: http://127.0.0.1:8182
-      RELEASE_AUDIT_URL: http://127.0.0.1:8183
-      INFRA_OPS_URL: http://127.0.0.1:8184
-      OBS_COLLAB_URL: http://127.0.0.1:8185
+      AAM_URL: http://aam.localhost:8181
+      DEV_RELEASE_URL: http://dev.localhost:8182
+      RELEASE_AUDIT_URL: http://audit.localhost:8183
+      INFRA_OPS_URL: http://infra.localhost:8184
+      OBS_COLLAB_URL: http://obs.localhost:8185
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

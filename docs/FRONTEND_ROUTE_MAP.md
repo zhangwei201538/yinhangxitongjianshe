@@ -41,11 +41,24 @@
 
 - **AAM 后端拆层**：`backend/aam_portal/router.py`（2,377 → 71 行）拆分至 `backend/aam_portal/routes/{common,oidc_helpers,oidc_tokens,oidc_authorize,sessions,dual_control,governance,audit_users}.py`；`service.py`（1,205 → 96 行）拆分至 `backend/aam_portal/services/{crypto_audit,mfa_sessions,sod,password_lifecycle,bootstrap,dual_control}.py`。对外 `oidc_router`、`aam_api_router`、`aam_shared_router` 与 `service.py` 导出 100% 向后兼容。
 - **前端 API 与大视图拆层**：
-  - `frontend/src/api/bankPlatform.ts`（1,082 → 10 行）拆分至 `frontend/src/api/platform/{common,apps,variables,registries,pipelines,wiki,collab,packages}.ts`（原文件保留 barrel re-export）。
+  - `frontend/src/api/bankPlatform.ts`（1,082 → 10 行）拆分至 `frontend/src/api/platform/{common,apps,variables,registries,pipelines,collab,packages}.ts`（原文件保留 barrel re-export；六轮 A-53 已移除零消费 `wiki.ts` 并将 `WikiPageItem` 迁移至 `common.ts`）。
   - 6 个 >700 行核心视图/组件拆分为子组件与 composable：`WikiView.vue`（五轮 A-48 已随死代码清理移除）、`BankSubsystemShell.vue`、`SoftwarePackagesView.vue`、`ReleaseAuditSubsystemView.vue`、`VisualPipelineBuilder.vue`、`ChangeRequestPanel.vue`。
 - **跨子系统体验保护**：
   - `useSshSessionGuard.ts`：联动 `SshView.vue` 与 `BankOpsShell.vue` / `BankSubsystemShell.vue`，活跃 SSH 会话期间注册 `beforeunload` 并在跨子系统切换前弹出二次确认对话框。
   - `useFormDraft.ts`：按 `username + route + formId` 隔离暂存草稿（已接入 `ChangeRequestPanel`、`ServicePortalView`、`ShiftHandoverPanel`），提交后自动清理且强制剥离密码/令牌/密钥/OTP 等敏感字段。
+
+## 六轮修复与契约收口（A-50..A-56，2026-12-23）
+
+- **应用权限申请与撤销闭环（归属 AAM，`GovernanceView.vue` + `PermissionRequestModal.vue` + `PermissionRevokeModal.vue`）**：
+  - 审核方回收：`POST /api/v1/permissions/grants/{grant_id}/revoke`，前端 `revokePermissionGrant(grantId, { reason })` 必填非空 `reason`（1..1000 字符），点击「回收授权」弹出 `PermissionRevokeModal`（`mode="admin"`），空/纯空白禁用确认，422/403/409 `detail` 原样呈现。
+  - 普通用户申请入口：`GovernanceView.vue` 在「权限申请审批」动作栏、403 非审批人提示卡与「我的授权」动作栏均挂载「申请应用权限」按钮，打开 `PermissionRequestModal.vue`（`initialTab="apply"`），`listAllApps()` 返回无负责人字段的 `AppBasicItem[]`。
+  - 本人自助撤销：`POST /api/v1/permissions/my/{perm_id}/revoke`（契约 C1，dsh D-62），前端 `revokeMyPermission(permId, { reason? })`（可选，≤500 字符），统一由 `GovernanceView`「我的授权」页签与 `PermissionRequestModal`「我的生效权限」页签复用 `PermissionRevokeModal`（`mode="self"`）。
+- **五子系统壳自助改密入口（契约 C2，dsh D-61）**：
+  - `ChangePasswordModal.vue` 改调 `POST /api/v1/auth/change-password`（五宿主统一挂载），强制改密（`LoginView.vue`）保持不回退。
+  - `BankUserMenu.vue` / `BankSubsystemShell.vue`（AAM / dev-release / release-audit）与 `BankOpsShell.vue`（infra / obs）恢复「修改密码」菜单项；`@saved` 后清理会话与 `appContext` 并经 AAM `/oauth/logout` 或 `/login` 重定向（不再在业务子系统推送不存在的本地 `/login`）。
+- **死代码第二轮清理（契约 C3）**：
+  - 删除 `layouts/AppLayout.vue`、`components/AuditChainStatusCard.vue`、`components/ChangeFreezeBanner.vue`、`components/DangerConfirmModal.vue`、`components/shared/DataTable.vue`、`utils/prefetch.ts`、`api/platform/wiki.ts` 及孤儿测试 `layout-navigation.test.ts`、`prefetch.spec.ts`；删除 `revokePermission`、`listMentionCandidates`。
+  - `frontend/src` 由 219 文件降至 213 文件（212 生产可达 + `env.d.ts`）。
 
 ## 收敛优先级建议
 

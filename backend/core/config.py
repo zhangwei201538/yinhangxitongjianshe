@@ -84,6 +84,15 @@ def _weak_secret(value: str, *, minimum: int = 32) -> bool:
     return any(marker in low for marker in markers)
 
 
+# Retired environment variables: still present in some old .env templates but never read.
+# Detected by presence only (values are never inspected or logged).
+DEPRECATED_ENV_WARNINGS: tuple[tuple[str, str], ...] = (
+    ("OPS_DEMO_MODE", "已废弃并已忽略：演示业务数据种子请改用 OPS_SEED_DEMO=true/false"),
+    ("OPS_SSH_HOST_KEY_POLICY", "已移除并已忽略：SSH 主机指纹现由资产表 + admin 确认"),
+    ("OPS_KNOWN_HOSTS_FILE", "已移除并已忽略：SSH 主机指纹现由资产表 + admin 确认"),
+)
+
+
 KNOWN_WEAK_PASSWORDS = frozenset(
     {
         "admin123",
@@ -571,6 +580,15 @@ class Settings:
             )
         if self.aam_active() and not self.AAM_ALLOWED_EMAIL_DOMAINS:
             warns.append("OPS_AAM_ALLOWED_EMAIL_DOMAINS 为空：将接受 AAM 返回的任意邮箱域，建议限制为企业受信域")
+        warns.extend(self.deprecated_env_warnings())
+        return warns
+
+    def deprecated_env_warnings(self) -> list:
+        """Warn once per retired env var still present in os.environ (presence only, never the value)."""
+        warns = []
+        for name, message in DEPRECATED_ENV_WARNINGS:
+            if name in os.environ:
+                warns.append(f"{name} {message}")
         return warns
 
 

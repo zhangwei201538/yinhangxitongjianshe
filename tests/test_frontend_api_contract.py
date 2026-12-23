@@ -1186,7 +1186,6 @@ MODULE_HOST_MAP: dict[str, tuple[str, ...]] = {
     "frontend/src/api/platform/pipelines.ts": ("dev_release_hub",),
     "frontend/src/api/platform/registries.ts": ("dev_release_hub",),
     "frontend/src/api/platform/variables.ts": ("dev_release_hub",),
-    "frontend/src/api/platform/wiki.ts": ("obs_collab",),
 }
 
 # Prefix ownership for mixed-domain modules. First matching prefix (longest first)
@@ -1268,71 +1267,11 @@ class GapEntry:
     cleanup: str
 
 
-# First-run baseline (2026-12-21): 4 real missing paths, all from relative API
-# calls. Every entry carries an expiry date comment and an actionable cleanup plan.
-# Adding an entry here is the only accepted way to keep a real gap from failing.
-GAP_WHITELIST: tuple[GapEntry, ...] = (
-    # expires: 2027-03-31 | 清理计划: 后端补 DELETE /permissions/{id} 或前端改用 grants/{id}/revoke 后删除
-    GapEntry(
-        origin="resolved_call",
-        module="frontend/src/api/platform/apps.ts",
-        path="/api/v1/permissions/{param}",
-        expires=date(2027, 3, 31),
-        reason=(
-            "revokePermission() 调 DELETE /permissions/{permId}；"
-            "后端仅有 POST /permissions/grants/{grant_id}/revoke"
-        ),
-        cleanup=(
-            "与后端权限归属方确认撤销契约：前端迁到既有 grants/{grant_id}/revoke，"
-            "或后端补 DELETE 路由；随后移除本条目"
-        ),
-    ),
-    # expires: 2027-03-31 | 清理计划: 对齐 @ 提及候选人接口后删除
-    GapEntry(
-        origin="resolved_call",
-        module="frontend/src/api/platform/collab.ts",
-        path="/api/v1/collaborations/mention-candidates",
-        expires=date(2027, 3, 31),
-        reason=(
-            "listCollaborationMentionCandidates() 调 GET /collaborations/mention-candidates；"
-            "当前六宿主 OpenAPI 均无此路径"
-        ),
-        cleanup=(
-            "核对后端 @ 提及候选人契约：若接口已改名/合并则修改前端 helper，"
-            "否则补路由并加测试；随后移除本条目"
-        ),
-    ),
-    # expires: 2027-03-31 | 清理计划: 附件上传契约对齐后删除
-    GapEntry(
-        origin="resolved_call",
-        module="frontend/src/api/platform/wiki.ts",
-        path="/api/v1/wiki/attachments/upload",
-        expires=date(2027, 3, 31),
-        reason=(
-            "uploadWikiAttachment() 调 POST /wiki/attachments/upload?app_id=...；"
-            "当前后端仅有页面图片上传 /wiki/{page_id}/images"
-        ),
-        cleanup=(
-            "确认 Wiki 附件上传需求：补受控附件上传端点或让前端改走已支持的附件接口，"
-            "并更新 API 测试；随后移除本条目"
-        ),
-    ),
-    # expires: 2027-03-31 | 清理计划: 复用 versions/{version}/restore 或补回旧 rollback 路由后删除
-    GapEntry(
-        origin="resolved_call",
-        module="frontend/src/api/platform/wiki.ts",
-        path="/api/v1/wiki/{param}/rollback/{param}",
-        expires=date(2027, 3, 31),
-        reason=(
-            "rollbackWikiVersion() 调 POST /wiki/{pageId}/rollback/{version}；"
-            "后端实际契约为 POST /wiki/{page_id}/versions/{version}/restore"
-        ),
-        cleanup=(
-            "优先让 rollbackWikiVersion() 复用既有 versions/{version}/restore；"
-            "若确有旧协议消费者则补兼容路由；随后移除本条目"
-        ),
-    ),
-)
+# First-round baseline (2026-12-21): 4 real missing paths. All four were dead
+# frontend helpers removed by A-53 (round 6, 2026-12-23), so the whitelist is now
+# empty. Adding an entry here is the only accepted way to keep a real gap from
+# failing; every entry must carry an expiry date and an actionable cleanup plan.
+GAP_WHITELIST: tuple[GapEntry, ...] = ()
 
 
 # ---------------------------------------------------------------------------

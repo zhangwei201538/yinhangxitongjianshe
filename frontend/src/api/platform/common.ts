@@ -24,6 +24,21 @@ export interface MentionCandidateItem {
   app_roles: string[]
 }
 
+export interface WikiPageItem {
+  id: number
+  app_id: number
+  parent_id: number | null
+  title: string
+  slug: string
+  category: WikiCategory | string
+  version: number
+  updated_by: string
+  created_at: string | null
+  updated_at: string | null
+  content_md?: string
+  children?: WikiPageItem[]
+}
+
 export function getCapabilities(): Promise<SystemCapabilities> {
   return api.get<SystemCapabilities>('/system/capabilities')
 }

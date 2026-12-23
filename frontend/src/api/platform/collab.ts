@@ -1,6 +1,5 @@
 import { api } from '@/api/client'
-import { type MentionCandidateItem, toQueryString } from '@/api/platform/common'
-import type { WikiPageItem } from '@/api/platform/wiki'
+import { toQueryString, type WikiPageItem } from '@/api/platform/common'
 
 export interface CollaborationCommentItem {
   id: number
@@ -48,10 +47,6 @@ export interface NotificationListResponse {
   unread_count: number
   total: number
   items: NotificationItem[]
-}
-
-export function listMentionCandidates(appId: number): Promise<MentionCandidateItem[]> {
-  return api.get<MentionCandidateItem[]>(`/collaborations/mention-candidates${toQueryString({ app_id: appId })}`)
 }
 
 export function listCollaborations(params?: {

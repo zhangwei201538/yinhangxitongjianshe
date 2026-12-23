@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
 import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
 import MyInboxDrawer from '@/components/MyInboxDrawer.vue'
 import {
@@ -65,6 +66,7 @@ const {
   setP1UnclaimedCount: setInboxP1Unclaimed,
 } = useInboxUnread()
 const paletteOpen = ref(false)
+const changePasswordOpen = ref(false)
 const accountWrap = ref<HTMLElement | null>(null)
 const switcherWrap = ref<HTMLElement | null>(null)
 
@@ -113,16 +115,27 @@ async function handleSwitcherNavigate(targetUrl: string, isCurrent: boolean, eve
   }
 }
 
+function openChangePassword() {
+  menuOpen.value = false
+  changePasswordOpen.value = true
+}
+
+async function handlePasswordSaved() {
+  changePasswordOpen.value = false
+  await handleLogout()
+}
+
 async function handleLogout() {
   menuOpen.value = false
   await auth.logout()
+  appContext.reset()
   if (auth.aamEnabled) {
     const aamBase = getSubsystemUrl('aam')
     const redirectUri = encodeURIComponent(`${window.location.origin}/`)
     window.location.assign(`${aamBase}/oauth/logout?post_logout_redirect_uri=${redirectUri}`)
     return
   }
-  await router.push('/login')
+  window.location.assign(getSubsystemUrl('aam', '/login'))
 }
 </script>
 
@@ -239,6 +252,15 @@ async function handleLogout() {
               data-testid="bank-aam-login"
               >AAM 统一身份重新认证</a
             >
+            <button
+              type="button"
+              class="bank-menu-item"
+              role="menuitem"
+              data-testid="bank-account-change-password"
+              @click="openChangePassword"
+            >
+              修改密码
+            </button>
             <button type="button" class="bank-menu-item" role="menuitem" @click="handleLogout">退出登录</button>
           </div>
         </div>
@@ -285,6 +307,7 @@ async function handleLogout() {
       @p1-unclaimed-change="setInboxP1Unclaimed"
     />
     <GlobalCommandPalette v-model:open="paletteOpen" />
+    <ChangePasswordModal v-if="changePasswordOpen" @close="changePasswordOpen = false" @saved="handlePasswordSaved" />
   </div>
 </template>
 

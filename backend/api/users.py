@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.aam_portal.service import change_user_password
 from backend.core.config import KNOWN_WEAK_PASSWORDS, password_is_strong, settings
 from backend.core.database import get_db
 from backend.core.pagination import paged_envelope, paginate_query, wants_paging
@@ -17,10 +16,10 @@ from backend.core.security import (
     get_current_user,
     hash_password,
     require_admin,
-    verify_password,
 )
 from backend.models.models import User
-from backend.schemas.schemas import UserOut
+from backend.schemas.schemas import PasswordChange, UserOut
+from backend.services.account_password import self_change_password
 from backend.services.audit_service import record_audit
 from backend.services.session_control import invalidate_user_sessions
 
@@ -46,11 +45,6 @@ class UserUpdate(BaseModel):
 
 
 class PasswordReset(BaseModel):
-    new_password: str = Field(max_length=256)
-
-
-class PasswordChange(BaseModel):
-    old_password: str = Field(max_length=256)
     new_password: str = Field(max_length=256)
 
 
@@ -223,48 +217,13 @@ def change_own_password(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ):
-    if not verify_password(req.old_password, current.password_hash):
-        record_audit(
-            db,
-            username=current.username,
-            module="AUTH",
-            action="CHANGE_PASSWORD_FAILED",
-            target=current.username,
-            detail="原密码校验失败",
-            client_ip=_ip(request),
-            status="failed",
-        )
-        raise HTTPException(status_code=400, detail="原密码错误")
-    changed, error = change_user_password(
+    self_change_password(
         db,
         current,
-        req.new_password,
-        actor=current.username,
-        ip_address=_ip(request),
-    )
-    if not changed:
-        record_audit(
-            db,
-            username=current.username,
-            module="AUTH",
-            action="CHANGE_PASSWORD_FAILED",
-            target=current.username,
-            detail=f"新口令校验失败: {error}",
-            client_ip=_ip(request),
-            status="failed",
-        )
-        raise HTTPException(status_code=400, detail=error or "新口令不符合口令策略")
-    db.commit()
-    record_audit(
-        db,
-        username=current.username,
-        module="AUTH",
-        action="CHANGE_PASSWORD",
-        target=current.username,
-        detail="用户修改自己的密码",
+        old_password=req.old_password,
+        new_password=req.new_password,
         client_ip=_ip(request),
     )
-    invalidate_user_sessions(current.username, "用户修改了密码")
     return {"status": "ok"}
 
 

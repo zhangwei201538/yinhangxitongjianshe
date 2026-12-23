@@ -1,6 +1,15 @@
 import { api } from '@/api/client'
 import { type BankEnv, type MentionCandidateItem, toQueryString } from '@/api/platform/common'
 
+export interface AppBasicItem {
+  id: number
+  code: string
+  name: string
+  department: string
+  tier: string
+  status: string
+}
+
 export interface BankApplicationBasic {
   id: number
   code: string
@@ -157,8 +166,8 @@ export interface ActivePermissionItem {
 
 // ---- Applications API --------------------------------------------------------------------
 
-export function listAllApps(keyword?: string): Promise<BankApplicationBasic[]> {
-  return api.get<BankApplicationBasic[]>(`/apps${toQueryString({ scope: 'all', keyword })}`)
+export function listAllApps(keyword?: string): Promise<AppBasicItem[]> {
+  return api.get<AppBasicItem[]>(`/apps${toQueryString({ scope: 'all', keyword })}`)
 }
 
 export function listMyApps(): Promise<BankApplication[]> {
@@ -280,10 +289,22 @@ export function listAppPermissionGrants(appId: number): Promise<Array<ActivePerm
   return api.get<Array<ActivePermissionItem & { username?: string }>>(`/permissions/apps/${appId}/grants`)
 }
 
-export function revokePermissionGrant(grantId: number): Promise<{ revoked: boolean; id: number }> {
-  return api.post<{ revoked: boolean; id: number }>(`/permissions/grants/${grantId}/revoke`, {})
+export function revokePermissionGrant(
+  grantId: number,
+  payload: { reason: string },
+): Promise<{ revoked: boolean; id: number; revoked_by?: string }> {
+  return api.post<{ revoked: boolean; id: number; revoked_by?: string }>(`/permissions/grants/${grantId}/revoke`, {
+    reason: payload.reason.trim(),
+  })
 }
 
-export function revokePermission(permId: number): Promise<{ revoked: boolean; id: number }> {
-  return api.del<{ revoked: boolean; id: number }>(`/permissions/${permId}`)
+export function revokeMyPermission(
+  permId: number,
+  payload?: { reason?: string },
+): Promise<{ revoked: boolean; id: number }> {
+  const trimmed = payload?.reason?.trim()
+  return api.post<{ revoked: boolean; id: number }>(
+    `/permissions/my/${permId}/revoke`,
+    trimmed ? { reason: trimmed } : {},
+  )
 }

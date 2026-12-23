@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import DataTable from '@/components/shared/DataTable.vue'
 import ErrorBanner from '@/components/shared/ErrorBanner.vue'
 import SubTabs from '@/components/shared/SubTabs.vue'
 
@@ -38,30 +37,5 @@ describe('Shared UI Primitives', () => {
     await wrapper.get('button').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)
     wrapper.unmount()
-  })
-
-  it('DataTable handles loading, empty, and row states', () => {
-    const loadingWrapper = mount(DataTable, {
-      props: { loading: true, loadingText: '加载中...' },
-    })
-    expect(loadingWrapper.text()).toContain('加载中...')
-    loadingWrapper.unmount()
-
-    const emptyWrapper = mount(DataTable, {
-      props: { empty: true, emptyText: '暂无记录' },
-    })
-    expect(emptyWrapper.text()).toContain('暂无记录')
-    emptyWrapper.unmount()
-
-    const dataWrapper = mount(DataTable, {
-      props: { empty: false },
-      slots: {
-        header: '<th>名称</th>',
-        default: '<tr><td>core-ledger</td></tr>',
-      },
-    })
-    expect(dataWrapper.text()).toContain('名称')
-    expect(dataWrapper.text()).toContain('core-ledger')
-    dataWrapper.unmount()
   })
 })

@@ -169,7 +169,8 @@ def test_prometheus_scrape_uses_bearer_token_file():
 def test_start_script_documents_modes_without_preemptive_exit():
     text = (ROOT / "start.sh").read_text(encoding="utf-8")
     assert "OPS_ADMIN_PASS" in text
-    assert "OPS_DEMO_MODE" in text
+    assert "OPS_SEED_DEMO" in text
+    assert "OPS_DEMO_MODE" not in text
     # Account safety is enforced by the application with a clear Chinese error;
     # the launcher must not preemptively exit when the existing admin is already secure.
     assert "exit 1" not in text

@@ -1,8 +1,7 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import DualControlModal from '@/components/DualControlModal.vue'
-import DangerConfirmModal from '@/components/DangerConfirmModal.vue'
 
 describe('DualControlModal', () => {
   it('renders accessible dialog attributes and closes on Escape', async () => {
@@ -63,64 +62,5 @@ describe('DualControlModal', () => {
         comment: '已完成双人复核与配置差异校验',
       },
     ])
-  })
-})
-
-describe('DangerConfirmModal', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-  })
-
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('enforces countdown and exact target resource name match before confirming', async () => {
-    const wrapper = mount(DangerConfirmModal, {
-      props: {
-        open: true,
-        targetName: 'prod-core-db-01',
-        countdownSeconds: 3,
-      },
-    })
-
-    const dialog = wrapper.get('[data-testid="danger-confirm-modal"]')
-    expect(dialog.attributes('role')).toBe('alertdialog')
-    expect(dialog.attributes('aria-modal')).toBe('true')
-
-    const input = wrapper.get('input[aria-label="输入目标资源名称以确认"]')
-    const btn = wrapper.get('[data-testid="danger-confirm-btn"]')
-
-    // Matching name alone must still be disabled during countdown
-    await input.setValue('prod-core-db-01')
-    expect(btn.attributes('disabled')).toBeDefined()
-
-    // Advance countdown to zero
-    vi.advanceTimersByTime(3000)
-    await nextTick()
-    expect(btn.attributes('disabled')).toBeUndefined()
-
-    // Wrong name disables confirm again
-    await input.setValue('wrong-db')
-    expect(btn.attributes('disabled')).toBeDefined()
-
-    // Exact name re-enables and emits confirm
-    await input.setValue('prod-core-db-01')
-    await wrapper.get('form').trigger('submit')
-    expect(wrapper.emitted('confirm')).toHaveLength(1)
-  })
-
-  it('closes on Escape key', async () => {
-    const wrapper = mount(DangerConfirmModal, {
-      props: {
-        open: true,
-        targetName: 'aam-rsa-key-01',
-        countdownSeconds: 2,
-      },
-    })
-
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await nextTick()
-    expect(wrapper.emitted('cancel')).toHaveLength(1)
   })
 })

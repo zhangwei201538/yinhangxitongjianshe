@@ -62,7 +62,7 @@ describe('A-35 forced password change on login', () => {
           password_change_reason: '口令已超过 90 天有效期',
         }
       }
-      if (path === '/users/me/change-password') return { ok: true }
+      if (path === '/auth/change-password') return { status: 'ok' }
       if (path === '/auth/logout') return { ok: true }
       return {}
     })
@@ -101,7 +101,7 @@ describe('A-35 forced password change on login', () => {
       expect(auth.user).toBeNull()
     })
 
-    expect(postSpy).toHaveBeenCalledWith('/users/me/change-password', {
+    expect(postSpy).toHaveBeenCalledWith('/auth/change-password', {
       old_password: 'OldPass123!',
       new_password: 'NewPass456!',
     })

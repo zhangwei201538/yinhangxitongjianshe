@@ -58,3 +58,21 @@ def test_changelog_and_releasing_docs_exist_with_required_topics():
     assert (
         not (ROOT / "LICENSE").exists() or (ROOT / "LICENSE").stat().st_size >= 0
     )  # no LICENSE was added by this task
+
+
+def test_round6_docs_and_start_scripts_no_longer_carry_stale_statements():
+    for name in ("start.sh", "start.ps1"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "OPS_DEMO_MODE" not in text, name
+        assert "OPS_SEED_DEMO" in text, name
+    operations = (ROOT / "docs" / "OPERATIONS.md").read_text(encoding="utf-8")
+    assert "-x backend/aam_portal" not in operations
+    assert "bandit -q -r backend -ll -iii" in operations
+    releasing = (ROOT / "docs" / "RELEASING.md").read_text(encoding="utf-8")
+    assert "仍为 `3.0.0`" not in releasing
+    assert "本轮交付时实测" not in releasing
+    assert "保留注释步骤" not in releasing
+    audit = (ROOT / "docs" / "RELEASE_AUDIT.md").read_text(encoding="utf-8")
+    assert "历史快照（v3.0.0，2026-12-16）" in audit
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "由主分支合并方同步" not in readme

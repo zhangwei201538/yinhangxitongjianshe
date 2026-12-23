@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { api } from '@/api/client'
+import { revokeMyPermission, revokePermissionGrant } from '@/api/platform/apps'
 
 /**
  * Frontend API Contract Manifest (aligned with docs/handoff/api-contract.md).
@@ -32,7 +34,7 @@ const BANK_PLATFORM_API_CONTRACT: Record<string, { method: string; pathPattern: 
   listMyActivePermissions: { method: 'GET', pathPattern: /^\/permissions\/my$/ },
   listAppPermissionGrants: { method: 'GET', pathPattern: /^\/permissions\/apps\/\$\{appId\}\/grants$/ },
   revokePermissionGrant: { method: 'POST', pathPattern: /^\/permissions\/grants\/\$\{grantId\}\/revoke$/ },
-  revokePermission: { method: 'DEL', pathPattern: /^\/permissions\/\$\{permId\}$/ },
+  revokeMyPermission: { method: 'POST', pathPattern: /^\/permissions\/my\/\$\{permId\}\/revoke$/ },
 
   listVariables: { method: 'GET', pathPattern: /^\/variables/ },
   getEffectiveVariables: { method: 'GET', pathPattern: /^\/variables\/effective/ },
@@ -69,7 +71,6 @@ const BANK_PLATFORM_API_CONTRACT: Record<string, { method: string; pathPattern: 
   rollbackPipelineRun: { method: 'POST', pathPattern: /^\/pipelines\/runs\/\$\{runId\}\/rollback$/ },
   cancelPipelineRun: { method: 'POST', pathPattern: /^\/pipelines\/runs\/\$\{runId\}\/cancel$/ },
 
-  listMentionCandidates: { method: 'GET', pathPattern: /^\/collaborations\/mention-candidates/ },
   listCollaborations: { method: 'GET', pathPattern: /^\/collaborations/ },
   createCollaboration: { method: 'POST', pathPattern: /^\/collaborations$/ },
   getCollaboration: { method: 'GET', pathPattern: /^\/collaborations\/\$\{collabId\}$/ },
@@ -80,18 +81,6 @@ const BANK_PLATFORM_API_CONTRACT: Record<string, { method: string; pathPattern: 
   listNotifications: { method: 'GET', pathPattern: /^\/notifications/ },
   markNotificationRead: { method: 'POST', pathPattern: /^\/notifications\/\$\{notifId\}\/read$/ },
   markAllNotificationsRead: { method: 'POST', pathPattern: /^\/notifications\/read-all$/ },
-
-  listWikiPages: { method: 'GET', pathPattern: /^\/wiki/ },
-  createWikiPage: { method: 'POST', pathPattern: /^\/wiki$/ },
-  getWikiPage: { method: 'GET', pathPattern: /^\/wiki\/\$\{pageId\}$/ },
-  updateWikiPage: { method: 'PUT', pathPattern: /^\/wiki\/\$\{pageId\}$/ },
-  deleteWikiPage: { method: 'DEL', pathPattern: /^\/wiki\/\$\{pageId\}$/ },
-  listWikiVersions: { method: 'GET', pathPattern: /^\/wiki\/\$\{pageId\}\/versions$/ },
-  getWikiVersion: { method: 'GET', pathPattern: /^\/wiki\/\$\{pageId\}\/versions\/\$\{version\}$/ },
-  restoreWikiVersion: { method: 'POST', pathPattern: /^\/wiki\/\$\{pageId\}\/versions\/\$\{version\}\/restore$/ },
-  rollbackWikiVersion: { method: 'POST', pathPattern: /^\/wiki\/\$\{pageId\}\/rollback\/\$\{version\}$/ },
-  uploadWikiPageImage: { method: 'POSTFORMDATA', pathPattern: /^\/wiki\/\$\{pageId\}\/images$/ },
-  uploadWikiAttachment: { method: 'POSTFORMDATA', pathPattern: /^\/wiki\/attachments\/upload\?app_id=\$\{appId\}$/ },
 
   listPackages: { method: 'GET', pathPattern: /^\/packages/ },
   uploadPackage: { method: 'POSTFORMDATA', pathPattern: /^\/packages\/upload$/ },
@@ -142,5 +131,21 @@ describe('API Layer Contract Consistency (bankPlatform.ts)', () => {
       expect(method, `Method mismatch for ${fnName}`).toBe(spec.method)
       expect(rawPath, `Path mismatch for ${fnName}`).toMatch(spec.pathPattern)
     }
+  })
+
+  it('revokePermissionGrant posts trimmed non-empty reason in body', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({ revoked: true, id: 12, revoked_by: 'admin' })
+    await revokePermissionGrant(12, { reason: '  项目结项回收  ' })
+    expect(postSpy).toHaveBeenCalledWith('/permissions/grants/12/revoke', { reason: '项目结项回收' })
+    postSpy.mockRestore()
+  })
+
+  it('revokeMyPermission posts to self-revoke endpoint with optional reason', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ revoked: true, id: 15 })
+    await revokeMyPermission(15)
+    expect(postSpy).toHaveBeenLastCalledWith('/permissions/my/15/revoke', {})
+    await revokeMyPermission(15, { reason: '  不再需要  ' })
+    expect(postSpy).toHaveBeenLastCalledWith('/permissions/my/15/revoke', { reason: '不再需要' })
+    postSpy.mockRestore()
   })
 })

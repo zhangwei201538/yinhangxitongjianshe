@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import BaseModal from '@/components/BaseModal.vue'
+import PermissionRevokeModal from '@/components/PermissionRevokeModal.vue'
 import {
   createPermissionRequest,
   listAllApps,
   listMyActivePermissions,
   listMyPermissionRequests,
-  revokePermission,
+  revokeMyPermission,
   type ActivePermissionItem,
-  type BankApplicationBasic,
+  type AppBasicItem,
   type BankEnv,
   type PermissionRequestItem,
 } from '@/api/bankPlatform'
@@ -28,13 +29,14 @@ const props = withDefaults(
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'submitted'): void
+  (event: 'revoked'): void
 }>()
 
 const ui = useUiStore()
 const appContext = useAppContextStore()
 const activeTab = ref<'apply' | 'mine' | 'grants'>(props.initialTab)
 
-const allApps = ref<BankApplicationBasic[]>([])
+const allApps = ref<AppBasicItem[]>([])
 const appKeyword = ref('')
 const loadingApps = ref(false)
 const myRequests = ref<PermissionRequestItem[]>([])
@@ -42,6 +44,8 @@ const loadingRequests = ref(false)
 const myGrants = ref<ActivePermissionItem[]>([])
 const loadingGrants = ref(false)
 const revokingId = ref<number | null>(null)
+const revokeTarget = ref<ActivePermissionItem | null>(null)
+const revokeError = ref('')
 const submitting = ref(false)
 const errorMessage = ref('')
 
@@ -128,16 +132,39 @@ async function loadMyGrants(): Promise<void> {
   }
 }
 
-async function handleRevokeGrant(perm: ActivePermissionItem): Promise<void> {
+function openRevokeGrantModal(perm: ActivePermissionItem): void {
   if (revokingId.value !== null) return
+  revokeError.value = ''
+  revokeTarget.value = perm
+}
+
+function closeRevokeGrantModal(): void {
+  if (revokingId.value !== null) return
+  revokeTarget.value = null
+  revokeError.value = ''
+}
+
+function formatGrantLabel(perm: ActivePermissionItem): string {
+  return `「${perm.app_name || perm.app_code || `App #${perm.app_id}`}」(${perm.role}/${perm.envs})`
+}
+
+async function confirmRevokeGrant(reason: string): Promise<void> {
+  const perm = revokeTarget.value
+  if (!perm || revokingId.value !== null) return
   revokingId.value = perm.id
+  revokeError.value = ''
   try {
-    await revokePermission(perm.id)
+    const trimmed = reason.trim()
+    await revokeMyPermission(perm.id, trimmed ? { reason: trimmed } : undefined)
     ui.notify(`已撤销「${perm.app_name || `App #${perm.app_id}`}」的 ${perm.role} 权限`, 'success')
+    revokeTarget.value = null
     await loadMyGrants()
+    emit('revoked')
     void appContext.refreshApps()
   } catch (err) {
-    ui.notify((err as Error).message || '撤销权限失败', 'error')
+    const msg = (err as Error).message || '撤销权限失败'
+    revokeError.value = msg
+    ui.notify(msg, 'error')
   } finally {
     revokingId.value = null
   }
@@ -486,7 +513,7 @@ onMounted(() => {
                     :data-testid="`revoke-my-perm-${perm.id}`"
                     class="btn btn-danger btn-sm"
                     :disabled="revokingId === perm.id"
-                    @click="handleRevokeGrant(perm)"
+                    @click="openRevokeGrantModal(perm)"
                   >
                     {{ revokingId === perm.id ? '撤销中...' : '撤销' }}
                   </button>
@@ -501,5 +528,15 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <PermissionRevokeModal
+      v-if="revokeTarget"
+      mode="self"
+      :target-label="formatGrantLabel(revokeTarget)"
+      :busy="revokingId === revokeTarget.id"
+      :error-message="revokeError"
+      @close="closeRevokeGrantModal"
+      @confirm="confirmRevokeGrant"
+    />
   </BaseModal>
 </template>

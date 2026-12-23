@@ -22,8 +22,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 import httpx
 
@@ -247,6 +248,76 @@ def _spawn(entry: dict[str, Any], root: Path) -> subprocess.Popen:
     return subprocess.Popen(cmd, **kwargs)
 
 
+class StaleDist(NamedTuple):
+    key: str
+    index_path: Path
+    dist_mtime: float
+    source_mtime: float
+    source_path: Path
+
+
+def _format_mtime(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _display_path(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def latest_frontend_source(frontend_dir: Path) -> Optional[tuple[float, Path]]:
+    """Return (mtime, path) of the newest shared frontend source file, or None if undeterminable."""
+    src_dir = frontend_dir / "src"
+    if not src_dir.is_dir():
+        return None
+    candidates: list[Path] = []
+    for base in (src_dir, frontend_dir / "apps"):
+        if base.is_dir():
+            candidates.extend(
+                path
+                for path in base.rglob("*")
+                if path.is_file() and "node_modules" not in path.parts
+            )
+    for name in ("package.json", "vite.config.ts"):
+        direct = frontend_dir / name
+        if direct.is_file():
+            candidates.append(direct)
+    if not candidates:
+        return None
+    newest = max(candidates, key=lambda path: path.stat().st_mtime)
+    return newest.stat().st_mtime, newest
+
+
+def find_stale_dists(
+    root: Path, plan: Sequence[Mapping[str, Any]]
+) -> tuple[list[StaleDist], tuple[float, Path] | None]:
+    """Compare every dist index.html mtime with the newest shared frontend source file."""
+    source = latest_frontend_source(root / "frontend")
+    if source is None:
+        return [], None
+    source_mtime, source_path = source
+    stale: list[StaleDist] = []
+    for entry in plan:
+        index_path = Path(entry["dist"]) / "index.html"
+        try:
+            dist_mtime = index_path.stat().st_mtime
+        except OSError:
+            continue
+        if dist_mtime < source_mtime:
+            stale.append(
+                StaleDist(
+                    key=str(entry["key"]),
+                    index_path=index_path,
+                    dist_mtime=dist_mtime,
+                    source_mtime=source_mtime,
+                    source_path=source_path,
+                )
+            )
+    return stale, source
+
+
 def _stop_all(procs: list[subprocess.Popen]) -> None:
     for proc in procs:
         if proc.poll() is None:
@@ -304,6 +375,25 @@ def run(args: argparse.Namespace) -> int:
                 print(f"  缺少：{item}/index.html", file=sys.stderr)
             shutil.rmtree(temp_dir, ignore_errors=True)
             return 2
+        stale, source = find_stale_dists(ROOT, plan)
+        if source is None:
+            print("[warning] 无法判定前端 dist 新鲜度（未找到 frontend/src 共享源码），跳过新鲜度检查", file=sys.stderr)
+        elif stale:
+            allow_stale = bool(getattr(args, "allow_stale_dist", False))
+            stream = sys.stderr
+            if allow_stale:
+                print("[warning] 前端 dist 落后于源码（--allow-stale-dist 放行，仅警告）：", file=stream)
+            else:
+                print("前端构建产物已过期，请先执行：cd frontend && npm ci && npm run build", file=stream)
+            for item in stale:
+                print(
+                    f"stale: {item.key} (dist {_format_mtime(item.dist_mtime)} < 源码 "
+                    f"{_format_mtime(item.source_mtime)} {_display_path(item.source_path, ROOT)})",
+                    file=stream,
+                )
+            if not allow_stale:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                return 2
 
     print("=" * 72)
     print("AETHER 五子系统本地运行器（AAM OIDC/PKCE 单点登录）")
@@ -374,7 +464,12 @@ def main() -> int:
     parser.add_argument("--no-collector", action="store_true", help="关闭采集循环（OPS_RUN_COLLECTOR=false）")
     parser.add_argument("--timeout", type=float, default=90.0, help="每个子系统健康检查等待秒数（默认 90）")
     parser.add_argument("--keep-data", action="store_true", help="退出后保留临时 SQLite 目录用于排障")
-    parser.add_argument("--skip-dist-check", action="store_true", help="跳过前端 dist 存在性检查（仅后端排障）")
+    parser.add_argument("--skip-dist-check", action="store_true", help="跳过前端 dist 存在性与新鲜度检查（仅后端排障）")
+    parser.add_argument(
+        "--allow-stale-dist",
+        action="store_true",
+        help="前端 dist 落后于源码时只警告不失败（默认退出码 2 并提示重建：cd frontend && npm ci && npm run build）",
+    )
     return run(parser.parse_args())
 
 

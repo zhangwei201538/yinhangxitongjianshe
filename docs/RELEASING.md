@@ -3,7 +3,8 @@
 ## 版本号
 
 - 当前目标版本：**3.1.0**。后端来源为 `pyproject.toml` 与 `backend/core/config.py` 的 `APP_VERSION`，变更记录标题见 `CHANGELOG.md`，三处已同步。
-- 前端版本来源为 `frontend/package.json` 的 `version`。该文件属于前端工作线，本工作线不编辑；本轮交付时实测仍为 `3.0.0`，由编排在合并时同步为 `3.1.0` 后再发版，发版前确认前后端一致。
+- 前端版本来源为 `frontend/package.json` 的 `version`，当前已同步为 `3.1.0`（`package-lock.json` 一致）；发版前确认前后端一致。
+- 历史版本：v3.0.0 的上一次发版记录见 `CHANGELOG.md`，其前端/后端版本号均为 `3.0.0`，仅作历史参考。
 
 ## 门禁
 
@@ -15,7 +16,7 @@ python deploy/smoke_subsystems.py --local --admin-pass '<强口令>'
 python -m backend.scripts.verify_audit_chain
 ```
 
-- 完整前端格式化 `npm run format:check` 由反重力 A-3 格式化完成后启用；在合并前 CI 中保留注释步骤。
+- 完整前端格式化 `npm run format:check` 已在 CI 的 `frontend` 作业中实际执行（`.github/workflows/ci.yml`）。
 - CI 实测 **8 个作业**：`backend`、`postgresql`、`docker-build`、`frontend`、`e2e-smoke`、`redis`、`dependency-audit`、`smoke`；逐项步骤见 [README](../README.md#工程化门禁与测试)。
 
 ## Tag 与快照
@@ -27,5 +28,5 @@ python -m backend.scripts.verify_audit_chain
 
 ## 远端与发布边界
 
-- 本轮在 `feat/standalone-dsh` 工作区交付，不 commit/push、不动 `main`、不部署；当前尚无 v3.1.0 tag。推送前由用户与编排确认远端、分支策略和合并顺序。
+- 五轮交付已合入 `main`；当前尚无 v3.1.0 tag 与远端推送，tag/push 与生产部署需由用户与编排确认后执行。
 - 生产部署清单见 `deploy/prod/README.md`；本仓库不自行添加 LICENSE，许可证类型待用户确认。

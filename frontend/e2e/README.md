@@ -33,10 +33,10 @@ npm.cmd run test:e2e
 
 可通过环境变量指定各子系统地址与测试账号：
 
-- `AAM_URL`（默认 `http://127.0.0.1:8181`）
-- `DEV_RELEASE_URL`（默认 `http://127.0.0.1:8182`）
-- `RELEASE_AUDIT_URL`（默认 `http://127.0.0.1:8183`）
-- `INFRA_OPS_URL`（默认 `http://127.0.0.1:8184`）
-- `OBS_COLLAB_URL`（默认 `http://127.0.0.1:8185`）
+- `AAM_URL`（默认 `http://aam.localhost:8181`）
+- `DEV_RELEASE_URL`（默认 `http://dev.localhost:8182`）
+- `RELEASE_AUDIT_URL`（默认 `http://audit.localhost:8183`）
+- `INFRA_OPS_URL`（默认 `http://infra.localhost:8184`）
+- `OBS_COLLAB_URL`（默认 `http://obs.localhost:8185`）
 - `E2E_ADMIN_USER`（默认 `admin`）/ `E2E_ADMIN_PASS`（本地默认栈常用 `admin123`；未设置时需登录用例跳过）
 - `E2E_VIEWER_USER`（默认 `viewer`）/ `E2E_VIEWER_PASS`（未设置时 viewer RBAC 用例跳过）

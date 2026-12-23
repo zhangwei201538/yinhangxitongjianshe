@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const SUBSYSTEMS = {
-  aam: process.env.AAM_URL || 'http://127.0.0.1:8181',
-  devRelease: process.env.DEV_RELEASE_URL || 'http://127.0.0.1:8182',
-  releaseAudit: process.env.RELEASE_AUDIT_URL || 'http://127.0.0.1:8183',
-  infraOps: process.env.INFRA_OPS_URL || 'http://127.0.0.1:8184',
-  obsCollab: process.env.OBS_COLLAB_URL || 'http://127.0.0.1:8185',
+  aam: process.env.AAM_URL || 'http://aam.localhost:8181',
+  devRelease: process.env.DEV_RELEASE_URL || 'http://dev.localhost:8182',
+  releaseAudit: process.env.RELEASE_AUDIT_URL || 'http://audit.localhost:8183',
+  infraOps: process.env.INFRA_OPS_URL || 'http://infra.localhost:8184',
+  obsCollab: process.env.OBS_COLLAB_URL || 'http://obs.localhost:8185',
 }
 
 const ADMIN_USER = process.env.E2E_ADMIN_USER || 'admin'
@@ -292,5 +292,101 @@ test.describe('Five-subsystem AAM SSO & responsive smoke', () => {
     await page.getByTestId('portal-draft-clear-btn').click()
     await expect(page.getByTestId('portal-draft-banner')).toHaveCount(0)
     await expect(page.locator('input[placeholder="简要描述申请事项"]')).toHaveValue('')
+  })
+
+  test('17. user can open application permission request modal in AAM portal, validate, and submit if apps exist', async ({
+    page,
+  }) => {
+    const user = VIEWER_PASS ? VIEWER_USER : ADMIN_USER
+    const pass = VIEWER_PASS || ADMIN_PASS
+    test.skip(!pass, 'Set E2E_VIEWER_PASS or E2E_ADMIN_PASS to run permission request modal E2E test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.aam}/permissions`, user, pass)
+    const applyBtn = page.getByTestId('gov-forbidden-apply-btn').or(page.getByTestId('gov-open-apply-btn')).first()
+    await expect(applyBtn).toBeVisible()
+    await applyBtn.click()
+
+    const modal = page.getByTestId('permission-request-modal')
+    await expect(modal).toBeVisible()
+
+    // Empty reason must trigger validation alert instead of submitting
+    await page.getByTestId('perm-submit-btn').click()
+    await expect(modal.locator('[role="alert"]')).toContainText('申请理由')
+
+    const appSelect = modal.locator('#perm-app-select')
+    const optionCount = await appSelect.locator('option:not([disabled])').count()
+    if (optionCount > 0) {
+      await modal.locator('#perm-role-select').selectOption('viewer')
+      await page.getByTestId('perm-env-dev').check()
+      await modal.locator('#perm-reason-input').fill('E2E 自动化权限申请验证单')
+      await page.getByTestId('perm-submit-btn').click()
+      await expect(page.getByTestId('perm-tab-mine')).toHaveAttribute('aria-selected', 'true')
+    }
+    await page.keyboard.press('Escape')
+    await expect(modal).toHaveCount(0)
+  })
+
+  test('18. my-grants tab exposes self-revoke modal entry without mutating shared grants', async ({ page }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run my-grants self-revoke modal E2E test')
+
+    await openAuthenticated(page, `${SUBSYSTEMS.aam}/permissions?tab=my-grants`, ADMIN_USER, ADMIN_PASS)
+    await expect(page.getByTestId('gov-tab-my-grants')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('gov-my-grants-apply-btn')).toBeVisible()
+
+    const revokeBtns = page.locator('[data-testid^="my-grant-revoke-"]')
+    if ((await revokeBtns.count()) === 0) {
+      test.skip(true, 'No active personal grants seeded for self-revoke modal check')
+    }
+    await revokeBtns.first().click()
+    const revokeModal = page.getByTestId('permission-revoke-modal')
+    await expect(revokeModal).toBeVisible()
+    await expect(page.getByTestId('perm-revoke-confirm-btn')).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(revokeModal).toHaveCount(0)
+  })
+
+  test('19. all five subsystem shells expose change-password entry and open/close modal safely', async ({ page }) => {
+    test.skip(!ADMIN_PASS, 'Set E2E_ADMIN_PASS to run change-password menu E2E test')
+
+    const checks: Array<{ name: string; url: string; trigger: string; item: string }> = [
+      { name: 'aam', url: SUBSYSTEMS.aam, trigger: '.bank-user-btn', item: 'bank-menu-change-password' },
+      {
+        name: 'devRelease',
+        url: SUBSYSTEMS.devRelease,
+        trigger: '.bank-user-btn',
+        item: 'bank-menu-change-password',
+      },
+      {
+        name: 'releaseAudit',
+        url: SUBSYSTEMS.releaseAudit,
+        trigger: '.bank-user-btn',
+        item: 'bank-menu-change-password',
+      },
+      {
+        name: 'infraOps',
+        url: SUBSYSTEMS.infraOps,
+        trigger: '[data-testid="bank-account-btn"]',
+        item: 'bank-account-change-password',
+      },
+      {
+        name: 'obsCollab',
+        url: SUBSYSTEMS.obsCollab,
+        trigger: '[data-testid="bank-account-btn"]',
+        item: 'bank-account-change-password',
+      },
+    ]
+
+    for (const check of checks) {
+      await openAuthenticated(page, check.url, ADMIN_USER, ADMIN_PASS)
+      await page.locator(check.trigger).first().click()
+      const menuItem = page.getByTestId(check.item)
+      await expect(menuItem, `${check.name} should show change-password item`).toBeVisible()
+      await menuItem.click()
+      const oldInput = page.locator('#cp-old')
+      await expect(oldInput, `${check.name} should open ChangePasswordModal`).toBeVisible()
+      // Never submit password changes against shared admin credentials
+      await page.keyboard.press('Escape')
+      await expect(oldInput).toHaveCount(0)
+    }
   })
 })

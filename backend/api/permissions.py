@@ -233,6 +233,10 @@ class GrantRevokeBody(BaseModel):
     reason: str = Field(..., min_length=1, max_length=1000)
 
 
+class SelfRevokeBody(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
+
+
 def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "127.0.0.1"
 
@@ -622,6 +626,52 @@ def list_my_active_permissions(
     app_map = _load_app_map(db, [p.app_id for p in perms])
     user_map = {current_user.id: current_user}
     return [_serialize_permission(p, app_map, user_map) for p in perms]
+
+
+@router.post("/my/{perm_id}/revoke")
+def self_revoke_my_permission(
+    perm_id: int,
+    request: Request,
+    payload: Optional[SelfRevokeBody] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Grant holder withdraws their own app permission without needing a reviewer."""
+    grant = db.query(AppPermission).filter(AppPermission.id == perm_id).first()
+    # Missing and other users' rows collapse to the same 404 so existence is not disclosed.
+    if grant is None or grant.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="授权记录不存在")
+    if not grant.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该授权已被撤销，不可重复操作",
+        )
+
+    reason = ((payload.reason if payload else None) or "").strip() or "-"
+    client_ip = _client_ip(request)
+    app_obj = db.query(Application).filter(Application.id == grant.app_id).first()
+    app_code = app_obj.code if app_obj else str(grant.app_id)
+    role_label = grant.role
+    envs_label = grant.envs
+
+    grant.is_active = False
+    grant.updated_at = utc_now()
+    db.commit()
+
+    record_audit(
+        db,
+        username=current_user.username,
+        module="PERMISSION",
+        action="self_revoke_permission",
+        target=f"app:{app_code}/user:{current_user.username}",
+        detail=(
+            f"grant_id={grant.id}, role={role_label}, envs={envs_label}, "
+            f"reason={reason}, client_ip={client_ip}, app_id={grant.app_id}"
+        ),
+        client_ip=client_ip,
+        app_id=grant.app_id,
+    )
+    return {"revoked": True, "id": grant.id}
 
 
 def _load_user_map(db: Session, user_ids: Iterable[Optional[int]]) -> Dict[int, User]:

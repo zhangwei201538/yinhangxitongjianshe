@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Inbox, Search, ShieldCheck } from '@lucide/vue'
+import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
 import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
 import MyInboxDrawer from '@/components/MyInboxDrawer.vue'
 import BankSubsystemSwitcher from '@/components/shell/BankSubsystemSwitcher.vue'
@@ -57,6 +58,7 @@ const appContext = useAppContextStore()
 const ui = useUiStore()
 const inboxOpen = ref(false)
 const paletteOpen = ref(false)
+const changePasswordOpen = ref(false)
 const {
   unreadCount: inboxUnread,
   p1UnclaimedCount: inboxP1Unclaimed,
@@ -99,13 +101,19 @@ async function handleSwitcherNavigate(item: { key: SubsystemKey; contextUrl: str
 
 async function handleLogout() {
   await auth.logout()
+  appContext.reset()
   if (auth.aamEnabled || activeSubsystem.value === 'aam') {
     const aamBase = getSubsystemUrl('aam')
     const redirectUri = encodeURIComponent(`${window.location.origin}/`)
     window.location.assign(`${aamBase}/oauth/logout?post_logout_redirect_uri=${redirectUri}`)
     return
   }
-  await router.push('/login')
+  window.location.assign(getSubsystemUrl('aam', '/login'))
+}
+
+async function handlePasswordSaved() {
+  changePasswordOpen.value = false
+  await handleLogout()
 }
 
 function goAamSsoLogin() {
@@ -201,6 +209,7 @@ function goAamSsoLogin() {
           :role-label="roleLabel"
           :show-aam-login="auth.aamEnabled && activeSubsystem !== 'aam'"
           @aam-login="goAamSsoLogin"
+          @change-password="changePasswordOpen = true"
           @logout="handleLogout"
         />
       </div>
@@ -248,6 +257,7 @@ function goAamSsoLogin() {
       @p1-unclaimed-change="setInboxP1Unclaimed"
     />
     <GlobalCommandPalette v-model:open="paletteOpen" />
+    <ChangePasswordModal v-if="changePasswordOpen" @close="changePasswordOpen = false" @saved="handlePasswordSaved" />
   </div>
 </template>
 
