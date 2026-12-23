@@ -30,6 +30,7 @@
   `OPS_KNOWN_HOSTS_FILE`，通过 `insecure_defaults()` 启动告警明确提示“已废弃/已移除并已忽略”，不读取也不打印值。
 - **D-63 契约白名单清零**：A-53 合入后删除 `tests/test_frontend_api_contract.py` 的全部 4 条 `GAP_WHITELIST`
   条目，白名单为空元组且零漂移（合并演练收尾，随六轮合并进入 main）。
+- **GitHub 流水线**：`.github/workflows/ci.yml` 增加手动触发 `workflow_dispatch` 与按 ref 并发取消（`concurrency: ci-${{ github.ref }}`）；新增 `.github/workflows/release-gate.yml` 作为 `.gitea/workflows/deploy.yml` 的 GitHub 同构离线发布门禁（push main / 手动触发，不跳过步骤）。
 
 ### 五轮集成修复（合并演练发现）
 - 秘钥台账宿主挂载：`secrets_router` 此前仅挂载于弃用单体，五独立宿主 `/api/v1/secrets/*` 全部 404，

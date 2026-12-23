@@ -18,6 +18,7 @@ python -m backend.scripts.verify_audit_chain
 
 - 完整前端格式化 `npm run format:check` 已在 CI 的 `frontend` 作业中实际执行（`.github/workflows/ci.yml`）。
 - CI 实测 **8 个作业**：`backend`、`postgresql`、`docker-build`、`frontend`、`e2e-smoke`、`redis`、`dependency-audit`、`smoke`；逐项步骤见 [README](../README.md#工程化门禁与测试)。
+- GitHub 端另有与 `.gitea/workflows/deploy.yml` 同构的离线发布门禁 `.github/workflows/release-gate.yml`（push main 与手动触发，不改部署系统、不跳过步骤）。`ci.yml` 支持手动 `workflow_dispatch` 并以 `ci-${{ github.ref }}` 对同 ref 并发取消旧运行。
 
 ## Tag 与快照
 

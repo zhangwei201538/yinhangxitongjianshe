@@ -132,6 +132,56 @@ def test_gitea_deploy_workflow_is_offline_render_acceptance_without_coolify():
         assert "if" not in step and "continue-on-error" not in step
 
 
+def test_github_release_gate_workflow_mirrors_gitea_contract():
+    text = (ROOT / ".github" / "workflows" / "release-gate.yml").read_text(encoding="utf-8")
+    workflow = yaml.safe_load(text)
+    triggers = workflow.get("on") or workflow.get(True)
+    assert triggers["push"]["branches"] == ["main"]
+    assert "workflow_dispatch" in triggers
+    assert "pull_request" not in triggers
+    jobs = workflow["jobs"]
+    assert len(jobs) == 1
+    job = next(iter(jobs.values()))
+    assert job["runs-on"] == "ubuntu-latest"
+    assert "if" not in job
+    steps = job["steps"]
+    run_entries = [(str(step.get("name", "")), str(step.get("run", ""))) for step in steps if step.get("run")]
+    assert len(run_entries) == 4
+    combined = "\n".join(run for _, run in run_entries)
+    install_at = combined.index("python -m pip install")
+    verify_at = combined.index("python -m backend.scripts.verify_compose_stack --mode standalone --dry-run")
+    render_at = combined.index("python deploy/prod/render_standalone_prod.py")
+    readiness_at = combined.index("python -m backend.scripts.prod_readiness_check")
+    assert install_at < verify_at < render_at < readiness_at
+    for _, run in run_entries:
+        assert "set -euo pipefail" in run
+    lowered = text.lower()
+    forbidden = (
+        "coolify",
+        "trigger deployment",
+        "continue-on-error",
+        "|| true",
+        "|| exit 0",
+        "secrets.",
+        "if:",
+        "workflow_call",
+    )
+    for token in forbidden:
+        assert token not in lowered, token
+    for step in steps:
+        assert "uses" in step or "run" in step
+        assert "if" not in step and "continue-on-error" not in step
+
+
+def test_ci_workflow_supports_manual_dispatch_and_per_ref_concurrency():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    triggers = workflow.get("on") or workflow.get(True)
+    assert "workflow_dispatch" in triggers
+    concurrency = workflow["concurrency"]
+    assert concurrency["group"] == "ci-${{ github.ref }}"
+    assert concurrency["cancel-in-progress"] is True
+
+
 def test_compose_loopback_port_and_rotating_logs_for_all_long_running_services():
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     services = compose["services"]

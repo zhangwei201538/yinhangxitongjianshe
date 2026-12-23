@@ -1,0 +1,59 @@
+name: AETHER-OPS offline release gate
+
+# GitHub mirror of .gitea/workflows/deploy.yml: offline production-render
+# acceptance on main. This workflow never talks to a deployment control plane
+# and never skips steps: missing tooling, a failed render or any failed
+# readiness check makes the run red.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-prod-render-acceptance:
+    name: Standalone production render acceptance (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AETHER_DOMAIN: ci.example.invalid
+      RENDER_SHA: offline-acceptance
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install offline gate dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "PyYAML>=6.0,<7.0"
+
+      - name: Verify standalone compose contract (offline dry-run)
+        run: |
+          set -euo pipefail
+          python -m backend.scripts.verify_compose_stack --mode standalone --dry-run
+
+      - name: Render production compose without the retired monolith
+        run: |
+          set -euo pipefail
+          python deploy/prod/render_standalone_prod.py \
+            --domain "$AETHER_DOMAIN" \
+            --sha "$RENDER_SHA" \
+            --out deploy/prod
+          test -s "deploy/prod/docker-compose.prod.${RENDER_SHA}.yml"
+
+      - name: Check rendered compose with production readiness gates
+        run: |
+          set -euo pipefail
+          python -m backend.scripts.prod_readiness_check \
+            --compose "deploy/prod/docker-compose.prod.${RENDER_SHA}.yml" \
+            --format markdown \
+            | tee rendered-compose-readiness.md

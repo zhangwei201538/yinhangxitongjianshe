@@ -52,6 +52,7 @@ ops_control_center/
 ├── docs/                          # 架构、数据模型、运维、发布、网关、路由映射等
 ├── tests/                         # pytest（独立临时 SQLite，隔离上传目录）
 ├── .github/workflows/ci.yml       # CI 定义（作业清单见“工程化门禁”）
+├── .github/workflows/release-gate.yml # GitHub 离线发布门禁（镜像 .gitea/workflows/deploy.yml）
 ├── .env.example                   # 全部环境变量的权威模板（不含真实密钥）
 ├── docker-compose.yml             # 共 **13 个服务**：db、redis、aether-api、celery-worker、scheduler、prometheus、traefik、aam-portal、dev-release-hub、release-audit、infra-ops、obs-collab、aam-clients-sync（一次性）
 ├── pyproject.toml                 # 工程元数据 3.1.0、Ruff、mypy 模块清单与 pytest
