@@ -1,4 +1,4 @@
-﻿"""真实的批量部署步骤（live 模式 + batch_ssh），接到现有批量引擎。
+"""真实的批量部署步骤（live 模式 + batch_ssh），接到现有批量引擎。
 
 live 模式此前没有任何真实执行。现在分批部署真的在主机上执行，因此边界必须明确：
 - 部署命令只有全局管理员能配置（应用级 dev / ops 不得引入或修改）；
@@ -10,6 +10,7 @@ import time
 import uuid
 from typing import Optional
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.core.config import settings
@@ -20,6 +21,29 @@ from backend.models.bank_platform import AppPermission, ImageRecord
 from backend.models.models import AuditLog, BatchJob, ServerAsset, User
 from backend.services import batch_service
 from backend.services.executors import batch_deploy
+from backend.services.pipeline import runtime
+
+
+@pytest.fixture(autouse=True)
+def _redis_pipeline_lease_guard(monkeypatch):
+    """Live tests model a valid shared lease, never the process-local fallback."""
+    class FakeLease:
+        backend = "redis"
+
+    class FakeGuard:
+        def __init__(self, run_id: int, lease=None):
+            self.run_id = run_id
+            self.lease = lease or FakeLease()
+            self.acquired = True
+            self.is_valid = True
+
+        def start(self):
+            return None
+
+        def stop(self):
+            self.is_valid = False
+
+    monkeypatch.setattr(runtime, "PipelineLeaseGuard", FakeGuard)
 
 PASSWORD = "Pass1234!"
 RUN_PATH = "/api/v1/pipelines/runs/{}"

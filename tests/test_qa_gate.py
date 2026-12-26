@@ -72,7 +72,23 @@ def _gate_payload(**overrides) -> dict:
     return payload
 
 
-def _create_signed_uat(client: TestClient, headers: dict, application: str, version: str, gate_id: int | None = None):
+def _create_signed_uat(
+    client: TestClient,
+    headers: dict,
+    application: str,
+    version: str,
+    gate_id: int | None = None,
+    image_digest: str = "",
+):
+    if gate_id is not None and not image_digest:
+        from backend.qa_gate.models import TestGateRecord
+
+        db = SessionLocal()
+        try:
+            gate = db.get(TestGateRecord, gate_id)
+            image_digest = gate.image_digest if gate is not None else ""
+        finally:
+            db.close()
     resp = client.post(
         "/api/v1/qa/uat-signoffs",
         headers=headers,
@@ -80,6 +96,7 @@ def _create_signed_uat(client: TestClient, headers: dict, application: str, vers
             "application": application,
             "version": version,
             "test_gate_id": gate_id,
+            "image_digest": image_digest,
             "business_owner": "业务验收负责人-零售部",
             "qa_owner": "质量负责人-测试中心",
             "conclusion": "passed",
@@ -233,7 +250,14 @@ def test_gate_uat_waiver_and_unconfigured_never_faked():
 
         # Critical findings require a separately approved, reasoned waiver.
         critical = _gate_payload(
-            application=application, version="2026.12.3", image_scan_summary={"critical": 1, "high": 0, "medium": 0}
+            application=application,
+            version="2026.12.3",
+            image_scan_summary={
+                "critical": 1,
+                "high": 0,
+                "medium": 0,
+                "vulnerabilities": [{"id": "CVE-2026-0001", "severity": "critical"}],
+            },
         )
         crit_gate = client.post("/api/v1/qa/gates", headers=admin, json=critical).json()["item"]
         _create_signed_uat(client, admin, application, "2026.12.3", crit_gate["id"])
@@ -356,6 +380,7 @@ def test_production_release_blocks_core_app_until_qa_gate_passes():
         reviewer = _login(client, "qa_release_admin", "QaPass-123!")
         application = _create_app(client, admin, tier="tier1")
         version = "2026.12.9"
+        image_digest = "sha256:" + "a" * 64
         date_value = "2031-09-09"
         pipelines = client.get("/api/v1/release-audit/standard-pipelines", headers=admin).json()["items"]
         prod = next(p for p in pipelines if p["pipeline_type"] == "production")
@@ -375,13 +400,21 @@ def test_production_release_blocks_core_app_until_qa_gate_passes():
             json={"decision": "approved", "comment": "同意"},
         )
         assert reviewed.status_code == 200, reviewed.text
-        body = {"application": application, "release_date": date_value, "note": version}
+        body = {
+            "application": application,
+            "release_date": date_value,
+            "version": version,
+            "image_digest": image_digest,
+            "note": version,
+        }
         before = client.post(f"/api/v1/release-audit/standard-pipelines/{prod['id']}/deploy", headers=admin, json=body)
         assert before.status_code == 409, before.text
         assert "质量门禁" in str(before.json()["detail"]) or "QA" in str(before.json()["detail"])
 
         gate = client.post(
-            "/api/v1/qa/gates", headers=admin, json=_gate_payload(application=application, version=version)
+            "/api/v1/qa/gates",
+            headers=admin,
+            json=_gate_payload(application=application, version=version, image_digest=image_digest),
         )
         assert gate.status_code == 201, gate.text
         _create_signed_uat(client, admin, application, version, gate.json()["item"]["id"])

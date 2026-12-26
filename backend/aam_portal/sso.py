@@ -14,8 +14,8 @@ from backend.aam_portal.models import AamPolicyConfig, AamSession
 from backend.aam_portal.service import (
     enforce_max_concurrent_sessions,
     get_default_policy,
-    is_session_idle_expired,
     record_aam_audit,
+    validate_active_aam_session,
 )
 from backend.core.config import settings
 from backend.core.security import hash_password, verify_password
@@ -97,6 +97,7 @@ def create_sso_session(
             ip_address=ip,
             user_agent=request.headers.get("user-agent", "Browser")[:250],
             mfa_verified=mfa_verified,
+            user_token_version=int(getattr(user, "token_version", 0) or 0),
             status="active",
             created_at=now,
             last_seen_at=now,
@@ -130,21 +131,17 @@ def clear_sso_cookie(response: Response, request: Request) -> None:
 
 
 def current_sso_session(db: Session, request: Request) -> Optional[AamSession]:
-    """Return the active, non-expired, non-idle-locked `aam_sso` session, else None."""
+    """Return the active, non-expired, epoch-valid `aam_sso` session, else None."""
     raw = request.cookies.get(SSO_COOKIE_NAME)
     if not raw or not raw.startswith(SSO_SESSION_PREFIX):
         return None
     sess = db.query(AamSession).filter(AamSession.session_id == raw).first()
-    if sess is None or sess.client_id != SSO_CLIENT_ID or sess.status != "active":
+    if sess is None or sess.client_id != SSO_CLIENT_ID:
         return None
     now = utc_now()
-    if sess.expires_at < now:
-        return None
     policy = get_default_policy(db)
-    if is_session_idle_expired(sess, policy, now=now):
-        sess.status = "revoked"
-        sess.revoked_at = now
-        sess.revoked_by = "policy:idle_lock"
+    user = validate_active_aam_session(db, sess, policy=policy, now=now)
+    if user is None:
         db.commit()
         return None
     sess.last_seen_at = now

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 import pytest
@@ -12,7 +13,7 @@ from backend.core.security import (
     revoke_session,
 )
 from backend.models.models import User
-from backend.services.ws_registry import WSConnection
+from backend.services.ws_registry import WSConnection, registry
 from backend.services.ws_session import SessionGuard
 
 
@@ -122,3 +123,33 @@ def test_guard_cheap_path_uses_shared_session_and_epoch():
         db.query(User).filter(User.username == user.username).delete()
         db.commit()
         db.close()
+
+
+def test_registry_prunes_closed_loops_before_listing_and_closing():
+    async def scenario():
+        db = SessionLocal()
+        stale_loop = asyncio.new_event_loop()
+        stale_loop.close()
+        try:
+            user = _mk_user(db, role="admin")
+            stale = _record(user, sid="shared-session", loop=stale_loop, asset_id=1)
+            live = _record(user, sid="shared-session", loop=asyncio.get_running_loop(), asset_id=1)
+            registry.register(stale)
+            registry.register(live)
+            try:
+                rows = registry.list_active(ssh_only=True)
+                assert [row["session_id"] for row in rows] == ["shared-session"]
+                assert rows[0]["connected_at"] == live.connected_at
+                assert registry.active_count() == 1
+                assert registry.close_sid("shared-session", "test close") == 1
+                assert live.closing is True
+                assert stale.closing is False
+            finally:
+                registry.unregister(stale)
+                registry.unregister(live)
+        finally:
+            db.query(User).filter(User.username == user.username).delete()
+            db.commit()
+            db.close()
+
+    asyncio.run(scenario())

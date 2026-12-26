@@ -1,4 +1,5 @@
-export type Role = 'viewer' | 'operator' | 'admin'
+export type Role = 'viewer' | 'operator' | 'admin' | 'auditor' | 'sec_admin' | 'sys_admin'
+export type RoleRequirement = 'viewer' | 'operator' | 'admin' | 'auditor'
 export type TriadRole = 'sys_admin' | 'sec_admin' | 'auditor' | 'operator' | 'viewer'
 
 export interface User {

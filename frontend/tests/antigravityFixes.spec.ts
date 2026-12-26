@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -8,10 +8,17 @@ import ReleaseAuditSubsystemView from '@/views/subsystems/ReleaseAuditSubsystemV
 import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
 import PaasGitopsPanel from '@/components/PaasGitopsPanel.vue'
 import * as bankApi from '@/api/bankPlatform'
+import * as itsmApi from '@/api/itsm'
 import * as paasApi from '@/api/paas'
 import { api } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useAppContextStore } from '@/stores/appContext'
+
+const mountedWrappers: Array<{ unmount: () => void }> = []
+function trackMount<T extends { unmount: () => void }>(wrapper: T): T {
+  mountedWrappers.push(wrapper)
+  return wrapper
+}
 
 function makeTestRouter() {
   return createRouter({
@@ -64,6 +71,15 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
       is_active: true,
       last_login_at: null,
     }
+    vi.spyOn(itsmApi, 'fetchInboxUnreadCount').mockResolvedValue({
+      unread_count: 0,
+      p1_unclaimed_count: 0,
+      source: 'live',
+    })
+    vi.spyOn(bankApi, 'getCapabilities').mockResolvedValue({
+      registry_mode: 'simulation',
+      pipeline_live_enabled: false,
+    })
     vi.spyOn(paasApi, 'getPaasOverview').mockResolvedValue({
       enabled: false,
       urls: { gitea: '', coolify: '', traefik_api: '' },
@@ -73,6 +89,12 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
       coolify_apps: [],
       apps: [],
     })
+  })
+
+  afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop()?.unmount()
+    }
   })
 
   it('A-4: VisualPipelineBuilder emits run-changed on trigger and DevReleaseHubSubsystemView refreshes runs & badge', async () => {
@@ -127,9 +149,11 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
     await router.push('/subsystems/dev-release')
     await router.isReady()
 
-    const wrapper = mount(DevReleaseHubSubsystemView, {
-      global: { plugins: [router] },
-    })
+    const wrapper = trackMount(
+      mount(DevReleaseHubSubsystemView, {
+        global: { plugins: [router] },
+      }),
+    )
     await flushPromises()
 
     // Switch to pipelines tab (index 1)
@@ -191,9 +215,11 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
     await router.push('/subsystems/dev-release')
     await router.isReady()
 
-    const wrapper = mount(DevReleaseHubSubsystemView, {
-      global: { plugins: [router] },
-    })
+    const wrapper = trackMount(
+      mount(DevReleaseHubSubsystemView, {
+        global: { plugins: [router] },
+      }),
+    )
     await flushPromises()
 
     // Cancel path does not mutate original values
@@ -229,7 +255,7 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
     expect(currentApp.gitea_repo).toBe('gitadmin/paas-demo')
 
     // PaasGitopsPanel empty-state points to 编辑 GitOps 绑定
-    const paasWrapper = mount(PaasGitopsPanel)
+    const paasWrapper = trackMount(mount(PaasGitopsPanel))
     await flushPromises()
     expect(paasWrapper.text()).toContain('应用档案 → 编辑 GitOps 绑定')
   })
@@ -277,9 +303,11 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
     await router.push('/subsystems/dev-release')
     await router.isReady()
 
-    const wrapper = mount(DevReleaseHubSubsystemView, {
-      global: { plugins: [router] },
-    })
+    const wrapper = trackMount(
+      mount(DevReleaseHubSubsystemView, {
+        global: { plugins: [router] },
+      }),
+    )
     await flushPromises()
 
     // Switch to images tab (index 3)
@@ -329,9 +357,11 @@ describe('Antigravity fixes A-4, A-5, A-6, A-7', () => {
     await router.push('/subsystems/release-audit')
     await router.isReady()
 
-    const wrapper = mount(ReleaseAuditSubsystemView, {
-      global: { plugins: [router] },
-    })
+    const wrapper = trackMount(
+      mount(ReleaseAuditSubsystemView, {
+        global: { plugins: [router] },
+      }),
+    )
     await flushPromises()
 
     // Tab 1: 全行发布流水线总览

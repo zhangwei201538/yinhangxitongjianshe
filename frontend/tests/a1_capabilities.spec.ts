@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import * as bankApi from '@/api/bankPlatform'
+import { api } from '@/api/client'
 import ReleaseBundleViewer from '@/components/release/ReleaseBundleViewer.vue'
 import VisualPipelineBuilder from '@/components/VisualPipelineBuilder.vue'
 import { useAppContextStore } from '@/stores/appContext'
@@ -40,7 +41,7 @@ describe('A1 Capabilities & Fake Data Removal', () => {
     document.body.innerHTML = ''
   })
 
-  it('capabilities store loads once and falls back safely when API fails', async () => {
+  it('capabilities store loads once and fails closed to error state instead of faking simulation when API fails', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const capSpy = vi.spyOn(bankApi, 'getCapabilities').mockRejectedValueOnce(new Error('404'))
@@ -49,8 +50,13 @@ describe('A1 Capabilities & Fake Data Removal', () => {
     const first = await store.loadOnce()
     const second = await store.loadOnce()
     expect(capSpy).toHaveBeenCalledTimes(1)
-    expect(first).toEqual({ registry_mode: 'simulation', pipeline_live_enabled: false })
-    expect(second).toEqual(first)
+    expect(first).toBeNull()
+    expect(second).toBeNull()
+    expect(store.status).toBe('error')
+    expect(store.loaded).toBe(false)
+    expect(store.isCapabilitiesError).toBe(true)
+    expect(store.isSimulationRegistry).toBe(false)
+    expect(store.isPipelineLiveEnabled).toBe(false)
   })
 
   it('ImageRegistryView toggles simulation digest tools by capabilities and renders 3-state consistency + unconfigured badges', async () => {
@@ -341,6 +347,7 @@ describe('A1 Capabilities & Fake Data Removal', () => {
     appContext.selectedAppId = 101
 
     const membersSpy = vi.spyOn(bankApi, 'listAppMembers').mockResolvedValue([])
+    vi.spyOn(api, 'get').mockResolvedValue([])
     vi.spyOn(bankApi, 'listCollaborations').mockResolvedValue([
       {
         id: 1,

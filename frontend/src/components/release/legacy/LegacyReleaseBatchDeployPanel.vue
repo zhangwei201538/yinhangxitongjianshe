@@ -16,6 +16,8 @@ const ui = useUiStore()
 const environment = ref<ReleaseEnvironment>('mock_test')
 const application = ref(appContext.selectedApp?.code || '')
 const releaseDate = ref('')
+const version = ref('')
+const imageDigest = ref('')
 const releaseDates = ref<string[]>([])
 const assets = ref<Asset[]>([])
 const selectedIds = ref<number[]>([])
@@ -46,6 +48,9 @@ const manualHostCount = computed(
 )
 
 const targetCount = computed(() => selectedIds.value.length + manualHostCount.value)
+const evidenceComplete = computed(
+  () => environment.value !== 'production' || (version.value.trim().length > 0 && imageDigest.value.trim().length > 0),
+)
 
 const canDeploy = computed(
   () =>
@@ -53,6 +58,7 @@ const canDeploy = computed(
     application.value.trim().length > 0 &&
     releaseDate.value.length > 0 &&
     targetCount.value > 0 &&
+    evidenceComplete.value &&
     (environment.value !== 'production' || approvedForSelection.value),
 )
 
@@ -162,6 +168,8 @@ async function startBatch(): Promise<void> {
     const data = await api.post<{ run: ReleaseBatchRun }>('/release-audit/batch-deployments', {
       application: application.value.trim(),
       release_date: releaseDate.value,
+      version: version.value.trim(),
+      image_digest: imageDigest.value.trim(),
       environment: environment.value,
       asset_ids: selectedIds.value,
       hostnames: manualHostList(),
@@ -269,6 +277,32 @@ void loadAll()
             </div>
           </div>
         </div>
+
+        <div class="grid gap-3 md:grid-cols-2">
+          <label class="field-label">
+            发布版本
+            <input
+              id="batch-version"
+              v-model="version"
+              class="field-input w-full px-3 py-2 text-sm"
+              maxlength="128"
+              placeholder="如 2026.12.25"
+            />
+          </label>
+          <label class="field-label">
+            镜像 Digest
+            <input
+              id="batch-image-digest"
+              v-model="imageDigest"
+              class="field-input w-full px-3 py-2 font-mono text-xs"
+              maxlength="160"
+              placeholder="sha256:完整不可变摘要"
+            />
+          </label>
+        </div>
+        <p class="text-xs text-ink-subtle">
+          生产部署必须与 QA 门禁中的应用、版本和镜像 Digest 完全一致；模测环境可留空。
+        </p>
 
         <div class="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
           <div class="rounded-card border border-line bg-surface-raised p-3">

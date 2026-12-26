@@ -1,4 +1,4 @@
-export type SubsystemKey = 'aam' | 'dev-release' | 'release-audit' | 'infra' | 'obs'
+export type SubsystemKey = 'aam' | 'dev-release' | 'release-audit' | 'infra' | 'obs' | 'itsm'
 
 export interface SubsystemDefinition {
   key: SubsystemKey
@@ -16,6 +16,7 @@ export interface SubsystemEnvMap {
   VITE_AUDIT_URL?: string
   VITE_INFRA_URL?: string
   VITE_OBS_URL?: string
+  VITE_ITSM_URL?: string
 }
 
 export interface SubsystemEntry extends SubsystemDefinition {
@@ -68,6 +69,15 @@ export const SUBSYSTEM_DEFINITIONS: readonly SubsystemDefinition[] = [
     envVar: 'VITE_OBS_URL',
     defaultUrl: 'http://obs.localhost:8185',
   },
+  {
+    key: 'itsm',
+    clientId: 'bank-itsm-service-hub',
+    name: 'ITSM 服务管理中心',
+    shortName: 'ITSM 服务管理',
+    code: 'ITSM-HUB',
+    envVar: 'VITE_ITSM_URL',
+    defaultUrl: 'http://itsm.localhost:8186',
+  },
 ] as const
 
 const CODE_TO_KEY: Record<string, SubsystemKey> = {
@@ -81,6 +91,8 @@ const CODE_TO_KEY: Record<string, SubsystemKey> = {
   INFRA: 'infra',
   'OBS-COLLAB': 'obs',
   OBS: 'obs',
+  'ITSM-HUB': 'itsm',
+  ITSM: 'itsm',
 }
 
 export function resolveSubsystemKey(systemCode?: string, explicit?: SubsystemKey): SubsystemKey | undefined {

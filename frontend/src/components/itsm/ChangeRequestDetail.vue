@@ -29,6 +29,12 @@ const emit = defineEmits<{
 function stepIndex(status: ChangeStatus): number {
   return props.steps.indexOf(status)
 }
+
+function statusBadgeTone(status: ChangeStatus): string {
+  if (status === 'failed' || status === 'rolled_back' || status === 'rejected') return 'is-bad'
+  if (status === 'closed' || status === 'approved') return 'is-ok'
+  return 'is-info'
+}
 </script>
 
 <template>
@@ -38,7 +44,9 @@ function stepIndex(status: ChangeStatus): number {
         <strong class="bank-mono">{{ selected.cr_number }}</strong>
         <h3>{{ selected.title }}</h3>
       </div>
-      <span class="bank-badge is-info">{{ stepLabels[selected.status] }}</span>
+      <span class="bank-badge" :class="statusBadgeTone(selected.status)" data-testid="cr-status-badge">{{
+        stepLabels[selected.status]
+      }}</span>
     </div>
 
     <ol class="cr-stepper" aria-label="变更状态机进度">
@@ -72,8 +80,14 @@ function stepIndex(status: ChangeStatus): number {
         <b class="bank-mono"> {{ selected.planned_window_start || '—' }} ~ {{ selected.planned_window_end || '—' }} </b>
       </div>
       <div class="bank-kv">
-        <span>豁免单号</span>
-        <b class="bank-mono">{{ selected.freeze_exemption_ref || '—' }}</b>
+        <span>正式封网豁免</span>
+        <b class="bank-mono" data-testid="cr-exemption-status">{{
+          selected.freeze_exemption_ref
+            ? selected.freeze_exemption_ref
+            : selected.change_level === 'emergency'
+              ? '未绑定正式豁免（封网提交将被阻断）'
+              : '—'
+        }}</b>
       </div>
       <div class="bank-kv">
         <span>影响面说明</span>

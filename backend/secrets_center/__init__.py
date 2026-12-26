@@ -1,4 +1,4 @@
-"""D-52 credential & certificate governance: read-only ledger, expiry alerts, metrics.
+"""Credential & certificate governance: read-only ledger, expiry alerts, metrics.
 
 Public entry points:
   * ``backend.secrets_center.router.router`` — FastAPI router mounted under ``/secrets``.

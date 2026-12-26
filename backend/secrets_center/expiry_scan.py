@@ -1,4 +1,4 @@
-"""Expiry scan for the D-52 secrets ledger: T-30 / T-7 / T-1 alerts with dedup.
+"""Secrets-ledger expiry scan: T-30 / T-7 / T-1 alerts with dedup.
 
 Reuses the existing alert model (``AlertEvent``), the existing notification dispatch path
 (``alert_service.dispatch_notification``) and the tamper-evident audit chain. Dedup key is
@@ -15,6 +15,7 @@ import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.time_utils import utc_now
@@ -68,30 +69,6 @@ def _alert_fields(asset: SecretsAsset, milestone: str, remaining_seconds: float)
     return severity, title[:2000], message[:4000]
 
 
-def _dispatch_all_channels(db: Session, title: str, message: str) -> Tuple[str, List[Dict[str, Any]], int]:
-    """Send through every enabled notification channel via the shared alert dispatcher."""
-    channels = (
-        db.query(NotificationChannel)
-        .filter(NotificationChannel.enabled == True)  # noqa: E712
-        .order_by(NotificationChannel.id.asc())
-        .all()
-    )
-    entries: List[str] = []
-    records: List[Dict[str, Any]] = []
-    failures = 0
-    for channel in channels:
-        try:
-            ok, info = alert_service.dispatch_notification(channel, title, message)
-        except Exception as exc:  # noqa: BLE001 - one broken channel must not abort the scan
-            ok, info = False, f"发送异常（{type(exc).__name__}）"
-        entries.append(f"{channel.name}(OK)" if ok else f"{channel.name}(FAIL)[{info}]")
-        records.append({"channel_id": channel.id, "channel": channel.name, "ok": bool(ok), "info": str(info)})
-        if not ok:
-            failures += 1
-    status = "已分发: " + (", ".join(entries) if entries else "仅站内告警")
-    return status, records, failures
-
-
 def run_secret_expiry_scan(
     now: Optional[datetime] = None,
     db: Optional[Session] = None,
@@ -125,6 +102,7 @@ def run_secret_expiry_scan(
         "newly_expired": 0,
         "expired_total": 0,
         "dispatches": [],
+        "retry_dispatches": [],
         "dispatch_failures": 0,
     }
     try:
@@ -137,6 +115,12 @@ def run_secret_expiry_scan(
             )
             pending: List[Tuple[AlertEvent, SecretsAsset, str, float, str, str]] = []
             seen_keys: set[str] = set()
+            channels = (
+                session.query(NotificationChannel)
+                .filter(NotificationChannel.enabled == True)  # noqa: E712
+                .order_by(NotificationChannel.id.asc())
+                .all()
+            )
             for asset in assets:
                 stats["scanned"] += 1
                 expires_at = asset.expires_at
@@ -171,19 +155,36 @@ def run_secret_expiry_scan(
                     dispatch_status="",
                     fired_at=current,
                 )
-                session.add(event)
-                session.flush()
+                try:
+                    with session.begin_nested():
+                        session.add(event)
+                        session.flush()
+                except IntegrityError:
+                    stats["deduped"] += 1
+                    continue
+                alert_service.enqueue_event_notifications(
+                    session,
+                    event,
+                    channels,
+                    title=title,
+                    message=message,
+                    now=current,
+                )
                 pending.append((event, asset, milestone, remaining, title, message))
                 stats["milestones"][milestone] += 1
+                stats["alerts_created"] += 1
             session.commit()
 
-            # External delivery happens after the alert rows are durable and outside a write tx.
-            for event, asset, milestone, _remaining, title, message in pending:
-                dispatch_status, records, failures = _dispatch_all_channels(session, title, message)
-                event.dispatch_status = dispatch_status
-                stats["dispatches"].extend({"event_id": event.id, **record} for record in records)
-                stats["dispatch_failures"] += failures
-                stats["alerts_created"] += 1
+            # New and previously failed work share the same durable per-channel consumer.
+            new_event_ids = {event.id for event, *_rest in pending}
+            delivery_records = alert_service.process_notification_outbox(session, now=current)
+            for record in delivery_records:
+                target = "dispatches" if record["event_id"] in new_event_ids else "retry_dispatches"
+                stats[target].append(record)
+                if not record["ok"]:
+                    stats["dispatch_failures"] += 1
+            for event, asset, milestone, _remaining, _title, _message in pending:
+                alert_service.refresh_event_delivery_status(session, event)
                 add_access_event(
                     session,
                     asset_id=asset.id,
@@ -198,7 +199,7 @@ def run_secret_expiry_scan(
                         iso_z(asset.expires_at),
                         milestone,
                         iso_z(current),
-                        dispatch_status,
+                        event.dispatch_status or "",
                     ),
                     created_at=current,
                 )

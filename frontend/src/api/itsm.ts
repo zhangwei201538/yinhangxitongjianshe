@@ -38,7 +38,13 @@ export interface InboxUnreadSummary {
 
 export type ChangeLevel = 'standard' | 'major' | 'emergency'
 export type ChangeStatus =
-  'draft' | 'pending_cab' | 'approved' | 'executing' | 'pvt_pending' | 'closed' | 'rolled_back' | 'rejected'
+  'draft' | 'pending_cab' | 'approved' | 'executing' | 'pvt_pending' | 'closed' | 'failed' | 'rolled_back' | 'rejected'
+
+export const POST_REVIEW_OUTCOMES = ['succeeded', 'partial', 'failed', 'rolled_back'] as const
+export type ChangePostReviewOutcome = (typeof POST_REVIEW_OUTCOMES)[number]
+
+export const EXECUTION_RESULTS = ['succeeded', 'passed', 'failed', 'rolled_back'] as const
+export type ChangeExecutionResult = (typeof EXECUTION_RESULTS)[number]
 
 export interface ChangeApprovalRecord {
   id?: number
@@ -56,7 +62,7 @@ export interface ChangeApprovalRecord {
 
 export interface ChangeStageConfigItem {
   stage: string
-  required_role: string
+  required_role: 'operator' | 'admin'
 }
 
 export interface ChangeCalendarFreezeWindow {
@@ -102,10 +108,25 @@ export interface ChangePostReviewPayload {
 }
 
 export interface EmergencyExemptionPayload {
-  ticket_id: string
+  ticket_id: number
   reason: string
   expires_at: string
   reviewer: string
+}
+
+export interface EmergencyExemptionRecord {
+  id: number
+  exemption_no: string
+  ticket_id: number
+  reason: string
+  expires_at: string
+  reviewer: string
+  status: string
+  active: boolean
+  post_review_id?: number | null
+  reviewed_at?: string | null
+  created_by?: string
+  created_at?: string
 }
 
 export interface ChangeMetricsResponse {
@@ -202,7 +223,7 @@ interface BackendChangeApproval {
   created_at?: string | null
 }
 
-interface BackendChangeRequest {
+export interface BackendChangeRequest {
   id: number
   change_no?: string
   title?: string
@@ -287,9 +308,18 @@ const VALID_CHANGE_STATUSES = new Set<ChangeStatus>([
   'executing',
   'pvt_pending',
   'closed',
+  'failed',
   'rolled_back',
   'rejected',
 ])
+
+export function defaultPostReviewOutcome(
+  change: Pick<ChangeRequestItem, 'status' | 'pvt_result'>,
+): ChangePostReviewOutcome {
+  if (change.status === 'rolled_back' || change.pvt_result === 'rolled_back') return 'rolled_back'
+  if (change.status === 'failed' || change.pvt_result === 'failed') return 'failed'
+  return 'succeeded'
+}
 const VALID_PRIORITIES = new Set<InboxItem['priority']>(['P1', 'P2', 'P3', 'normal'])
 
 const LINK_PREFIX_TO_SUBSYSTEM: ReadonlyArray<[string, SubsystemKey]> = [
@@ -298,6 +328,7 @@ const LINK_PREFIX_TO_SUBSYSTEM: ReadonlyArray<[string, SubsystemKey]> = [
   ['/release-audit', 'release-audit'],
   ['/infra', 'infra'],
   ['/obs', 'obs'],
+  ['/itsm', 'itsm'],
 ]
 
 const SOURCE_TO_SUBSYSTEM: Record<string, SubsystemKey> = {
@@ -307,22 +338,7 @@ const SOURCE_TO_SUBSYSTEM: Record<string, SubsystemKey> = {
   infra: 'infra',
   alerting: 'infra',
   obs: 'obs',
-  itsm: 'release-audit',
-}
-
-function unwrapItem<T>(res: { item?: T } | T): T {
-  if (res && typeof res === 'object' && 'item' in res && (res as { item?: T }).item) {
-    return (res as { item: T }).item
-  }
-  return res as T
-}
-
-function toIsoUtcOrUndefined(raw?: string): string | undefined {
-  const value = (raw || '').trim()
-  if (!value) return undefined
-  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return value
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
+  itsm: 'itsm',
 }
 
 function errorText(err: unknown, fallback: string): string {
@@ -448,20 +464,56 @@ function stripSubsystemPrefix(link: string): string {
   return link
 }
 
+function canonicalizeInboxTargetPath(raw: BackendInboxItem, stripped: string): string {
+  const entityId = raw.entity_id !== undefined && raw.entity_id !== null ? String(raw.entity_id).trim() : ''
+  const [pathPart, queryPart = ''] = stripped.split('?', 2)
+  const params = new URLSearchParams(queryPart)
+
+  if (raw.type === 'alert') {
+    params.set('tab', 'monitor-collab')
+    params.set('view', 'alerts')
+    if (entityId) params.set('alert', entityId)
+    return `${pathPart || '/'}?${params.toString()}`
+  }
+  if (raw.type === 'incident') {
+    params.set('tab', 'incident')
+    if (entityId) params.set('incident', entityId)
+    return `${pathPart || '/'}?${params.toString()}`
+  }
+  if (raw.type === 'permission_request') {
+    params.set('tab', 'permissions')
+    if (entityId) params.set('request', entityId)
+    return `${pathPart || '/'}?${params.toString()}`
+  }
+  if (raw.type === 'release_approval') {
+    params.set('tab', 'workbench')
+    if (entityId && !params.get('approval')) params.set('approval', entityId)
+    return `${pathPart || '/'}?${params.toString()}`
+  }
+  if (raw.type === 'change_approval') {
+    params.set('tab', 'changes')
+    if (entityId && !params.get('change') && !params.get('cr')) params.set('change', entityId)
+    return `${pathPart || '/'}?${params.toString()}`
+  }
+  return stripped
+}
+
 export function mapBackendInboxItem(raw: BackendInboxItem): InboxItem {
   const safeLink =
     typeof raw.link === 'string' && raw.link.startsWith('/') && !raw.link.startsWith('//') ? raw.link : '/'
   const priorityRaw = String(raw.priority || '').trim() as InboxItem['priority']
+  const stripped = stripSubsystemPrefix(safeLink)
+  const isChangeApproval = raw.type === 'change_approval'
   return {
     id: String(raw.id),
     category: mapInboxCategory(raw.type),
     title: raw.title || '',
     subtitle: raw.description || '',
     priority: VALID_PRIORITIES.has(priorityRaw) ? priorityRaw : 'normal',
-    subsystem: deriveInboxSubsystem(safeLink, raw.source),
+    subsystem: isChangeApproval ? 'itsm' : deriveInboxSubsystem(safeLink, raw.source),
     // Backend links carry the subsystem prefix (e.g. /release-audit?tab=itsm); each standalone
     // app serves its SPA at "/", and its catch-all redirect would drop the query string.
-    target_path: stripSubsystemPrefix(safeLink),
+    target_path: canonicalizeInboxTargetPath(raw, stripped),
     resource_id: raw.entity_id !== undefined && raw.entity_id !== null ? String(raw.entity_id) : undefined,
     created_at: raw.created_at || '',
     read: false,
@@ -596,84 +648,6 @@ export async function listChangeRequests(): Promise<{
   }
 }
 
-export async function createChangeRequest(payload: ChangeRequestCreatePayload): Promise<ChangeRequestItem> {
-  const body: Record<string, unknown> = {
-    title: payload.title.trim(),
-    application: payload.app_code.trim(),
-    system_tier: payload.app_tier,
-    change_type: payload.change_level,
-    impact_scope: payload.impact_summary.trim(),
-    rollback_plan: payload.rollback_plan.trim(),
-    cab_approvers: Array.from(new Set((payload.cab_approvers || []).map((s) => s.trim()).filter(Boolean))),
-    emergency_exemption_no: (payload.freeze_exemption_ref || '').trim(),
-  }
-  if (payload.description?.trim()) body.description = payload.description.trim()
-  const plannedStart = toIsoUtcOrUndefined(payload.planned_window_start)
-  const plannedEnd = toIsoUtcOrUndefined(payload.planned_window_end)
-  if (plannedStart) body.planned_start = plannedStart
-  if (plannedEnd) body.planned_end = plannedEnd
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>('/itsm/changes', body)
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function submitChangeRequest(crId: number): Promise<ChangeRequestItem> {
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/submit`, {})
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function approveChangeRequest(
-  crId: number,
-  payload: { comment: string; approval_token?: string },
-): Promise<ChangeRequestItem> {
-  const body: { comment: string; approval_token?: string } = { comment: payload.comment.trim() }
-  if (payload.approval_token) body.approval_token = payload.approval_token
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(
-    `/itsm/changes/${crId}/approve`,
-    body,
-  )
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function rejectChangeRequest(crId: number, payload: { comment: string }): Promise<ChangeRequestItem> {
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/reject`, {
-    comment: payload.comment.trim(),
-  })
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function executeChangeRequest(crId: number): Promise<ChangeRequestItem> {
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/execute`, {})
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function startPvtChangeRequest(crId: number): Promise<ChangeRequestItem> {
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(
-    `/itsm/changes/${crId}/start-pvt`,
-    {},
-  )
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function closeChangeRequestPvt(
-  crId: number,
-  payload: { result: 'passed' | 'failed'; summary: string; approval_token?: string },
-): Promise<ChangeRequestItem> {
-  const body: { result: 'passed' | 'failed'; summary: string; approval_token?: string } = {
-    result: payload.result,
-    summary: payload.summary.trim(),
-  }
-  if (payload.approval_token) body.approval_token = payload.approval_token
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/pvt`, body)
-  return mapBackendChange(unwrapItem(res))
-}
-
-export async function rollbackChangeRequest(crId: number, payload: { reason: string }): Promise<ChangeRequestItem> {
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(`/itsm/changes/${crId}/rollback`, {
-    reason: payload.reason.trim(),
-  })
-  return mapBackendChange(unwrapItem(res))
-}
-
 export async function listMajorIncidents(): Promise<{
   items: MajorIncidentReportItem[]
   source: DataSourceStatus
@@ -692,22 +666,6 @@ export async function listMajorIncidents(): Promise<{
       message: errorText(err, '未接入：/api/v1/itsm/incidents 暂不可用'),
     }
   }
-}
-
-export async function configureChangeApprovals(crId: number, stages: ChangeStageConfigItem[]): Promise<unknown> {
-  return api.post(`/itsm/changes/${crId}/approvals`, stages)
-}
-
-export async function decideChangeApprovalStage(
-  crId: number,
-  stage: string,
-  payload: { decision: 'approved' | 'rejected'; comment: string },
-): Promise<ChangeRequestItem> {
-  const res = await api.post<{ item: BackendChangeRequest } | BackendChangeRequest>(
-    `/itsm/changes/${crId}/approvals/${encodeURIComponent(stage)}/decide`,
-    { decision: payload.decision, comment: payload.comment.trim() },
-  )
-  return mapBackendChange(unwrapItem(res))
 }
 
 export async function fetchChangeCalendar(params?: {
@@ -745,33 +703,6 @@ export async function fetchChangeCalendar(params?: {
       message: `${errorText(err, '未接入：/api/v1/itsm/calendar 暂不可用')}${statusSuffix}`,
     }
   }
-}
-
-export async function recordChangeExecution(crId: number, payload: ChangeExecutionPayload): Promise<unknown> {
-  return api.post(`/itsm/changes/${crId}/executions`, {
-    center: payload.center,
-    external_run_ref: payload.external_run_ref.trim(),
-    result: payload.result.trim(),
-    evidence_digest: payload.evidence_digest.trim(),
-  })
-}
-
-export async function submitChangePostReview(crId: number, payload: ChangePostReviewPayload): Promise<unknown> {
-  return api.post(`/itsm/changes/${crId}/post-review`, {
-    outcome: payload.outcome.trim(),
-    incident_ref: (payload.incident_ref || '').trim(),
-    lesson: payload.lesson.trim(),
-    action_items: payload.action_items.map((item) => item.trim()).filter(Boolean),
-  })
-}
-
-export async function createEmergencyExemption(payload: EmergencyExemptionPayload): Promise<unknown> {
-  return api.post('/itsm/emergency-exemptions', {
-    ticket_id: payload.ticket_id.trim(),
-    reason: payload.reason.trim(),
-    expires_at: toIsoUtcOrUndefined(payload.expires_at) || payload.expires_at.trim(),
-    reviewer: payload.reviewer.trim(),
-  })
 }
 
 export async function fetchChangeMetrics(): Promise<ChangeMetricsResponse> {

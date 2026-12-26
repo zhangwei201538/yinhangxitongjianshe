@@ -25,7 +25,9 @@ from backend.services.pipeline.records import (
     load_run_steps,
 )
 from backend.services.pipeline.support import (
+    PipelineLeaseUnavailable,
     app_role_member_ids,
+    assert_live_lease,
     logger,
     notify_users,
     run_link_path,
@@ -43,6 +45,7 @@ def _execute_single_step(
     app_obj: Application,
     actor: User,
     ctx: dict,
+    lease_guard: Optional[PipelineLeaseGuard] = None,
 ) -> None:
     """Run one non-gate step through its executor and record exactly what happened, nothing more.
 
@@ -50,6 +53,7 @@ def _execute_single_step(
     """
     from backend.services import visual_pipeline_service as facade
 
+    assert_live_lease(run, lease_guard)
     step.status = "running"
     step.actor_user_id = actor.id
     step.started_at = step.started_at or utc_now()
@@ -64,7 +68,11 @@ def _execute_single_step(
         outcome = not_configured_outcome(step.step_type, mode)
     else:
         try:
+            ctx["_lease_guard"] = lease_guard
+            ctx["_pipeline_step"] = step
             outcome = executor(db, run=run, step_config=step_config, app_obj=app_obj, actor=actor, ctx=ctx)
+        except PipelineLeaseUnavailable:
+            raise
         except HTTPException as exc:
             _fail_step(step, f"[ERROR] {exc.detail}")
             raise
@@ -75,6 +83,7 @@ def _execute_single_step(
                 detail=f"流水线步骤 {step.step_name} 执行失败: {exc}",
             ) from exc
 
+    assert_live_lease(run, lease_guard)
     step.logs = (step.logs + "\n" if step.logs else "") + outcome.logs
     step.output_json = json.dumps(outcome.output, ensure_ascii=False)
     if outcome.status != "succeeded":
@@ -171,7 +180,19 @@ def _advance_pipeline_steps(
                 app_obj=app_obj,
                 actor=actor,
                 ctx=ctx,
+                lease_guard=lease_guard,
             )
+        except PipelineLeaseUnavailable:
+            _append_log(step, "[PAUSED] 共享 Redis 租约不可用；运行保持可恢复，未推进后续副作用")
+            notify_users(
+                db,
+                user_ids=[run.submitted_by],
+                title=f"流水线等待恢复：运行 #{run.id}",
+                content="执行租约不可用；运行保持进行中，将从首个未完成项恢复。",
+                link_path=run_link_path(run.id),
+            )
+            db.commit()
+            return run
         except HTTPException as exc:
             facade._fail_run(
                 db, run=run, actor_name=actor.username, app_id=run.app_id, step=step, error_line=f"[ERROR] {exc.detail}"

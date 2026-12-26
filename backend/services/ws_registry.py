@@ -69,26 +69,41 @@ class ConnectionRegistry:
                 if not group:
                     self._by_user.pop(connection.username, None)
 
+    def _live_records_locked(self, records: list[WSConnection]) -> list[WSConnection]:
+        """Prune dead event loops and return only connections that can be closed."""
+        live = []
+        for record in records:
+            if record.loop is None or record.loop.is_closed():
+                self.unregister(record)
+            elif not record.closing:
+                live.append(record)
+        return live
+
     def close_sid(self, sid: Optional[str], detail: str) -> int:
         if not sid:
             return 0
         with self._lock:
-            records = list(self._by_sid.get(str(sid), set()))
+            records = self._live_records_locked(list(self._by_sid.get(str(sid), set())))
         return self._request_close(records, detail)
 
     def close_user(self, username: str, detail: str) -> int:
         with self._lock:
-            records = list(self._by_user.get(username, set()))
+            records = self._live_records_locked(list(self._by_user.get(username, set())))
         return self._request_close(records, detail)
 
     def active_count(self) -> int:
         with self._lock:
-            return sum(len(group) for group in self._by_sid.values())
+            return sum(
+                len(self._live_records_locked(list(group)))
+                for group in list(self._by_sid.values())
+            )
 
     def list_active(self, *, ssh_only: bool = False) -> list[dict]:
         """Snapshot live, non-closing connections for operator monitoring."""
         with self._lock:
-            records = [record for group in self._by_sid.values() for record in group]
+            records = self._live_records_locked(
+                [record for group in self._by_sid.values() for record in group]
+            )
         rows: list[dict] = []
         for record in records:
             if record.closing:
@@ -118,6 +133,9 @@ class ConnectionRegistry:
     def request_close_record(self, record: WSConnection, detail: str) -> bool:
         """Mark for closure and wake the handler's receive loop (no cross-task close)."""
         with self._lock:
+            if record.loop is None or record.loop.is_closed():
+                self.unregister(record)
+                return False
             if record.closing:
                 return False
             record.closing = True
@@ -127,7 +145,9 @@ class ConnectionRegistry:
             try:
                 record.loop.call_soon_threadsafe(event.set)
             except RuntimeError:
-                pass
+                with self._lock:
+                    self.unregister(record)
+                return False
         return True
 
     @staticmethod

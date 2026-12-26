@@ -1,6 +1,5 @@
 [Unit]
 Description=Daily schedule for the Aether Ops paired backup
-Requires=aether-backup.service
 
 [Timer]
 OnCalendar=daily

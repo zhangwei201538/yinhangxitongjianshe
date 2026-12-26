@@ -26,12 +26,17 @@ DOC_PATH = ROOT / "docs" / "DATA_MODEL.md"
 # active configuration. This generator only needs declarative table metadata.
 MODEL_MODULES: tuple[str, ...] = (
     "backend.aam_portal.models",
+    "backend.workflow.models",
+    "backend.domain_events.models",
+    "backend.notification_center.models",
+    "backend.master_data.models",
     "backend.models.models",
     "backend.models.bank_platform",
     "backend.models.infra_ops",
     "backend.release_audit.freeze",
     "backend.models.release_audit",
     "backend.itsm_hub.models",
+    "backend.itsm_hub.mvp_models",
     "backend.qa_gate.models",
     "backend.models.obs_collab",
     "backend.obs_collab.handover",
@@ -43,12 +48,17 @@ MODEL_MODULES: tuple[str, ...] = (
 
 MODULE_LABELS: dict[str, str] = {
     "backend.aam_portal.models": "AAM 身份与治理",
+    "backend.workflow.models": "阶段 A 共享工作流",
+    "backend.domain_events.models": "阶段 A 领域事件 Outbox",
+    "backend.notification_center.models": "阶段 A 通知中心",
+    "backend.master_data.models": "阶段 A 主数据登记表",
     "backend.models.models": "核心运维（账号、资产、告警、批量、审计）",
     "backend.models.bank_platform": "应用治理与研发交付",
     "backend.models.infra_ops": "基础设施与变更控制",
     "backend.release_audit.freeze": "发布冻结窗口",
     "backend.models.release_audit": "发布审核与交付",
     "backend.itsm_hub.models": "ITSM 变更与重大故障",
+    "backend.itsm_hub.mvp_models": "ITSM 问题、SLA、知识与改进行动",
     "backend.qa_gate.models": "QA 门禁",
     "backend.models.obs_collab": "可观测性与协同",
     "backend.obs_collab.handover": "值班交接",
@@ -60,12 +70,17 @@ MODULE_LABELS: dict[str, str] = {
 
 MODULE_ORDER: tuple[str, ...] = (
     "backend.aam_portal.models",
+    "backend.workflow.models",
+    "backend.domain_events.models",
+    "backend.notification_center.models",
+    "backend.master_data.models",
     "backend.models.models",
     "backend.models.bank_platform",
     "backend.models.infra_ops",
     "backend.release_audit.freeze",
     "backend.models.release_audit",
     "backend.itsm_hub.models",
+    "backend.itsm_hub.mvp_models",
     "backend.qa_gate.models",
     "backend.models.obs_collab",
     "backend.obs_collab.handover",
@@ -98,13 +113,19 @@ TABLE_META: dict[str, tuple[str, str, str]] = {
     ),
     "aam_dual_control_challenges": ("一次性双人复核挑战与哈希批准令牌", DEFAULT_RETENTION, "L4"),
     "aam_governance_policies": ("AAM 治理与强制策略扩展开关", DEFAULT_RETENTION, "L3"),
+    "aam_jml_requests": ("人员入转离申请与生效/撤权状态（无 HR 对接时人工驱动）", DEFAULT_RETENTION, "L3"),
     "aam_mfa_credentials": ("用户 TOTP MFA 凭据与防重放状态", DEFAULT_RETENTION, "L4"),
     "aam_oidc_clients": ("依赖方 OIDC 客户端注册、回调与密钥摘要", DEFAULT_RETENTION, "L4"),
     "aam_password_policy_states": ("口令年龄、强制改密标记与历史哈希", DEFAULT_RETENTION, "L4"),
     "aam_policy_configs": ("全局 MFA 与会话安全策略", DEFAULT_RETENTION, "L3"),
     "aam_rbac_matrix": ("子系统与角色的权限矩阵", DEFAULT_RETENTION, "L3"),
+    "aam_recert_campaigns": ("周期性权限复核活动与期限", DEFAULT_RETENTION, "L3"),
+    "aam_recert_items": ("权限复核逐条结论与逾期处理", DEFAULT_RETENTION, "L3"),
+    "aam_service_accounts": ("机器身份/服务账号、显式 audience、暂存轮换与撤销状态", DEFAULT_RETENTION, "L4"),
     "aam_sessions": ("AAM SSO 活跃/吊销会话及令牌摘要", DEFAULT_RETENTION, "L4"),
     "aam_signing_keys": ("RS256 令牌签发密钥与 JWKS 公钥", DEFAULT_RETENTION + "；密钥按轮换流程处置", "L4"),
+    "aam_third_party_access": ("第三方人员访问授权、担保人与合同到期撤权", DEFAULT_RETENTION, "L3"),
+    "aam_third_party_orgs": ("第三方组织与合同档案", DEFAULT_RETENTION, "L3"),
     "aam_user_profiles": ("三权角色、组织范围声明绑定", DEFAULT_RETENTION, "L3"),
     # Core operations
     "alert_events": (
@@ -113,6 +134,11 @@ TABLE_META: dict[str, tuple[str, str, str]] = {
         "L2",
     ),
     "alert_rules": ("告警规则、阈值、静默窗口与渠道绑定", DEFAULT_RETENTION, "L2"),
+    "alert_notification_outbox": (
+        "逐事件、逐渠道的通知投递尝试、退避与成功状态",
+        "随 alert_events 级联清理；成功渠道不重复投递",
+        "L3",
+    ),
     "audit_chain_head": ("业务审计哈希链的单行头指针", AUDIT_CHAIN_RETENTION, "L3"),
     "audit_logs": (
         "统一操作与安全审计日志（带关联 ID 的哈希链）",
@@ -249,7 +275,7 @@ TABLE_META: dict[str, tuple[str, str, str]] = {
     "obs_incident_responders": ("协同事件响应人与职责", DEFAULT_RETENTION, "L2"),
     "obs_incident_timeline": (
         "协同事件时间线及自动/人工记录",
-        "自动：全局保留最新 OPS_MAX_LOG_ENTRIES 条（默认 2000；D-56）",
+        "自动：全局保留最新 OPS_MAX_LOG_ENTRIES 条（默认 2000）",
         "L2",
     ),
     "obs_incidents": ("运维协同事件、严重级别、状态与负责人", DEFAULT_RETENTION, "L2"),
@@ -287,6 +313,39 @@ TABLE_META: dict[str, tuple[str, str, str]] = {
         DEFAULT_RETENTION + "；建议随凭据治理审计归档",
         "L3",
     ),
+    # Stage A shared workflow / domain events / notifications / master data
+    "workflow_definitions": ("版本化工作流定义与阶段配置（历史版本只读）", DEFAULT_RETENTION, "L2"),
+    "workflow_instances": ("工作流实例、业务引用、当前阶段与最终结果", DEFAULT_RETENTION, "L3"),
+    "workflow_instance_stages": ("实例阶段状态、审批模式、截止与升级信息", DEFAULT_RETENTION, "L3"),
+    "workflow_decisions": ("逐阶段审批决定、意见、证据摘要与委托来源", DEFAULT_RETENTION, "L3"),
+    "workflow_delegations": ("限时工作流审批委托关系", DEFAULT_RETENTION, "L3"),
+    "workflow_events": ("工作流状态迁移领域事件留痕", DEFAULT_RETENTION, "L3"),
+    "domain_events_outbox": (
+        "事务内写入的通用领域事件 outbox、租约、重试与终态",
+        "已处理事件保留审计追溯；unknown 与 dead-letter 人工定责后按治理归档，不自动删除",
+        "L3",
+    ),
+    "domain_event_consumer_offsets": ("各消费者单调推进的事件消费游标", DEFAULT_RETENTION, "L2"),
+    "domain_event_deliveries": ("消费幂等记录、尝试次数与失败原因", DEFAULT_RETENTION, "L3"),
+    "domain_event_dead_letters": ("耗尽重试或副作用不明确的死信及人工处置状态", DEFAULT_RETENTION, "L3"),
+    "notification_subscriptions": ("用户事件类型、严重度、渠道订阅与即时或摘要选择", DEFAULT_RETENTION, "L2"),
+    "notification_preferences": ("用户时区、免打扰窗口与摘要偏好", DEFAULT_RETENTION, "L2"),
+    "notification_oncall_agents": ("限时值班代理与转交关系", DEFAULT_RETENTION, "L2"),
+    "notification_deliveries": ("通知中心逐订阅投递任务与状态", DEFAULT_RETENTION, "L3"),
+    "notification_delivery_attempts": ("通知渠道投递尝试与失败原因（不含凭据明文）", DEFAULT_RETENTION, "L3"),
+    "notification_digests": ("用户摘要窗口、状态与幂等去重键", DEFAULT_RETENTION, "L3"),
+    "master_organizations": ("组织主数据稳定 ID、层级与状态", DEFAULT_RETENTION, "L2"),
+    "master_vendors": ("供应商主数据稳定 ID、风险级别与状态", DEFAULT_RETENTION, "L2"),
+    "master_service_catalog": ("服务目录主数据及组织/供应商 FK 引用", DEFAULT_RETENTION, "L2"),
+    # Stage A ITSM MVP
+    "itsm_business_calendars": ("SLA 业务日历、时区、营业时段与节假日", DEFAULT_RETENTION, "L2"),
+    "itsm_sla_policies": ("SLA 目标、日历引用、暂停条件与升级规则", DEFAULT_RETENTION, "L2"),
+    "itsm_sla_trackers": ("问题与改进行动的 SLA 累计、暂停与升级状态", DEFAULT_RETENTION, "L3"),
+    "itsm_problems": ("问题记录、根因证据、状态机、重开原因与外部执行引用摘要", DEFAULT_RETENTION, "L3"),
+    "itsm_problem_incident_links": ("问题与多事件的稳定 ID 引用和证据摘要", DEFAULT_RETENTION, "L3"),
+    "itsm_known_errors": ("已知错误、症状、根因与规避措施及审核状态", DEFAULT_RETENTION, "L3"),
+    "itsm_knowledge_articles": ("知识文章、审核、发布、退役状态与工作流实例引用", DEFAULT_RETENTION, "L3"),
+    "itsm_improvement_actions": ("来源于复盘、事件、问题或已知错误的改进行动", DEFAULT_RETENTION, "L3"),
 }
 
 
@@ -492,7 +551,7 @@ def _d54_section() -> str:
             ),
         ]
     )
-    return f"""## D-54 决策：冻结/变更窗口双模型与权威读路径
+    return f"""## 冻结/变更窗口双模型与统一读路径
 
 > 决策日期：2026-12-21。范围仅冻结窗口与 CR 豁免；变更排期不是这两张表。
 
@@ -508,7 +567,7 @@ def _d54_section() -> str:
    `enforce_change_control` 原本只读 v26；
    而 `prod_gate`、ITSM 提交、日历与合规指标又同时读取两者，且 end 边界曾分别采用 `< ends_at` 与 `<= ends_at`。
    因此任何单表都不能单独作为全局“当前未冻结”的权威。
-3. **本轮决策：保留两表与既有 CRUD，不迁移/不删表；统一有效读模型。** 不修改 ORM 结构或迁移（本轮禁止改迁移），
+3. **稳定决策：保留两表与既有 CRUD，不迁移/不删表；统一有效读模型。** 该决策不修改 ORM 结构或既有迁移，
    以 `backend/release_audit/freeze.py` 中两个统一谓词作为运行时唯一有效判断：
    `find_effective_release_freeze`（{effective_release}）与 `find_effective_infra_freeze`（{effective_infra}）。
    `ensure_release_window_open`（{release_gate}）与 `enforce_change_control`

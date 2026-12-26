@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""无 Docker 本地五进程运行器：AAM + dev / audit / infra / obs 五个独立子系统。
+"""无 Docker 本地六进程运行器：AAM + dev / audit / infra / obs / itsm 六个独立子系统。
 
-一条命令启动 5 个 uvicorn 进程（默认 8181..8185），共用一个全新的临时 SQLite 库，
-自动向 AAM 登记 4 个 OIDC 客户端并等待 5 个 /health/ready 就绪。
+一条命令启动 6 个 uvicorn 进程（默认 8181..8186），共用一个全新的临时 SQLite 库，
+自动向 AAM 登记 5 个 OIDC 客户端并等待 6 个 /health/ready 就绪。
 默认不触碰仓库 data/ 目录；Ctrl+C 统一退出并清理子进程。
 
 用法：
@@ -10,8 +10,10 @@
   python deploy/local_subsystems.py --port-base 8181 --no-seed
 
 浏览器访问：http://aam.localhost:8181、http://dev.localhost:8182、
-http://audit.localhost:8183、http://infra.localhost:8184、http://obs.localhost:8185
+http://audit.localhost:8183、http://infra.localhost:8184、http://obs.localhost:8185、
+http://itsm.localhost:8186
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,11 +42,59 @@ ROLE_MAP = '{"admin":"admin","operator":"operator","viewer":"viewer"}'
 
 # key, host, uvicorn module, frontend dist dir name, OIDC client id, OIDC client secret env, local port offset
 APPS: list[dict[str, Any]] = [
-    {"key": "aam", "host": "aam.localhost", "module": "backend.aam_portal.main:app", "dist": "aam", "offset": 0, "client_id": None},
-    {"key": "dev", "host": "dev.localhost", "module": "backend.dev_release_hub.main:app", "dist": "dev-release", "offset": 1, "client_id": "bank-dev-release-hub", "secret_env": "DEV_AAM_CLIENT_SECRET"},
-    {"key": "audit", "host": "audit.localhost", "module": "backend.release_audit_hub.main:app", "dist": "release-audit", "offset": 2, "client_id": "bank-release-audit", "secret_env": "AUDIT_AAM_CLIENT_SECRET"},
-    {"key": "infra", "host": "infra.localhost", "module": "backend.infra_ops.main:app", "dist": "infra", "offset": 3, "client_id": "bank-infra-ops", "secret_env": "INFRA_AAM_CLIENT_SECRET"},
-    {"key": "obs", "host": "obs.localhost", "module": "backend.obs_collab.main:app", "dist": "obs", "offset": 4, "client_id": "bank-observability-collab", "secret_env": "OBS_AAM_CLIENT_SECRET"},
+    {
+        "key": "aam",
+        "host": "aam.localhost",
+        "module": "backend.aam_portal.main:app",
+        "dist": "aam",
+        "offset": 0,
+        "client_id": None,
+    },
+    {
+        "key": "dev",
+        "host": "dev.localhost",
+        "module": "backend.dev_release_hub.main:app",
+        "dist": "dev-release",
+        "offset": 1,
+        "client_id": "bank-dev-release-hub",
+        "secret_env": "DEV_AAM_CLIENT_SECRET",
+    },
+    {
+        "key": "audit",
+        "host": "audit.localhost",
+        "module": "backend.release_audit_hub.main:app",
+        "dist": "release-audit",
+        "offset": 2,
+        "client_id": "bank-release-audit",
+        "secret_env": "AUDIT_AAM_CLIENT_SECRET",
+    },
+    {
+        "key": "infra",
+        "host": "infra.localhost",
+        "module": "backend.infra_ops.main:app",
+        "dist": "infra",
+        "offset": 3,
+        "client_id": "bank-infra-ops",
+        "secret_env": "INFRA_AAM_CLIENT_SECRET",
+    },
+    {
+        "key": "obs",
+        "host": "obs.localhost",
+        "module": "backend.obs_collab.main:app",
+        "dist": "obs",
+        "offset": 4,
+        "client_id": "bank-observability-collab",
+        "secret_env": "OBS_AAM_CLIENT_SECRET",
+    },
+    {
+        "key": "itsm",
+        "host": "itsm.localhost",
+        "module": "backend.itsm_hub.main:app",
+        "dist": "itsm",
+        "offset": 5,
+        "client_id": "bank-itsm-service-hub",
+        "secret_env": "ITSM_AAM_CLIENT_SECRET",
+    },
 ]
 
 CLIENT_NAMES = {
@@ -52,11 +102,12 @@ CLIENT_NAMES = {
     "bank-release-audit": ("发布审核与合规中心", "REL-AUDIT"),
     "bank-infra-ops": ("基础设施与运维中心", "INFRA-OPS"),
     "bank-observability-collab": ("可观测性与协同中心", "OBS-COLLAB"),
+    "bank-itsm-service-hub": ("ITSM 服务管理中心", "ITSM-HUB"),
 }
 
 
 def local_runtime_dirs(run_root: Path) -> dict[str, Path]:
-    """Return the per-run mutable runtime directories consumed by all five processes."""
+    """Return the per-run mutable runtime directories consumed by all six processes."""
     return {
         "OPS_UPLOAD_DIR": run_root / "uploads",
         "OPS_COMPLIANCE_ARCHIVE_DIR": run_root / "compliance_archives",
@@ -119,19 +170,23 @@ def build_launch_plan(
     parent_env: Mapping[str, str] | None = None,
     runtime_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Build the five process definitions (pure; used by main and offline tests)."""
+    """Build the six process definitions (pure; used by main and offline tests)."""
     root = Path(base_dir or ROOT)
     origins = local_origins(port_base)
-    secrets_map = dict(client_secrets or {app["client_id"]: secrets.token_urlsafe(24) for app in APPS if app["client_id"]})
-    db_url = database_url or f"sqlite:///{(Path(tempfile.gettempdir()) / 'dsh-local-subsystems-placeholder.db').as_posix()}"
+    secrets_map = dict(
+        client_secrets or {app["client_id"]: secrets.token_urlsafe(24) for app in APPS if app["client_id"]}
+    )
+    db_url = (
+        database_url or f"sqlite:///{(Path(tempfile.gettempdir()) / 'dsh-local-subsystems-placeholder.db').as_posix()}"
+    )
     shared_secret = secret_key or secrets.token_urlsafe(48)
     shared_data_key = data_key or secrets.token_urlsafe(48)
-    base_env = {k: v for k, v in dict(parent_env if parent_env is not None else os.environ).items() if not k.startswith("OPS_")}
+    base_env = {
+        k: v for k, v in dict(parent_env if parent_env is not None else os.environ).items() if not k.startswith("OPS_")
+    }
     # Callers that only inspect the pure plan still get one shared, non-repository
     # runtime root; the real runner allocates and prepares it in ``run``.
-    plan_runtime_root = runtime_dir or (
-        Path(tempfile.gettempdir()) / f"dsh-local-subsystems-{secrets.token_hex(6)}"
-    )
+    plan_runtime_root = runtime_dir or (Path(tempfile.gettempdir()) / f"dsh-local-subsystems-{secrets.token_hex(6)}")
     runtime_dirs = runtime_dir_env(plan_runtime_root)
     post_logout = ",".join(origins.values())
     plan: list[dict[str, Any]] = []
@@ -150,7 +205,7 @@ def build_launch_plan(
                 "OPS_ADMIN_USER": admin_user,
                 "OPS_ADMIN_PASS": admin_pass,
                 "OPS_SEED_DEMO": "true" if seed_demo else "false",
-                "OPS_RUN_COLLECTOR": "true" if run_collector else "false",
+                "OPS_RUN_COLLECTOR": "false",
                 "OPS_REMOTE_METRICS_ENABLED": "false",
                 "OPS_REGISTRY_MODE": "simulation",
                 "OPS_ALLOW_LOCAL_EXEC": "false",
@@ -225,23 +280,32 @@ def _ready(url: str) -> bool:
 
 def _wait_ready(proc: subprocess.Popen, url: str, label: str, timeout: float) -> None:
     deadline = time.time() + timeout
-    fallback_url = url[: -len("/ready")] if url.endswith("/health/ready") else url
     while time.time() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"{label} 进程提前退出（exit={proc.returncode}）")
-        # 契约要求 /health/ready；对仅实现 /health 的子系统做只读降级探测，避免误报未就绪。
-        if _ready(url) or (fallback_url != url and _ready(fallback_url)):
+        if _ready(url):
             return
         time.sleep(0.4)
     raise RuntimeError(f"等待 {label} 就绪超时：{url}")
 
 
 def _spawn(entry: dict[str, Any], root: Path) -> subprocess.Popen:
-    cmd = [
-        sys.executable, "-m", "uvicorn", entry["module"],
-        "--host", "127.0.0.1", "--port", str(entry["port"]),
-        "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1",
-    ]
+    if entry.get("kind") == "scheduler":
+        cmd = [sys.executable, "-m", entry["module"]]
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            entry["module"],
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(entry["port"]),
+            "--proxy-headers",
+            "--forwarded-allow-ips",
+            "127.0.0.1",
+        ]
     kwargs: dict[str, Any] = {"cwd": str(root), "env": entry["env"]}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -275,11 +339,7 @@ def latest_frontend_source(frontend_dir: Path) -> Optional[tuple[float, Path]]:
     candidates: list[Path] = []
     for base in (src_dir, frontend_dir / "apps"):
         if base.is_dir():
-            candidates.extend(
-                path
-                for path in base.rglob("*")
-                if path.is_file() and "node_modules" not in path.parts
-            )
+            candidates.extend(path for path in base.rglob("*") if path.is_file() and "node_modules" not in path.parts)
     for name in ("package.json", "vite.config.ts"):
         direct = frontend_dir / name
         if direct.is_file():
@@ -325,7 +385,7 @@ def _stop_all(procs: list[subprocess.Popen]) -> None:
                 proc.terminate()
             except OSError:
                 pass
-    deadline = time.time() + 8
+    deadline = time.time() + 45
     for proc in procs:
         remaining = max(0.1, deadline - time.time())
         if proc.poll() is None:
@@ -345,8 +405,9 @@ def run(args: argparse.Namespace) -> int:
         except Exception:
             pass
     port_base = int(args.port_base)
-    if not (1024 <= port_base <= 65000):
-        print("--port-base 必须在 1024..65000 之间（需要连续 5 个端口）", file=sys.stderr)
+    max_port_base = 65535 - (len(APPS) - 1)
+    if not (1024 <= port_base <= max_port_base):
+        print(f"--port-base 必须在 1024..{max_port_base} 之间（需要连续 {len(APPS)} 个端口）", file=sys.stderr)
         return 2
     temp_dir = Path(tempfile.mkdtemp(prefix="dsh-local-subsystems-"))
     prepare_runtime_dirs(temp_dir)
@@ -354,9 +415,7 @@ def run(args: argparse.Namespace) -> int:
     database_url = f"sqlite:///{db_path.as_posix()}"
     admin_pass = args.admin_pass or os.getenv("OPS_ADMIN_PASS") or LOCAL_ADMIN_PASS_DEFAULT
     using_demo_password = admin_pass == LOCAL_ADMIN_PASS_DEFAULT
-    client_secrets = {
-        app["client_id"]: secrets.token_urlsafe(24) for app in APPS if app["client_id"]
-    }
+    client_secrets = {app["client_id"]: secrets.token_urlsafe(24) for app in APPS if app["client_id"]}
     plan = build_launch_plan(
         port_base=port_base,
         admin_user="admin",
@@ -368,7 +427,19 @@ def run(args: argparse.Namespace) -> int:
         runtime_dir=temp_dir,
     )
     if not args.skip_dist_check:
-        missing = [str(entry["dist"]) for entry in plan if not (entry["dist"] / "index.html").is_file()]
+        missing_entries = [entry for entry in plan if not (entry["dist"] / "index.html").is_file()]
+        # D-89: the ITSM frontend dist is delivered by the antigravity workstream.
+        # Before it lands, health/ready and every delivered SPA stay strict; the ITSM
+        # missing artifact is disclosed here and its SPA checks are reported as deferred
+        # (never passed) by smoke_subsystems.py.
+        deferred = [entry for entry in missing_entries if entry["key"] == "itsm"]
+        missing = [str(entry["dist"]) for entry in missing_entries if entry["key"] != "itsm"]
+        for entry in deferred:
+            print(
+                f"[pending] {entry['key']} 前端构建产物尚未交付：{entry['dist']}/index.html"
+                "（其余 5 个 SPA 存在性/新鲜度仍严格检查；smoke 的 ITSM SPA 项明确列为 deferred）",
+                file=sys.stderr,
+            )
         if missing:
             print("前端构建产物缺失，请先执行：cd frontend && npm ci && npm run build", file=sys.stderr)
             for item in missing:
@@ -396,14 +467,14 @@ def run(args: argparse.Namespace) -> int:
                 return 2
 
     print("=" * 72)
-    print("AETHER 五子系统本地运行器（AAM OIDC/PKCE 单点登录）")
+    print("AETHER 六子系统本地运行器（AAM OIDC/PKCE 单点登录）")
     print(f"临时数据库：{db_path}（不触碰仓库 data/）")
     if not args.no_seed:
         print("演示数据：OPS_SEED_DEMO=true（仅本地演示，非生产）")
     if using_demo_password:
         print(f"管理员登录：admin / {admin_pass}（本地演示口令；可用 --admin-pass 或 OPS_ADMIN_PASS 覆盖）")
     else:
-        print(f"管理员登录：admin / ********（来自 --admin-pass / OPS_ADMIN_PASS）")
+        print("管理员登录：admin / ********（来自 --admin-pass / OPS_ADMIN_PASS）")
     print("=" * 72)
 
     procs: list[subprocess.Popen] = []
@@ -425,10 +496,34 @@ def run(args: argparse.Namespace) -> int:
             print(f"[start] {entry['host']}:{entry['port']} → {entry['module']}")
             proc = _spawn(entry, ROOT)
             procs.append(proc)
-        for entry, proc in zip(plan[1:], procs[1:]):
+            # Each standalone host performs its first seed alone; subsequent hosts
+            # join an already initialized temporary database.
             _wait_ready(proc, f"http://127.0.0.1:{entry['port']}/health/ready", entry["key"], args.timeout)
 
-        print("\n5 个子系统已就绪（Ctrl+C 统一退出）：")
+        running_entries = list(plan)
+        if not args.no_collector:
+            scheduler_env = dict(plan[0]["env"])
+            scheduler_env["OPS_RUN_COLLECTOR"] = "true"
+            scheduler_env["OPS_SCHEDULER_HEARTBEAT_FILE"] = str(temp_dir / "scheduler_health.json")
+            scheduler_entry = {
+                "key": "scheduler",
+                "kind": "scheduler",
+                "module": "backend.scheduler",
+                "env": scheduler_env,
+            }
+            print("[start] scheduler → backend.scheduler（唯一采集者）")
+            scheduler_proc = _spawn(scheduler_entry, ROOT)
+            procs.append(scheduler_proc)
+            running_entries.append(scheduler_entry)
+            deadline = time.time() + min(15.0, args.timeout)
+            while time.time() < deadline and scheduler_proc.poll() is None:
+                if (temp_dir / "scheduler_health.json").is_file():
+                    break
+                time.sleep(0.2)
+            if scheduler_proc.poll() is not None or not (temp_dir / "scheduler_health.json").is_file():
+                raise RuntimeError("唯一 scheduler 未能写入健康心跳")
+
+        print("\n6 个子系统已就绪（Ctrl+C 统一退出；采集由恰好一个 scheduler 负责）：")
         for entry in plan:
             print(f"  {entry['key']:5s} {entry['origin']}/  → {entry['module']}")
         print("\n登录提示：首次访问任意业务子系统会自动跳转 AAM 登录页，使用 admin 与上面的管理员口令；")
@@ -437,13 +532,17 @@ def run(args: argparse.Namespace) -> int:
 
         while True:
             time.sleep(0.5)
-            dead = [(entry["key"], proc.returncode) for entry, proc in zip(plan, procs) if proc.poll() is not None]
+            dead = [
+                (entry["key"], proc.returncode)
+                for entry, proc in zip(running_entries, procs)
+                if proc.poll() is not None
+            ]
             if dead:
                 print(f"\n[error] 子系统进程已退出：{dead}", file=sys.stderr)
                 exit_code = 1
                 break
     except KeyboardInterrupt:
-        print("\n收到 Ctrl+C，正在统一退出 5 个子系统…")
+        print("\n收到 Ctrl+C，正在统一退出 6 个子系统…")
     except Exception as exc:  # noqa: BLE001
         print(f"\n[error] {exc}", file=sys.stderr)
         exit_code = 1
@@ -457,9 +556,11 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AETHER 五子系统本地运行器（无 Docker）")
-    parser.add_argument("--port-base", type=int, default=8181, help="AAM 端口，其余依次 +1..+4（默认 8181）")
-    parser.add_argument("--admin-pass", default="", help="管理员 admin 的本地口令（默认读取 OPS_ADMIN_PASS，否则演示口令 admin123）")
+    parser = argparse.ArgumentParser(description="AETHER 六子系统本地运行器（无 Docker）")
+    parser.add_argument("--port-base", type=int, default=8181, help="AAM 端口，其余依次 +1..+5（默认 8181）")
+    parser.add_argument(
+        "--admin-pass", default="", help="管理员 admin 的本地口令（默认读取 OPS_ADMIN_PASS，否则演示口令 admin123）"
+    )
     parser.add_argument("--no-seed", action="store_true", help="关闭演示数据种子（OPS_SEED_DEMO=false）")
     parser.add_argument("--no-collector", action="store_true", help="关闭采集循环（OPS_RUN_COLLECTOR=false）")
     parser.add_argument("--timeout", type=float, default=90.0, help="每个子系统健康检查等待秒数（默认 90）")

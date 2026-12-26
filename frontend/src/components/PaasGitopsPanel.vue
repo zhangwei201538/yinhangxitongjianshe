@@ -20,8 +20,8 @@ import { useUiStore } from '@/stores/ui'
 const auth = useAuthStore()
 const ui = useUiStore()
 
-const isAdmin = computed(() => auth.user?.role === 'admin')
-const canOperate = computed(() => ['admin', 'operator'].includes(auth.user?.role ?? ''))
+const isAdmin = computed(() => auth.isAdmin)
+const canOperate = computed(() => auth.isOperator)
 
 const loading = ref(false)
 const overview = ref<PaasOverviewResponse | null>(null)

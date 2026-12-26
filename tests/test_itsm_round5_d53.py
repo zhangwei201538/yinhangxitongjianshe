@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
+import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text, update
@@ -17,6 +18,7 @@ from backend.core import migrations
 from backend.core.database import Base, SessionLocal
 from backend.core.security import hash_password
 from backend.core.time_utils import utc_now
+from backend.itsm_hub.main import app
 from backend.itsm_hub.models import (
     ChangeApproval,
     ChangeExecution,
@@ -25,10 +27,11 @@ from backend.itsm_hub.models import (
     EmergencyExemption,
 )
 from backend.itsm_hub.routes import change_center
-from backend.main import app
 from backend.models.infra_ops import ChangeWindow
 from backend.models.models import AuditLog, User
 from backend.release_audit.freeze import ChangeFreezeWindow
+
+pytestmark = pytest.mark.shared_database
 
 
 def _ensure_user(username: str, role: str = "admin") -> None:

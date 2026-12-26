@@ -9,8 +9,22 @@ from sqlalchemy.orm import Session
 
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.models.bank_platform import AlertCollaboration, Application
-from backend.models.models import AlertRule
-from backend.models.obs_collab import ObsAlertRule, ObsIncident, ObsIncidentTimeline
+from backend.models.models import AlertRule, NotificationChannel
+from backend.models.obs_collab import (
+    ObsAlertRule,
+    ObsIncident,
+    ObsIncidentTimeline,
+    ObsRoutingRule,
+)
+
+CHANNEL_TYPE_BY_LABEL = {
+    "钉钉": "dingtalk",
+    "企微": "wecom",
+    "短信": "sms",
+    "邮件": "email",
+    "Webhook": "webhook",
+}
+_GLOBAL_TARGETS = {"", "*", "ALL", "GLOBAL"}
 
 
 def _json_list(raw: Optional[str]) -> list[Any]:
@@ -27,6 +41,69 @@ def _legacy_severity(value: str) -> str:
 
 def _obs_severity(value: str) -> str:
     return {"critical": "P1", "warning": "P2", "info": "P4", "error": "P1", "debug": "P4"}.get(str(value).lower(), "P2")
+
+
+def normalize_target_group(value: Optional[str]) -> str:
+    """Treat the obs and legacy global spellings identically at every evaluation boundary."""
+    raw = str(value or "").strip()
+    return "ALL" if raw.upper() in _GLOBAL_TARGETS else raw
+
+
+def _mirror_name(obs_rule: ObsAlertRule) -> str:
+    # The code precedes the name, so truncation cannot merge two obs rules with distinct codes.
+    return f"[OBS:{obs_rule.code}] {obs_rule.name}"[:128]
+
+
+def legacy_rule_for_obs(db: Session, obs_rule: ObsAlertRule) -> Optional[AlertRule]:
+    return db.query(AlertRule).filter(AlertRule.name.like(f"[OBS:{obs_rule.code}] %")).first()
+
+
+def obs_rule_for_legacy(db: Session, rule: AlertRule) -> Optional[ObsAlertRule]:
+    name = str(rule.name or "")
+    if not name.startswith("[OBS:") or "]" not in name:
+        return None
+    code = name[5 : name.index("]")]
+    return db.query(ObsAlertRule).filter(ObsAlertRule.code == code).first()
+
+
+def _channel_ids_for_labels(db: Session, labels: list[Any]) -> list[int]:
+    types = [CHANNEL_TYPE_BY_LABEL[str(label)] for label in labels if str(label) in CHANNEL_TYPE_BY_LABEL]
+    if not types:
+        return []
+    return [
+        row[0]
+        for row in (
+            db.query(NotificationChannel.id)
+            .filter(NotificationChannel.enabled == True, NotificationChannel.channel_type.in_(types))  # noqa: E712
+            .order_by(NotificationChannel.id.asc())
+            .all()
+        )
+    ]
+
+
+def effective_rule_channels(db: Session, rule: AlertRule) -> list[NotificationChannel]:
+    """Resolve direct channels plus enabled obs routing rules at delivery time."""
+    ids = [int(value) for value in _json_list(rule.channel_ids) if isinstance(value, int)]
+    obs_rule = obs_rule_for_legacy(db, rule)
+    if obs_rule is not None:
+        ids = _channel_ids_for_labels(db, _json_list(obs_rule.channels_json))
+        for route in db.query(ObsRoutingRule).filter(ObsRoutingRule.enabled == True).all():  # noqa: E712
+            if route.match_severity and route.match_severity != obs_rule.severity:
+                continue
+            if normalize_target_group(route.match_target) != "ALL" and normalize_target_group(
+                route.match_target
+            ) != normalize_target_group(obs_rule.target):
+                continue
+            ids.extend(_channel_ids_for_labels(db, _json_list(route.channels_json)))
+    unique_ids = list(dict.fromkeys(ids))
+    if not unique_ids:
+        return []
+    return (
+        db.query(NotificationChannel)
+        .filter(NotificationChannel.id.in_(unique_ids), NotificationChannel.enabled == True)  # noqa: E712
+        .order_by(NotificationChannel.id.asc())
+        .all()
+    )
 
 
 def list_unified_alert_rules(db: Session) -> list[dict[str, Any]]:
@@ -75,25 +152,30 @@ def list_unified_alert_rules(db: Session) -> list[dict[str, Any]]:
     return items
 
 
-def sync_obs_rule_to_legacy(db: Session, obs_rule: ObsAlertRule) -> AlertRule:
-    """Idempotently upsert an obs rule into the legacy alert evaluator."""
-    mirror_name = f"[OBS:{obs_rule.code}] {obs_rule.name}"
-    row = db.query(AlertRule).filter(AlertRule.name == mirror_name).first()
+def sync_obs_rule_to_legacy(db: Session, obs_rule: ObsAlertRule, *, commit: bool = True) -> AlertRule:
+    """Transactionally adapt an obs rule to the canonical alert evaluator projection."""
+    row = legacy_rule_for_obs(db, obs_rule)
     if row is None:
-        row = AlertRule(name=mirror_name)
+        row = AlertRule(name=_mirror_name(obs_rule))
         db.add(row)
+    else:
+        row.name = _mirror_name(obs_rule)
     row.metric = obs_rule.metric
     row.operator = obs_rule.operator
     row.threshold = float(obs_rule.threshold)
     row.severity = _legacy_severity(obs_rule.severity)
-    row.target_group = obs_rule.target or "ALL"
+    row.target_group = normalize_target_group(obs_rule.target)
     row.for_seconds = int(obs_rule.duration_seconds or 0)
     row.denoise_window_seconds = int(obs_rule.duration_seconds or 0)
     row.enabled = bool(obs_rule.enabled)
-    row.channel_ids = "[]"
+    row.notify_on_resolve = True
+    row.channel_ids = json.dumps(_channel_ids_for_labels(db, _json_list(obs_rule.channels_json)))
     row.updated_at = utc_now()
-    db.commit()
-    db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(row)
+    else:
+        db.flush()
     return row
 
 

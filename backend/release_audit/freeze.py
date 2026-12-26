@@ -91,7 +91,7 @@ def find_effective_release_freeze(
 ) -> Optional[ChangeFreezeWindow | ChangeWindow]:
     """Return the active freeze that should block a production release.
 
-    D-54: release rows remain authoritative for application/global release freezes;
+    Release rows remain authoritative for application/global release freezes;
     the legacy infra table's global (``scope='all'``) freeze is also binding.
     The effective window uses the half-open interval ``[starts_at, ends_at)``.
     """
@@ -120,7 +120,7 @@ def find_effective_infra_freeze(
 ) -> Optional[ChangeWindow | ChangeFreezeWindow]:
     """Return the active freeze that should block an infra/batch high-impact write.
 
-    D-54: the legacy table remains authoritative for ``all|batch|infra`` scoped
+    The legacy table remains authoritative for ``all|batch|infra`` scoped
     freezes; a global row in the release table is also binding. Application-only
     release freezes do not block unrelated infrastructure writes.
     """
@@ -152,7 +152,7 @@ def find_effective_infra_freeze(
 
 
 def ensure_release_window_open(db: Session, application: str, *, at: Optional[datetime] = None) -> None:
-    """Raise when a production release falls inside either effective freeze source (D-54)."""
+    """Raise when a production release falls inside either effective freeze source."""
     window = find_effective_release_freeze(db, application=application, at=at)
     if window is None:
         return

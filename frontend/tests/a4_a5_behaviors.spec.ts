@@ -58,6 +58,10 @@ describe('A4 & A5 Behavioral Tests', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.restoreAllMocks()
+    vi.spyOn(bankApi, 'getCapabilities').mockResolvedValue({
+      registry_mode: 'simulation',
+      pipeline_live_enabled: false,
+    })
     initializeMock.mockClear()
     renderMock.mockClear()
     setAccessToken('')
@@ -499,7 +503,8 @@ describe('A4 & A5 Behavioral Tests', () => {
     wrapper.unmount()
   })
 
-  it('SafeMarkdownView highlights code blocks and sanitizes image URLs', () => {
+  it('SafeMarkdownView highlights code blocks and sanitizes image URLs', async () => {
+    vi.spyOn(api, 'fetchBlob').mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
     const wrapper = mount(SafeMarkdownView, {
       props: {
         content: [
@@ -511,6 +516,7 @@ describe('A4 & A5 Behavioral Tests', () => {
         ].join('\n'),
       },
     })
+    await flushPromises()
     expect(wrapper.text()).toContain('SELECT')
     expect(wrapper.text()).toContain('FROM')
     expect(wrapper.findAll('figure').length).toBe(1)
@@ -732,6 +738,7 @@ describe('A4 & A5 Behavioral Tests', () => {
       created_at: null,
       updated_at: null,
     })
+    vi.spyOn(bankApi, 'listMyApps').mockResolvedValue([])
 
     const wrapper = mount(AppEditModal, {
       attachTo: document.body,
@@ -820,7 +827,8 @@ describe('A4 & A5 Behavioral Tests', () => {
     wrapper.unmount()
   })
 
-  it('SafeMarkdownView renders pipe tables and restricts images strictly to /api/v1/wiki/', () => {
+  it('SafeMarkdownView renders pipe tables and restricts images strictly to /api/v1/wiki/', async () => {
+    vi.spyOn(api, 'fetchBlob').mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
     const wrapper = mount(SafeMarkdownView, {
       props: {
         content: [
@@ -833,6 +841,7 @@ describe('A4 & A5 Behavioral Tests', () => {
         ].join('\n'),
       },
     })
+    await flushPromises()
     expect(wrapper.findAll('table').length).toBe(1)
     expect(wrapper.text()).toContain('app_id')
     expect(wrapper.findAll('figure').length).toBe(1)

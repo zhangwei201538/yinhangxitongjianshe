@@ -25,14 +25,30 @@ describe('A-27 Service Portal, DR/BCM, and Compliance Audit Workbench', () => {
     vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
       if (path === '/portal/status-page') {
         return {
-          items: [
+          generated_at: '2026-12-20T00:00:00Z',
+          product_lines: [
             {
-              id: 's1',
               product_line: '手机银行',
-              service_name: '移动支付网关',
-              status: 'healthy',
-              sla_30d_pct: 99.985,
-              summary: '运行平稳',
+              health: 'green',
+              system_tiers: [
+                {
+                  tier: 'A',
+                  tier_label: '核心系统',
+                  health: 'green',
+                  applications: [
+                    {
+                      id: 1,
+                      code: 'MBANK-PAY',
+                      name: '移动支付网关',
+                      product_line: '手机银行',
+                      health: 'green',
+                      health_label: '正常',
+                      health_reasons: [],
+                    },
+                  ],
+                  sla: { target_sla_pct: 99.99, actual_sla_pct: 99.985, status: 'live', data_available: true },
+                },
+              ],
             },
           ],
         }
@@ -41,14 +57,18 @@ describe('A-27 Service Portal, DR/BCM, and Compliance Audit Workbench', () => {
       return {
         items: [
           {
-            id: 'r1',
+            id: 1,
+            request_no: 'SR-RELW-20261220-001',
             title: '核心发版窗口申请',
             request_type: 'release_window',
-            product_line: '手机银行',
-            status: 'approving',
-            current_stage_index: 1,
-            stages: ['已提交', 'CAB 审批', '已排期', '已完成'],
-            requester: 'biz1',
+            request_type_label: '发布窗口申请',
+            application_name: '移动支付网关',
+            status: 'in_progress',
+            requester_username: 'biz1',
+            progress: [
+              { id: 1, node_key: 'submitted', sequence: 1, name: '提交申请', status: 'completed' },
+              { id: 2, node_key: 'triage', sequence: 2, name: '窗口冲突与变更审核', status: 'in_progress' },
+            ],
             created_at: '2026-12-20T00:00:00Z',
           },
         ],
@@ -59,7 +79,7 @@ describe('A-27 Service Portal, DR/BCM, and Compliance Audit Workbench', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('移动支付网关')
     expect(wrapper.text()).toContain('99.985%')
-    expect(wrapper.text()).toContain('CAB 审批')
+    expect(wrapper.text()).toContain('窗口冲突与变更审核')
   })
 
   it('shows RTO/RPO metrics and drill timer in DrBcmPanel', async () => {
@@ -68,28 +88,40 @@ describe('A-27 Service Portal, DR/BCM, and Compliance Audit Workbench', () => {
         return {
           items: [
             {
-              id: 'sys1',
-              system_code: 'CORE',
-              system_name: '核心账务系统',
-              tier: 'core',
-              rto_target_min: 30,
-              rto_actual_min: 18,
-              rpo_target_min: 5,
-              rpo_actual_min: 2,
+              id: 1,
+              code: 'CORE',
+              application: 'core-ledger',
+              application_name: '核心账务系统',
+              system_tier: 'A',
+              system_tier_label: '核心',
+              rto_seconds: 1800,
+              rpo_seconds: 300,
               last_drill_at: '2026-12-01',
-              status: 'compliant',
+              last_drill_status: 'passed',
+              last_drill_passed: true,
             },
           ],
         }
       }
-      return {
-        runbook_steps: [{ id: 'st1', title: '切换 DNS 流量', owner: 'netops', status: 'pending' }],
+      if (path === '/dr-bcm/runbooks') {
+        return {
+          items: [
+            {
+              id: 10,
+              code: 'RB-1',
+              name: '切换手册',
+              target_id: 1,
+              steps: [{ name: '切换 DNS 流量', executor_role: 'netops' }],
+            },
+          ],
+        }
       }
+      return { items: [] }
     })
     const wrapper = mount(DrBcmPanel)
     await flushPromises()
     expect(wrapper.text()).toContain('核心账务系统')
-    expect(wrapper.text()).toContain('18 分钟')
+    expect(wrapper.text()).toContain('1800 秒')
     expect(wrapper.get('[data-testid="dr-bcm-timer"]').text()).toContain('00:00')
   })
 
@@ -122,7 +154,7 @@ describe('A-27 Service Portal, DR/BCM, and Compliance Audit Workbench', () => {
       id: 2,
       username: 'aud1',
       full_name: '审计员',
-      role: 'operator',
+      role: 'auditor',
       triad_role: 'auditor',
       email: 'aud@bank.local',
       is_active: true,

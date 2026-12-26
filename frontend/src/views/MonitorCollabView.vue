@@ -40,13 +40,23 @@ const router = useRouter()
 const appContext = useAppContextStore()
 const ui = useUiStore()
 
-const initialTab = ((): MonitorTab => {
+function resolveMonitorTab(): MonitorTab {
   const qTab = typeof route.query.tab === 'string' ? route.query.tab : ''
-  if (qTab === 'observability' || qTab === 'alerts') return qTab
+  const qView = typeof route.query.view === 'string' ? route.query.view : ''
+  const hasAlert = typeof route.query.alert === 'string' && route.query.alert.trim().length > 0
+  if (hasAlert || qView === 'alerts' || qTab === 'alerts') return 'alerts'
+  if (qView === 'observability' || qTab === 'observability') return 'observability'
   return 'collab'
-})()
+}
 
-const activeTab = ref<MonitorTab>(initialTab)
+const activeTab = ref<MonitorTab>(resolveMonitorTab())
+
+watch(
+  () => [route.query.tab, route.query.view, route.query.alert],
+  () => {
+    activeTab.value = resolveMonitorTab()
+  },
+)
 
 // Collaborations & Firing Alerts state
 const collaborations = ref<AlertCollaborationItem[]>([])

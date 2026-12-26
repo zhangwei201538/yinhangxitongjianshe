@@ -12,10 +12,11 @@ from backend.core.redaction import redact_sensitive_text
 from backend.core.security import get_current_user, require_operator, role_at_least
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.infra_ops.change_control import ChangeControlError, enforce_change_control
-from backend.models.models import BatchJob, BatchJobResult, ServerAsset, User
+from backend.models.models import BatchJob, ServerAsset, User
 from backend.schemas.schemas import BatchJobCreate
 from backend.services.audit_service import record_audit
 from backend.services.batch_service import (
+    BatchDispatchError,
     dispatch_batch_job,
     mark_batch_job_failed,
     release_batch_slot,
@@ -230,27 +231,26 @@ def create_and_run_job(
                 status_code=exc.http_status, detail={"code": exc.code, "message": str(exc)}
             ) from exc
 
-    # Queue bound (async-pool path only): reject before creating a Job row.
+    # Reserve for every runner; Celery releases the local reservation after broker acceptance.
     slot_reserved = False
-    if not settings.USE_CELERY:
-        if not reserve_batch_slot():
-            ip = request.client.host if request.client else "127.0.0.1"
-            limit = settings.BATCH_MAX_QUEUED_JOBS
-            record_audit(
-                db,
-                username=current_user.username,
-                module="BATCH",
-                action="BATCH_REJECTED",
-                target=f"{len(assets)} 台服务器",
-                detail=f"批量任务队列已满（上限 {limit} 个排队/运行中任务），已拒绝: {req.name}",
-                client_ip=ip,
-                status="failed",
-            )
-            raise HTTPException(
-                status_code=503,
-                detail=f"批量任务队列已满（上限 {limit} 个排队/运行中任务），请稍后重试",
-            )
-        slot_reserved = True
+    if not reserve_batch_slot():
+        ip = request.client.host if request.client else "127.0.0.1"
+        limit = settings.BATCH_MAX_QUEUED_JOBS
+        record_audit(
+            db,
+            username=current_user.username,
+            module="BATCH",
+            action="BATCH_REJECTED",
+            target=f"{len(assets)} 台服务器",
+            detail=f"批量任务队列已满（上限 {limit} 个排队/运行中任务），已拒绝: {req.name}",
+            client_ip=ip,
+            status="failed",
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"批量任务队列已满（上限 {limit} 个排队/运行中任务），请稍后重试",
+        )
+    slot_reserved = True
 
     job = BatchJob(
         name=req.name,
@@ -290,6 +290,12 @@ def create_and_run_job(
             client_ip=request.client.host if request.client else "127.0.0.1",
         )
         runner = dispatch_batch_job(job.id, slot_reserved=slot_reserved)
+    except BatchDispatchError as exc:
+        db.rollback()
+        if slot_reserved:
+            release_batch_slot()
+        mark_batch_job_failed(job.id, f"任务下发失败: {exc}")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         db.rollback()
         if slot_reserved:

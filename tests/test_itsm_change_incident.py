@@ -4,14 +4,17 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.core.database import SessionLocal
 from backend.core.security import hash_password
 from backend.core.time_utils import utc_now
-from backend.main import app
+from backend.itsm_hub.main import app
 from backend.models.infra_ops import ChangeWindow
 from backend.models.models import AlertEvent, User
+
+pytestmark = pytest.mark.shared_database
 
 
 def _login(client: TestClient, username: str, password: str) -> dict[str, str]:
@@ -379,9 +382,18 @@ def test_freeze_allows_only_exempted_emergency_and_inbox_aggregates_work(request
             admin,
             change_type="emergency",
             cab_approvers=["itsm_other_admin"],
-            emergency_exemption_no="EXEMPT-2026-001",
-            emergency_exemption_note="监管紧急修复，已获变更委员会书面豁免",
         )
+        exemption = client.post(
+            "/api/v1/itsm/emergency-exemptions",
+            headers=admin,
+            json={
+                "ticket_id": emerg["id"],
+                "reason": "监管紧急修复，已获变更委员会书面豁免",
+                "expires_at": (utc_now() + timedelta(hours=1)).isoformat(),
+                "reviewer": "itsm_other_admin",
+            },
+        )
+        assert exemption.status_code == 201, exemption.text
         ok = client.post(f"/api/v1/itsm/changes/{emerg['id']}/submit", headers=admin, json={})
         assert ok.status_code == 200, ok.text
 

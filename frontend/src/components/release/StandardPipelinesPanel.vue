@@ -14,17 +14,26 @@ import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { fmtTime } from '@/utils/time'
 
+const props = defineProps<{
+  focusApprovalId?: string | number | null
+}>()
+
 const appContext = useAppContextStore()
 const auth = useAuthStore()
 const ui = useUiStore()
 
-const activeTab = ref<'pipelines' | 'approvals'>('pipelines')
+const activeTab = ref<'pipelines' | 'approvals'>(props.focusApprovalId ? 'approvals' : 'pipelines')
+const approvalsLoaded = ref(false)
+const deepLinkError = ref('')
+const focusedApprovalId = ref<number | null>(null)
 const typeTab = ref<ReleaseEnvironment>('mock_test')
 const pipelines = ref<ReleaseStandardPipeline[]>([])
 const approvals = ref<ReleaseApproval[]>([])
 const deployments = ref<ReleaseDeploymentRun[]>([])
 const application = ref(appContext.selectedApp?.code || '')
 const releaseDate = ref('')
+const version = ref('')
+const imageDigest = ref('')
 const releaseDates = ref<string[]>([])
 const loading = ref(false)
 const deployingId = ref<number | null>(null)
@@ -82,9 +91,37 @@ async function loadPipelines(): Promise<void> {
   pipelines.value = data.items
 }
 
+function syncFocusedApproval(): void {
+  const raw = props.focusApprovalId
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    focusedApprovalId.value = null
+    deepLinkError.value = ''
+    return
+  }
+  activeTab.value = 'approvals'
+  const rawStr = String(raw).trim()
+  const numId = Number(rawStr)
+  if (!Number.isInteger(numId) || numId < 1) {
+    focusedApprovalId.value = null
+    deepLinkError.value = `投产审批单编号无效（approval=${rawStr}）。`
+    return
+  }
+  if (!approvalsLoaded.value) return
+  const matched = approvals.value.find((item) => item.id === numId)
+  if (matched) {
+    focusedApprovalId.value = matched.id
+    deepLinkError.value = ''
+  } else {
+    focusedApprovalId.value = null
+    deepLinkError.value = `未找到目标投产审批单（approval=${rawStr}），可能已被处理或编号无效。`
+  }
+}
+
 async function loadApprovals(): Promise<void> {
   const data = await api.get<{ items: ReleaseApproval[] }>('/release-audit/approvals')
   approvals.value = data.items
+  approvalsLoaded.value = true
+  syncFocusedApproval()
 }
 
 async function loadDeployments(): Promise<void> {
@@ -154,6 +191,11 @@ async function deployPipeline(pipeline: ReleaseStandardPipeline): Promise<void> 
     ui.notify('请先填写应用和投产日期', 'warning')
     return
   }
+  const requiresEvidence = pipeline.pipeline_type === 'production' || pipeline.requires_approval
+  if (requiresEvidence && (!version.value.trim() || !imageDigest.value.trim())) {
+    ui.notify('请先填写与 QA 门禁一致的发布版本和镜像 Digest', 'warning')
+    return
+  }
   if (pipeline.requires_approval && !approvedForSelection.value) {
     ui.notify('生产流水线需要先完成投产文档审批，请在「投产文档审批」标签提交并由管理员审批通过', 'warning')
     activeTab.value = 'approvals'
@@ -166,6 +208,8 @@ async function deployPipeline(pipeline: ReleaseStandardPipeline): Promise<void> 
       {
         application: application.value.trim(),
         release_date: releaseDate.value,
+        version: version.value.trim(),
+        image_digest: imageDigest.value.trim(),
         note: '',
       },
     )
@@ -240,6 +284,13 @@ watch(
   },
 )
 
+watch(
+  () => props.focusApprovalId,
+  () => {
+    syncFocusedApproval()
+  },
+)
+
 watch(application, () => {
   void loadReleaseDates()
 })
@@ -272,6 +323,26 @@ void loadAll()
           <datalist id="standard-release-dates">
             <option v-for="dateValue in releaseDates" :key="dateValue" :value="dateValue"></option>
           </datalist>
+        </label>
+        <label class="field-label">
+          发布版本
+          <input
+            id="standard-version"
+            v-model="version"
+            class="cyber-input w-40 px-3 py-1.5 text-xs tabular-mono"
+            maxlength="128"
+            placeholder="如 2026.12.25"
+          />
+        </label>
+        <label class="field-label">
+          镜像 Digest
+          <input
+            id="standard-image-digest"
+            v-model="imageDigest"
+            class="cyber-input w-72 px-3 py-1.5 font-mono text-xs"
+            maxlength="160"
+            placeholder="sha256:完整不可变摘要"
+          />
         </label>
         <div class="flex flex-wrap items-center gap-2 pb-1">
           <StatusBadge
@@ -489,10 +560,24 @@ void loadAll()
         </div>
 
         <div class="space-y-3">
+          <div
+            v-if="deepLinkError"
+            class="rounded-control border border-rose-500/40 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+            role="alert"
+            data-testid="release-approval-deeplink-error"
+          >
+            {{ deepLinkError }}
+          </div>
           <div v-if="approvals.length === 0" class="surface-card p-8 text-center text-xs text-ink-subtle">
             暂无投产文档审批记录
           </div>
-          <article v-for="item in approvals" :key="item.id" class="surface-card p-4">
+          <article
+            v-for="item in approvals"
+            :key="item.id"
+            class="surface-card p-4"
+            :class="{ 'ring-2 ring-rose-600': focusedApprovalId === item.id }"
+            :data-testid="focusedApprovalId === item.id ? 'release-approval-target' : undefined"
+          >
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">

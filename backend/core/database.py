@@ -1,7 +1,44 @@
+import contextlib
+import os
+import threading
+from pathlib import Path
+
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from backend.core.config import settings
+
+_SCHEMA_INIT_THREAD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _sqlite_schema_init_lock():
+    """Serialize DDL without putting create_all inside BEGIN IMMEDIATE."""
+    database = make_url(settings.DATABASE_URL).database
+    if not database or database == ":memory:":
+        yield
+        return
+    lock_path = Path(database).resolve().with_suffix(".schema-init.lock")
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
 
 
 def build_engine_options(database_url: str) -> dict:
@@ -60,19 +97,30 @@ def get_db():
 
 
 def init_db():
-    import backend.models.models  # noqa: F401
-    import backend.models.bank_platform  # noqa: F401
     import backend.aam_portal.models  # noqa: F401
-    import backend.models.infra_ops  # noqa: F401
-    import backend.models.obs_collab  # noqa: F401
-    import backend.itsm_hub.models  # noqa: F401
-    import backend.secrets_center.models  # noqa: F401
-    import backend.models.pam  # noqa: F401
-    import backend.qa_gate.models  # noqa: F401
+    import backend.domain_events.models  # noqa: F401
     import backend.dr_bcm.models  # noqa: F401
-    import backend.service_portal.models  # noqa: F401
+    import backend.itsm_hub.models  # noqa: F401
+    import backend.itsm_hub.mvp_models  # noqa: F401
+    import backend.master_data.models  # noqa: F401
+    import backend.models.bank_platform  # noqa: F401
+    import backend.models.infra_ops  # noqa: F401
+    import backend.models.models  # noqa: F401
+    import backend.models.obs_collab  # noqa: F401
+    import backend.models.pam  # noqa: F401
+    import backend.notification_center.models  # noqa: F401
     import backend.obs_collab.handover  # noqa: F401
-    from backend.core.migrations import run_migrations
+    import backend.qa_gate.models  # noqa: F401
+    import backend.secrets_center.models  # noqa: F401
+    import backend.service_portal.models  # noqa: F401
+    import backend.workflow.models  # noqa: F401
+    from backend.core.migrations import _apply_pending, migration_connection, run_migrations
 
-    Base.metadata.create_all(bind=engine)
-    run_migrations(engine)
+    if engine.dialect.name == "sqlite":
+        with _SCHEMA_INIT_THREAD_LOCK, _sqlite_schema_init_lock():
+            Base.metadata.create_all(bind=engine)
+            run_migrations(engine)
+    else:
+        with migration_connection(engine) as conn:
+            Base.metadata.create_all(bind=conn)
+            _apply_pending(conn)

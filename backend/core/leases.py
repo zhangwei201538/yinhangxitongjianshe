@@ -71,11 +71,14 @@ class LeaseManager:
         clock: Optional[Callable[[], float]] = None,
         namespace: str = "aether:lease",
         owner: Optional[str] = None,
+        allow_memory: bool = True,
     ) -> None:
         self._store = store
         self._clock = clock or time.time
         self.namespace = namespace
         self.owner = owner or f"{secrets.token_hex(4)}"
+        self.allow_memory = bool(allow_memory)
+        self.last_error: str | None = None
 
     def _key(self, name: str) -> str:
         return f"{self.namespace}:{name}"
@@ -89,10 +92,12 @@ class LeaseManager:
             if client is not None and hasattr(client, "set") and hasattr(client, "eval"):
                 return client
         except Exception as exc:  # noqa: BLE001 - optional runtime capability probe
+            self.last_error = f"redis_client:{type(exc).__name__}"
             logger.warning("[LEASE] Redis client unavailable (%s), local fallback active", type(exc).__name__)
         return None
 
     def _degrade(self, operation: str, exc: Exception) -> None:
+        self.last_error = f"{operation}:{type(exc).__name__}"
         logger.warning(
             "[LEASE] Redis %s failed (%s); lease now uses process-local fallback and cannot coordinate workers",
             operation,
@@ -108,6 +113,10 @@ class LeaseManager:
             return isinstance(exc, (OSError, TimeoutError))
 
     def _local_acquire(self, name: str, owner: str, ttl_seconds: float) -> Optional[Lease]:
+        if not self.allow_memory:
+            self.last_error = "shared_unavailable"
+            logger.error("[LEASE] shared lease unavailable; memory fallback is disabled for this manager")
+            return None
         key = self._key(name)
         now = float(self._clock())
         with _LOCAL_LOCK:
@@ -156,6 +165,7 @@ class LeaseManager:
                 )
                 if not acquired:
                     return None
+                self.last_error = None
                 return Lease(
                     name=name,
                     owner=owner_value,
@@ -192,6 +202,8 @@ class LeaseManager:
                 if not self._redis_errors(exc):
                     raise
                 self._degrade("renew", exc)
+        if not self.allow_memory:
+            return False
         key = self._key(name)
         with _LOCAL_LOCK:
             current = _LOCAL_LEASES.get(key)
@@ -252,6 +264,8 @@ class LeaseManager:
                 if not self._redis_errors(exc):
                     raise
                 self._degrade("redeem", exc)
+        if not self.allow_memory:
+            return None
         key = self._key(name)
         with _LOCAL_LOCK:
             current = _LOCAL_LEASES.get(key)
@@ -285,6 +299,8 @@ class LeaseManager:
                 if not self._redis_errors(exc):
                     raise
                 self._degrade("release", exc)
+        if not self.allow_memory:
+            return False
         key = self._key(name)
         with _LOCAL_LOCK:
             current = _LOCAL_LEASES.get(key)
@@ -307,6 +323,8 @@ class LeaseManager:
                 if not self._redis_errors(exc):
                     raise
                 self._degrade("inspect", exc)
+        if not self.allow_memory:
+            return None
         key = self._key(name)
         with _LOCAL_LOCK:
             current = _LOCAL_LEASES.get(key)

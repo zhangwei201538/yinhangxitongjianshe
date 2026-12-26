@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.time_utils import utc_now
+from backend.itsm_hub.exemptions import find_valid_emergency_exemption
 from backend.itsm_hub.models import ChangeRequest
 from backend.models.infra_ops import ChangeWindow
 from backend.models.models import ServerAsset
@@ -30,7 +31,6 @@ _PROD_ZH = "生产"
 _PROD_ZH_NEG_PREFIXES = frozenset({"非", "未", "不", "准", "预"})
 _ASCII_TOKEN_RE = re.compile(r"[^a-z0-9]+")
 _APPROVED_STATUSES = {"approved", "executing"}
-_BYPASS_EXEMPTION_RE = ("TODO", "TBD", "N/A", "NONE", "PLACEHOLDER")
 
 
 class ProdGateError(Exception):
@@ -141,13 +141,6 @@ def _freeze_label(release_freeze: Optional[ChangeFreezeWindow], legacy_freeze: O
     if legacy_freeze is not None:
         return f"基础设施冻结窗口 #{legacy_freeze.id}（{legacy_freeze.name}）"
     return ""
-
-
-def _valid_exemption(value: Optional[str]) -> bool:
-    clean = (value or "").strip()
-    if len(clean) < 2:
-        return False
-    return not any(clean.upper().startswith(token) for token in _BYPASS_EXEMPTION_RE)
 
 
 def _operation_family_match(granted: str, requested: str) -> bool:
@@ -331,8 +324,9 @@ def evaluate_prod_gate(
     legacy_freeze = _active_legacy_freeze(db, current)
     exemption_no: Optional[str] = None
     if release_freeze is not None or legacy_freeze is not None:
-        exemption_no = (change.emergency_exemption_no or "").strip()
-        if change.change_type != "emergency" or not _valid_exemption(exemption_no):
+        exemption = find_valid_emergency_exemption(db, change, now=current)
+        exemption_no = exemption.exemption_no if exemption is not None else None
+        if change.change_type != "emergency" or exemption is None:
             _deny(
                 db,
                 username=username,
@@ -341,7 +335,8 @@ def evaluate_prod_gate(
                 target=label,
                 exc=ProdGateError(
                     "CHANGE_FREEZE_EXEMPTION_REQUIRED",
-                    f"{_freeze_label(release_freeze, legacy_freeze)} 生效中：仅紧急变更且带有效豁免批复号可通过",
+                    f"{_freeze_label(release_freeze, legacy_freeze)} 生效中："
+                    "仅紧急变更且带正式 active、未过期、编号与 ticket_id 均匹配的豁免批复可通过",
                 ),
             )
 

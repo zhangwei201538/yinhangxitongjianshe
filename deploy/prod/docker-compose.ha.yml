@@ -28,8 +28,8 @@ x-ha-logging: &ha-logging
 x-ha-app-env: &ha-app-env
   OPS_ENV: ${OPS_ENV:-production}
   OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.ha}@${POSTGRES_PRIMARY_HOST:-pg-primary}:5432/${POSTGRES_DB:-aether_ops}
-  OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-10}
-  OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-20}
+  OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-4}
+  OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-4}
   OPS_DB_POOL_RECYCLE: ${OPS_DB_POOL_RECYCLE:-1800}
   OPS_DB_POOL_TIMEOUT: ${OPS_DB_POOL_TIMEOUT:-30}
   OPS_DB_STATEMENT_TIMEOUT_MS: ${OPS_DB_STATEMENT_TIMEOUT_MS:-30000}
@@ -61,8 +61,8 @@ x-ha-app-env: &ha-app-env
   OPS_MAX_BUNDLE_BYTES: ${OPS_MAX_BUNDLE_BYTES:-536870912}
   OPS_PASSWORD_HASH_ITERATIONS: ${OPS_PASSWORD_HASH_ITERATIONS:-600000}
   OPS_PASSWORD_HASH_LEGACY_ITERATIONS: ${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}
-  OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-}
-  OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-}
+  OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}
+  OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}
   OPS_K8S_DISCOVERY_URL: ${OPS_K8S_DISCOVERY_URL:-}
   OPS_K8S_DISCOVERY_TOKEN: ${OPS_K8S_DISCOVERY_TOKEN:-}
   OPS_K8S_DISCOVERY_CA_FILE: ${OPS_K8S_DISCOVERY_CA_FILE:-}
@@ -120,6 +120,9 @@ x-ha-api: &ha-api
   environment: *ha-api-env
   volumes:
     - ha_uploads:/app/data/uploads
+    - ha_ssh_recordings:/app/data/recordings/ssh
+    - ha_compliance_archives:/app/data/compliance_archives
+  stop_grace_period: 45s
   depends_on:
     pg-primary:
       condition: service_healthy
@@ -144,6 +147,9 @@ x-ha-worker: &ha-worker
   environment: *ha-worker-env
   volumes:
     - ha_uploads:/app/data/uploads
+    - ha_ssh_recordings:/app/data/recordings/ssh
+    - ha_compliance_archives:/app/data/compliance_archives
+  stop_grace_period: 45s
   depends_on:
     pg-primary:
       condition: service_healthy
@@ -168,6 +174,9 @@ x-ha-scheduler: &ha-scheduler
   environment: *ha-scheduler-env
   volumes:
     - ha_uploads:/app/data/uploads
+    - ha_ssh_recordings:/app/data/recordings/ssh
+    - ha_compliance_archives:/app/data/compliance_archives
+  stop_grace_period: 45s
   depends_on:
     pg-primary:
       condition: service_healthy
@@ -445,6 +454,8 @@ volumes:
   ha_sentinel2:
   ha_sentinel3:
   ha_uploads:
+  ha_ssh_recordings:
+  ha_compliance_archives:
 
 networks:
   default:

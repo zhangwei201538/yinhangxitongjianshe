@@ -50,9 +50,15 @@ const route = useRoute()
 const appContext = useAppContextStore()
 const auth = useAuthStore()
 const ui = useUiStore()
-const { isSimulationRegistry } = useCapabilities()
+const { isSimulationRegistry, status: capabilitiesStatus, error: capabilitiesError } = useCapabilities()
 
-function parseHubTab(raw: unknown): HubTab {
+function hasApprovalParam(raw: unknown): boolean {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  return typeof val === 'string' && val.trim().length > 0
+}
+
+function parseHubTab(raw: unknown, approvalRaw?: unknown): HubTab {
+  if (hasApprovalParam(approvalRaw)) return 'pipelines'
   if (
     raw === 'variables' ||
     raw === 'pipelines' ||
@@ -74,13 +80,20 @@ function parseLegacyTool(raw: unknown): LegacyToolTab {
   return 'pipelines'
 }
 
-const activeTab = ref<HubTab>(parseHubTab(route.query.tab))
+const focusApprovalId = computed<string | null>(() => {
+  const raw = Array.isArray(route.query.approval) ? route.query.approval[0] : route.query.approval
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+})
+
+const activeTab = ref<HubTab>(parseHubTab(route.query.tab, route.query.approval))
 const legacyOpen = ref(route.query.tab === 'legacy')
 const legacyTool = ref<LegacyToolTab>(parseLegacyTool(route.query.legacy))
 const diffMode = ref<DiffMode>(
   route.query.mode === 'ai-audit' ? 'ai-audit' : route.query.mode === 'knowledge' ? 'knowledge' : 'qa-diff',
 )
-const pipelineMode = ref<PipelineMode>(route.query.mode === 'standard' ? 'standard' : 'visual')
+const pipelineMode = ref<PipelineMode>(
+  route.query.mode === 'standard' || hasApprovalParam(route.query.approval) ? 'standard' : 'visual',
+)
 const bundleMode = ref<BundleMode>(route.query.mode === 'audits' ? 'audits' : 'bundles')
 const reauditTarget = ref<{ service?: string; pipeline?: string }>({})
 const focusRunId = computed<number | null>(() => {
@@ -128,7 +141,7 @@ const canFreezeQaBundle = computed(() => {
 })
 
 function fillExampleDiffDoc(): void {
-  if (!isSimulationRegistry.value) return
+  if (capabilitiesStatus.value !== 'loaded' || !isSimulationRegistry.value) return
   if (!diffForm.version_ref.trim()) diffForm.version_ref = 'v2026.05.01-sim'
   if (!diffForm.change_summary.trim()) diffForm.change_summary = '演练示例：核心配置参数核验与签核'
   diffForm.change_doc = 'JVM_XMX=2048m\nDB_POOL_MAX=100'
@@ -312,16 +325,23 @@ function handleReaudit(payload: { service: string; pipeline?: string }): void {
 }
 
 watch(
-  () => [route.query.tab, route.query.mode, route.query.legacy, route.query.service, route.query.pipeline],
-  ([tab, mode, legacy, service, pipeline]) => {
-    if (tab) {
-      activeTab.value = parseHubTab(tab)
+  () => [
+    route.query.tab,
+    route.query.mode,
+    route.query.legacy,
+    route.query.service,
+    route.query.pipeline,
+    route.query.approval,
+  ],
+  ([tab, mode, legacy, service, pipeline, approval]) => {
+    if (tab || hasApprovalParam(approval)) {
+      activeTab.value = parseHubTab(tab, approval)
       if (tab === 'legacy') legacyOpen.value = true
     }
     if (legacy) legacyTool.value = parseLegacyTool(legacy)
     if (mode === 'ai-audit') diffMode.value = 'ai-audit'
     else if (mode === 'knowledge') diffMode.value = 'knowledge'
-    else if (mode === 'standard') pipelineMode.value = 'standard'
+    else if (mode === 'standard' || hasApprovalParam(approval)) pipelineMode.value = 'standard'
     else if (mode === 'audits') bundleMode.value = 'audits'
     if (typeof service === 'string' && service) {
       reauditTarget.value = {
@@ -460,6 +480,8 @@ watch(
           :running-diff="runningDiff"
           :freezing-bundle="freezingBundle"
           :is-simulation-registry="isSimulationRegistry"
+          :capabilities-status="capabilitiesStatus"
+          :capabilities-error="capabilitiesError"
           :can-mutate-release="canMutateRelease"
           :can-freeze-qa-bundle="canFreezeQaBundle"
           @fill-example="fillExampleDiffDoc"
@@ -497,7 +519,7 @@ watch(
           </button>
         </div>
         <VisualPipelineBuilder v-if="pipelineMode === 'visual'" :app-id="selectedAppId" :focus-run-id="focusRunId" />
-        <StandardPipelinesPanel v-else />
+        <StandardPipelinesPanel v-else :focus-approval-id="focusApprovalId" />
       </div>
 
       <!-- TAB 5: PaaS / GitOps Delivery -->

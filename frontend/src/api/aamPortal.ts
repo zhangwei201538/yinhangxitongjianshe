@@ -66,6 +66,7 @@ export interface AamMfaStatus {
   username: string
   enrolled: boolean
   confirmed: boolean
+  rotation_pending?: boolean
   created_at: string | null
   confirmed_at: string | null
 }
@@ -97,7 +98,8 @@ export interface AamSigningKeyItem {
 }
 
 export interface AamSessionItem {
-  session_id: string
+  id: number
+  session_ref: string
   subject: string
   username: string
   display_name: string
@@ -153,10 +155,6 @@ export function updateAamClient(clientId: string, payload: Partial<AamOidcClient
   return api.put<AamOidcClientItem>(`/aam/clients/${encodeURIComponent(clientId)}`, payload)
 }
 
-export function deleteAamClient(clientId: string) {
-  return api.del<{ ok: boolean }>(`/aam/clients/${encodeURIComponent(clientId)}`)
-}
-
 export function listAamRbac() {
   return api.get<{ enforced?: boolean; enforcement_note?: string; items: AamRbacItem[] }>('/aam/rbac')
 }
@@ -188,15 +186,18 @@ export function listAamSessions() {
   return api.get<{ items: AamSessionItem[] }>('/aam/sessions')
 }
 
-export function revokeAamSession(sessionId: string) {
-  return api.post<{ ok: boolean; session_id: string; status: string }>(
-    `/aam/sessions/${encodeURIComponent(sessionId)}/revoke`,
+export function revokeAamSession(sessionPk: number) {
+  return api.post<{ ok: boolean; id: number; session_ref: string; status: string }>(
+    `/aam/sessions/${sessionPk}/revoke`,
     {},
   )
 }
 
 export function issueAamTestToken(payload: { client_id: string; username: string; role: string; ttl_minutes: number }) {
-  return api.post<{ access_token: string; session_id: string; expires_in: number }>('/aam/tokens/test-issue', payload)
+  return api.post<{ access_token: string; id: number; session_ref: string; expires_in: number }>(
+    '/aam/tokens/test-issue',
+    payload,
+  )
 }
 
 export function listAamAudit(status?: string) {
@@ -212,12 +213,15 @@ export function getAamMfaStatus() {
   return api.get<AamMfaStatus>('/aam/mfa/status')
 }
 
-export function enrollAamMfa() {
-  return api.post<{ username: string; secret: string; otpauth_uri: string }>('/aam/mfa/enroll', {})
+export function enrollAamMfa(payload?: { current_password?: string; current_otp?: string }) {
+  return api.post<{ username: string; secret: string; otpauth_uri: string; rotation_pending?: boolean }>(
+    '/aam/mfa/enroll',
+    payload || {},
+  )
 }
 
 export function verifyAamMfa(code: string) {
-  return api.post<{ ok: boolean; confirmed_at: string }>('/aam/mfa/verify', { code })
+  return api.post<{ ok: boolean; confirmed_at: string; rotated?: boolean }>('/aam/mfa/verify', { code })
 }
 
 export function resetAamMfa(payload: { current_password?: string; username?: string }) {
@@ -260,25 +264,6 @@ export interface DualControlApproveResult {
   expires_at: string | null
 }
 
-export interface DualControlVerifyResult {
-  valid: boolean
-  consumed: boolean
-  error?: string
-  detail?: string
-  challenge_id?: string
-  action?: string
-  resource_id?: string
-  requester?: string
-  approver?: string
-  change_request_id?: string
-  mfa_verified?: boolean
-}
-
-export function listDualControlChallenges(status?: string) {
-  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
-  return api.get<{ items: DualControlChallengeItem[] }>(`/aam/dual-control/challenges${qs}`)
-}
-
 export function createDualControlChallenge(payload: {
   action: string
   resource_id: string
@@ -301,16 +286,6 @@ export function approveDualControlChallenge(payload: {
   token_ttl_seconds?: number
 }) {
   return api.post<DualControlApproveResult>('/aam/dual-control/approve', payload)
-}
-
-export function verifyDualControlToken(payload: {
-  approval_token: string
-  action?: string
-  resource_id?: string
-  requester?: string
-  executor?: string
-}) {
-  return api.post<DualControlVerifyResult>('/aam/dual-control/verify', payload)
 }
 
 export interface AamTriadRoleItem {

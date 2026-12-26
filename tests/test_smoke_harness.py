@@ -21,7 +21,7 @@ def _load_smoke():
     return module
 
 
-def _make_fake_stack():
+def _make_fake_stack(*, itsm_root_status: int = 200):
     state = {"states": {}, "codes": {}, "revoked": set(), "refresh": {}, "aam_active": True}
     key_by_host = {
         "aam.localhost:8181": "aam",
@@ -29,6 +29,7 @@ def _make_fake_stack():
         "audit.localhost:8183": "audit",
         "infra.localhost:8184": "infra",
         "obs.localhost:8185": "obs",
+        "itsm.localhost:8186": "itsm",
     }
     origins = {k: f"http://{h}" for h, k in key_by_host.items()}
     client_to_key = {
@@ -36,6 +37,7 @@ def _make_fake_stack():
         "bank-release-audit": "audit",
         "bank-infra-ops": "infra",
         "bank-observability-collab": "obs",
+        "bank-itsm-service-hub": "itsm",
     }
     user = {"id": 7, "username": "aam_admin_hash", "full_name": "系统管理员", "role": "admin", "is_active": True}
 
@@ -84,10 +86,13 @@ def _make_fake_stack():
                         "audit": "bank-release-audit",
                         "infra": "bank-infra-ops",
                         "obs": "bank-observability-collab",
+                        "itsm": "bank-itsm-service-hub",
                     }[key],
                 },
             )
         if path == "/":
+            if key == "itsm" and itsm_root_status != 200:
+                return json_resp(itsm_root_status, {"detail": "ITSM frontend dist missing"})
             return httpx.Response(
                 200,
                 headers={"content-type": "text/html; charset=utf-8"},
@@ -107,7 +112,7 @@ def _make_fake_stack():
             if auth == expected and f"access-{key}" not in state["revoked"]:
                 return json_resp(200, user)
             return json_resp(401, {"detail": "未认证"})
-        if path in ("/api/v1/infra/overview", "/api/v1/obs/overview"):
+        if path in ("/api/v1/infra/overview", "/api/v1/obs/overview", "/api/v1/itsm/inbox"):
             auth = request.headers.get("authorization", "")
             return json_resp(200 if auth == f"Bearer access-{key}" else 401, {"ok": True})
         if path == "/api/v1/auth/aam/login":
@@ -118,6 +123,7 @@ def _make_fake_stack():
                 "audit": "bank-release-audit",
                 "infra": "bank-infra-ops",
                 "obs": "bank-observability-collab",
+                "itsm": "bank-itsm-service-hub",
             }[key]
             state["states"][state_value] = {"key": key, "client_id": client_id}
             redirect_uri = f"{origin}/api/v1/auth/aam/callback"
@@ -222,7 +228,7 @@ def _make_fake_stack():
     return handler
 
 
-def test_smoke_script_full_password_sso_flow_passes_against_contract_mock(monkeypatch):
+def test_smoke_script_full_password_sso_flow_passes_against_contract_mock(monkeypatch, capsys):
     smoke = _load_smoke()
     real_client = httpx.Client
     handler = _make_fake_stack()
@@ -241,3 +247,58 @@ def test_smoke_script_full_password_sso_flow_passes_against_contract_mock(monkey
     )
     code = smoke.run(args)
     assert code == 0
+    output = capsys.readouterr().out
+    assert "6 个已交付子系统首页资源引用互不相同" in output
+    assert "0 项延后" in output
+
+
+def test_smoke_defers_only_missing_itsm_spa_and_still_checks_itsm_backend(monkeypatch, capsys):
+    smoke = _load_smoke()
+    real_client = httpx.Client
+    handler = _make_fake_stack(itsm_root_status=503)
+    monkeypatch.setattr(
+        smoke.httpx,
+        "Client",
+        lambda **kw: real_client(
+            transport=httpx.MockTransport(handler),
+            timeout=kw.get("timeout"),
+            follow_redirects=kw.get("follow_redirects", False),
+            trust_env=kw.get("trust_env", False),
+        ),
+    )
+    args = argparse.Namespace(
+        local=True, gateway="", port_base=8181, admin_user="admin", admin_pass="admin123", auto_approve=False
+    )
+    assert smoke.run(args) == 0
+    output = capsys.readouterr().out
+    assert "[PASS] health http://itsm.localhost:8186/health" in output
+    assert "[itsm] /auth/config 强制 AAM 且禁用本地口令" in output
+    assert "[itsm] 业务接口 /api/v1/itsm/inbox 携带 token 可访问" in output
+    assert "[DEFERRED] 独立首页 http://itsm.localhost:8186/" in output
+    assert "[PASS] 独立首页 http://itsm.localhost:8186/" not in output
+    assert "5 个已交付子系统首页资源引用互不相同" in output
+    assert "1 项延后（已披露）" in output
+    assert "[FAIL]" not in output
+
+
+def test_smoke_only_allows_deferral_for_itsm_503_not_for_broken_spa(monkeypatch, capsys):
+    smoke = _load_smoke()
+    real_client = httpx.Client
+    handler = _make_fake_stack(itsm_root_status=404)
+    monkeypatch.setattr(
+        smoke.httpx,
+        "Client",
+        lambda **kw: real_client(
+            transport=httpx.MockTransport(handler),
+            timeout=kw.get("timeout"),
+            follow_redirects=kw.get("follow_redirects", False),
+            trust_env=kw.get("trust_env", False),
+        ),
+    )
+    args = argparse.Namespace(
+        local=True, gateway="", port_base=8181, admin_user="admin", admin_pass="admin123", auto_approve=False
+    )
+    assert smoke.run(args) == 1
+    output = capsys.readouterr().out
+    assert "[FAIL] 独立首页 http://itsm.localhost:8186/" in output
+    assert "[DEFERRED] 独立首页 http://itsm.localhost:8186/" not in output

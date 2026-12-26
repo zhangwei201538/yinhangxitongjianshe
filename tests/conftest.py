@@ -6,9 +6,11 @@ at a temporary directory instead of the real `data/ops_center.db`.
 
 Never point tests at the production database: it contains encrypted credentials.
 """
+
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -44,6 +46,13 @@ def _cleanup() -> None:
 atexit.register(_cleanup)
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "shared_database: explicit integration scenario that opts out of the per-test isolated database",
+    )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def seed_legacy_demo_fixtures():
     """Explicit test fixture for suites that exercise the legacy demo dataset.
@@ -66,6 +75,106 @@ def seed_legacy_demo_fixtures():
     finally:
         db.close()
         settings.SEED_DEMO = previous_seed
+
+
+def _fresh_sqlite_engine(target: Path):
+    """Create an empty per-test SQLite engine with production PRAGMAs."""
+    from sqlalchemy import create_engine, event
+
+    url = f"sqlite:///{target.as_posix()}"
+    engine = create_engine(url, connect_args={"check_same_thread": False}, pool_pre_ping=True)
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            # The Windows sandbox can deny SQLite's on-disk temporary files for
+            # large flush/cascade operations; keep test temporaries in memory.
+            cursor.execute("PRAGMA temp_store=MEMORY")
+        finally:
+            cursor.close()
+
+    return engine
+
+
+@pytest.fixture(autouse=True)
+def _transactional_database(request, monkeypatch, tmp_path):
+    """Build a fresh migrated/seeded DB per test; integration opts into sharing.
+
+    SQLite tests get a real engine and real commits, not a long outer
+    transaction.  This supports nested BEGIN/COMMIT sequences used by alert
+    outbox processing and application lifespan migrations. The database is
+    disposed after the test, so no committed row can leak into the next test.
+    """
+    if request.node.get_closest_marker("shared_database") is not None:
+        yield
+        return
+
+    import backend.core.database as database
+
+    original_session_local = database.SessionLocal
+    original_config = dict(original_session_local.kw)
+    original_engine = database.engine
+    original_settings_url = database.settings.DATABASE_URL
+    original_environment_url = os.environ["OPS_DATABASE_URL"]
+    if database.is_sqlite:
+        isolated_engine = _fresh_sqlite_engine(tmp_path / "isolated.db")
+        connection = None
+        outer_transaction = None
+        monkeypatch.setenv("OPS_DATABASE_URL", str(isolated_engine.url))
+        monkeypatch.setattr(database.settings, "DATABASE_URL", str(isolated_engine.url))
+    else:
+        # OPS_TEST_DATABASE_URL is an explicit external integration setting.
+        # Keep using SAVEPOINT-capable transactions there instead of creating
+        # or dropping databases on the configured server.
+        isolated_engine = original_engine
+        connection = original_engine.connect()
+        outer_transaction = connection.begin()
+
+    database.SessionLocal.configure(bind=isolated_engine, join_transaction_mode="conditional_savepoint")
+    patched_engine_references: list[tuple[object, str]] = []
+    for module in tuple(sys.modules.values()):
+        if module is None:
+            continue
+        for name, value in tuple(vars(module).items()):
+            if value is original_engine:
+                monkeypatch.setattr(module, name, isolated_engine)
+                patched_engine_references.append((module, name))
+    try:
+        if isolated_engine is not original_engine:
+            from backend.services.seed_service import seed_initial_data
+
+            previous_seed = database.settings.SEED_DEMO
+            try:
+                database.init_db()
+                database.settings.SEED_DEMO = True
+                db = database.SessionLocal()
+                try:
+                    seed_initial_data(db)
+                finally:
+                    db.close()
+            finally:
+                database.settings.SEED_DEMO = previous_seed
+        yield
+    finally:
+        for module, name in patched_engine_references:
+            setattr(module, name, original_engine)
+        if outer_transaction is not None and outer_transaction.is_active:
+            outer_transaction.rollback()
+        restore_config = dict(original_config)
+        restore_config.setdefault("join_transaction_mode", "conditional_savepoint")
+        if database.SessionLocal is not original_session_local:
+            monkeypatch.setattr(database, "SessionLocal", original_session_local)
+        database.SessionLocal.configure(**restore_config)
+        if connection is not None:
+            connection.close()
+        if isolated_engine is not original_engine:
+            database.settings.DATABASE_URL = original_settings_url
+            os.environ["OPS_DATABASE_URL"] = original_environment_url
+            isolated_engine.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +201,7 @@ def _reset_aggregate_login_limit():
 
 
 @pytest.fixture(autouse=True)
-def _preserve_demo_operator_state():
+def _preserve_demo_operator_state(_transactional_database):
     """Keep the legacy demo operator usable across order-dependent suites.
 
     The shared session test DB is seeded once with the demo fixture (sre_ops

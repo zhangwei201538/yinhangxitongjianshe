@@ -417,7 +417,7 @@ async def websocket_ssh_terminal(websocket: WebSocket, asset_id: int):
 
 
 # ---------------------------------------------------------------------------
-# D-41: Web SFTP list/download/upload
+# Web SFTP list/download/upload
 # ---------------------------------------------------------------------------
 
 

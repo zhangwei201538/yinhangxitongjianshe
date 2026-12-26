@@ -19,7 +19,13 @@ from backend.models.bank_platform import Application, PipelineRun, VisualPipelin
 from backend.models.models import User
 from backend.services.audit_service import record_audit
 from backend.services.executors import build_runtime_context
-from backend.services.pipeline.support import logger
+from backend.services.pipeline.support import (
+    PipelineLeaseUnavailable,
+    assert_live_lease,
+    logger,
+    memory_lease_allowed,
+    run_link_path,
+)
 
 _RUN_POOL_LOCK = threading.Lock()
 _RUN_EXECUTOR: Optional[ThreadPoolExecutor] = None
@@ -33,7 +39,9 @@ def get_pipeline_lease_manager() -> LeaseManager:
     with _RUN_POOL_LOCK:
         if _PIPELINE_LEASE_MANAGER is None:
             _PIPELINE_LEASE_MANAGER = LeaseManager(
-                namespace="aether:pipeline", owner=f"{socket.gethostname()}:{os.getpid()}"
+                namespace="aether:pipeline",
+                owner=f"{socket.gethostname()}:{os.getpid()}",
+                allow_memory=memory_lease_allowed(),
             )
         return _PIPELINE_LEASE_MANAGER
 
@@ -100,6 +108,11 @@ class PipelineLeaseGuard:
 
     def start(self) -> None:
         if not self._valid or self.lease is None or self._thread is not None:
+            return
+        if self.lease.backend == "memory" and not memory_lease_allowed():
+            with self._state_lock:
+                self._valid = False
+            logger.error("[PIPELINE] 非显式单进程开发模式禁用内存租约 run_id=%s", self.run_id)
             return
         # Confirm ownership before the first side effect by rotating to a fresh fencing token.
         # This matters for a lease inherited from a scheduler: the message may have waited in
@@ -216,7 +229,7 @@ def shutdown_pipeline_executor(wait: bool = True) -> None:
         executor = _RUN_EXECUTOR
         _RUN_EXECUTOR = None
     if executor is not None:
-        executor.shutdown(wait=wait, cancel_futures=False)
+        executor.shutdown(wait=wait, cancel_futures=True)
 
 
 def dispatch_pipeline_run(
@@ -282,7 +295,32 @@ def _run_in_background(
 
     guard = lease_guard or PipelineLeaseGuard(run_id, lease=_lease_from_payload(lease_payload))
     if not guard.acquired:
-        logger.info("[PIPELINE] 运行租约由其他 Worker 持有，跳过重复执行 run_id=%s", run_id)
+        if guard.manager.last_error:
+            db = SessionLocal()
+            try:
+                run = db.query(PipelineRun).filter(PipelineRun.id == run_id, PipelineRun.status == "running").first()
+                if run is not None and run.execution_mode == "live":
+                    facade.notify_users(
+                        db,
+                        user_ids=[run.submitted_by],
+                        title=f"流水线等待恢复：运行 #{run.id}",
+                        content="Redis 执行租约获取失败；未执行 live 副作用，恢复后可续跑。",
+                        link_path=run_link_path(run.id),
+                    )
+                    record_audit(
+                        db,
+                        username="system",
+                        module="PIPELINE",
+                        action="pipeline_lease_unavailable",
+                        target=f"app:{run.app_id}/run:{run.id}",
+                        detail=f"initial lease acquire failed: {guard.manager.last_error}",
+                        status="failed",
+                        app_id=run.app_id,
+                    )
+                    db.commit()
+            finally:
+                db.close()
+        logger.info("[PIPELINE] 运行租约由其他 Worker 持有或共享后端不可用，跳过执行 run_id=%s", run_id)
         if slot_reserved:
             release_run_slot()
         return
@@ -297,6 +335,28 @@ def _run_in_background(
     try:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
         if run is None or run.status != "running":
+            return
+        try:
+            assert_live_lease(run, guard)
+        except PipelineLeaseUnavailable:
+            facade.notify_users(
+                db,
+                user_ids=[run.submitted_by],
+                title=f"流水线等待恢复：运行 #{run.id}",
+                content="共享 Redis 执行租约不可用；未执行 live 副作用，恢复后将从未完成项续跑。",
+                link_path=run_link_path(run.id),
+            )
+            record_audit(
+                db,
+                username="system",
+                module="PIPELINE",
+                action="pipeline_lease_unavailable",
+                target=f"app:{run.app_id}/run:{run.id}",
+                detail="Redis lease unavailable; live side effects refused and run left recoverable",
+                status="failed",
+                app_id=run.app_id,
+            )
+            db.commit()
             return
         actor_obj = db.query(User).filter(User.id == actor_id).first()
         pipeline = db.query(VisualPipeline).filter(VisualPipeline.id == run.pipeline_id).first()
@@ -314,6 +374,8 @@ def _run_in_background(
     except HTTPException as exc:
         # A step refused the release; the run is already on record as failed with its reason.
         logger.warning("流水线运行失败 run_id=%s: %s", run_id, exc.detail)
+    except PipelineLeaseUnavailable:
+        logger.warning("流水线等待共享租约恢复 run_id=%s", run_id)
     except Exception as exc:  # noqa: BLE001
         logger.error("流水线后台执行异常 run_id=%s: %s", run_id, exc, exc_info=True)
         _fail_run_in_fresh_session(run_id, actor_id, exc)

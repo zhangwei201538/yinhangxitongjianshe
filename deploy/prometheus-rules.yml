@@ -1,6 +1,4 @@
-# D-51 minimal self-monitoring rules. A Prometheus rule evaluation without an
-# Alertmanager only records ALERTS series; paging still goes through the
-# scheduler self-check and opted-in platform_alerts notification channels.
+# Delivery uses the scheduler's verified notification-channel dispatcher.
 groups:
   - name: aether-platform-self-monitoring
     rules:
@@ -15,7 +13,7 @@ groups:
           description: "Prometheus cannot scrape {{ $labels.instance }} (job={{ $labels.job }})."
 
       - alert: AetherPlatformSelfcheckFailed
-        expr: aether_platform_selfcheck_up == 0
+        expr: aether_platform_selfcheck_up == 0 or absent(aether_platform_selfcheck_up)
         for: 10m
         labels:
           severity: warning
@@ -45,11 +43,29 @@ groups:
           description: "The latest platform self-check did not verify the audit hash chain or has not run yet."
 
       - alert: AetherBackupStale
-        expr: aether_backup_age_seconds > 90000
+        expr: aether_backup_age_seconds > 90000 or absent(aether_backup_age_seconds) or aether_backup_marker_present == 0
         for: 5m
         labels:
           severity: critical
           component: backup
         annotations:
-          summary: "Aether production backup is older than 25 hours"
-          description: "Seconds since the last successful paired DB+uploads backup: {{ $value }} (threshold 90000s / 25h)."
+          summary: "Aether production recovery set is older than 25 hours"
+          description: "Seconds since the last successful full DB+volume recovery set: {{ $value }} (threshold 90000s / 25h)."
+
+      - alert: AetherPlatformSelfcheckStale
+        expr: aether_platform_selfcheck_age_seconds > 7200 or absent(aether_platform_selfcheck_age_seconds)
+        for: 5m
+        labels:
+          severity: critical
+          component: scheduler
+        annotations:
+          summary: "Aether scheduler self-check is stale or absent"
+
+      - alert: AetherSchedulerLoopUnhealthy
+        expr: aether_scheduler_loop_up == 0 or absent(aether_scheduler_loop_up)
+        for: 1m
+        labels:
+          severity: critical
+          component: scheduler
+        annotations:
+          summary: "Aether scheduler has no recent successful monitor iteration"

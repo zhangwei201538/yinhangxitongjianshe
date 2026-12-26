@@ -1,4 +1,4 @@
-"""Request/response schemas for the D-52 secrets ledger API (contract C1).
+"""Request/response schemas for the secrets-ledger API.
 
 Every inbound model uses ``extra="forbid"`` so typos and unknown fields are rejected with 422.
 Response models whitelist the C1 fields and never include secret material or the stored PEM.

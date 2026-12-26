@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getAccessToken } from '@/api/client'
+import { api } from '@/api/client'
 
 const props = defineProps<{
   src: string
@@ -25,19 +25,10 @@ async function resolveImage(): Promise<void> {
   const raw = (props.src || '').trim()
   if (!raw) return
 
-  // Fetch authenticated internal wiki/app image attachments via Bearer header.
+  // Fetch authenticated internal wiki/app image attachments via refresh-aware API client.
   if (raw.startsWith('/api/')) {
     try {
-      const token = getAccessToken()
-      const res = await fetch(raw, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        credentials: 'same-origin',
-      })
-      if (!res.ok) {
-        loadError.value = true
-        return
-      }
-      const blob = await res.blob()
+      const blob = await api.fetchBlob(raw)
       objectUrl = URL.createObjectURL(blob)
       resolvedSrc.value = objectUrl
     } catch {

@@ -28,20 +28,10 @@ def test_batch_dispatch_uses_celery_when_enabled(monkeypatch):
     assert calls == [4242]
 
 
-def test_batch_dispatch_falls_back_to_pool_when_celery_delay_fails(monkeypatch):
+def test_batch_dispatch_fails_closed_when_celery_delay_fails(monkeypatch):
     from backend.core.config import settings
     from backend.services import batch_service
     from backend.tasks import celery_app as module
-
-    class FakeFuture:
-        pass
-
-    submitted = []
-
-    class FakeExecutor:
-        def submit(self, fn, *args):
-            submitted.append((fn, args))
-            return FakeFuture()
 
     monkeypatch.setattr(settings, "USE_CELERY", True)
 
@@ -49,7 +39,9 @@ def test_batch_dispatch_falls_back_to_pool_when_celery_delay_fails(monkeypatch):
         raise RuntimeError("broker down")
 
     monkeypatch.setattr(module.run_batch_job_task, "delay", boom)
-    monkeypatch.setattr(batch_service, "_get_job_executor", lambda: FakeExecutor())
-    result = batch_service.dispatch_batch_job(4243, slot_reserved=True)
-    assert result == "async_pool"
-    assert submitted and submitted[0][1] == (4243,)
+    def forbidden_pool(*args, **kwargs):
+        raise AssertionError("broker failure must not enter the local pool")
+
+    monkeypatch.setattr(batch_service, "_get_job_executor", forbidden_pool)
+    with pytest.raises(batch_service.BatchDispatchError, match="broker down"):
+        batch_service.dispatch_batch_job(4243, slot_reserved=True)

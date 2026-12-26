@@ -1,7 +1,6 @@
 # 银行研发运维一体化平台统一前端设计规范（UI Design v3.0）
 
-- **设计系统代号**：Bank Ledger Pro v3.0（银行企业级金融控制台）
-- **OpenDesign 本地项目**：`bank-unified-ops-platform`（项目名：`银行研发运维一体化平台`，`conversationId`: `7684ae4d-8f45-4e57-b891-1d2b3039a9e6`）
+- **适用范围**：AAM 身份认证、应用研发交付、发布审核合规、基础设施运维、可观测性与协同五大子系统前端控制台
 - **前端样式落地**：
   - [tokens.css](../frontend/src/styles/tokens.css)
   - [main.css](../frontend/src/styles/main.css)

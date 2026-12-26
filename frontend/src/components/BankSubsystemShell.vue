@@ -83,12 +83,7 @@ onMounted(() => {
 
 const displayName = computed(() => auth.user?.full_name || auth.user?.username || '行员')
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
-const roleLabel = computed(() => {
-  const r = auth.user?.role || 'viewer'
-  if (r === 'admin') return '安全/平台管理员'
-  if (r === 'operator') return '运维/质量岗'
-  return '只读观察员'
-})
+const roleLabel = computed(() => auth.roleLabel)
 
 async function handleSwitcherNavigate(item: { key: SubsystemKey; contextUrl: string }, event: MouseEvent) {
   if (activeSubsystem.value === item.key) return
@@ -205,7 +200,7 @@ function goAamSsoLogin() {
           :display-name="displayName"
           :user-initial="userInitial"
           :username="auth.user?.username || 'guest'"
-          :role="auth.user?.role || 'viewer'"
+          :role="auth.normalizedRole || 'unknown'"
           :role-label="roleLabel"
           :show-aam-login="auth.aamEnabled && activeSubsystem !== 'aam'"
           @aam-login="goAamSsoLogin"

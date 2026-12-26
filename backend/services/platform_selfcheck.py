@@ -30,6 +30,7 @@ logger = logging.getLogger("aether.platform_selfcheck")
 SELFCHECK_STATE_FILENAME = "platform_selfcheck_state.json"
 BACKUP_STATE_FILENAME = "backup_state.json"
 BACKUP_MAX_AGE_SECONDS = 25 * 3600
+SELFCHECK_STALE_MULTIPLIER = 2
 _WRITE_LOCK = threading.Lock()
 
 PROBE_LABELS = {
@@ -403,7 +404,11 @@ def render_platform_selfcheck_metrics(now: Optional[datetime] = None) -> list[st
     current = _as_naive_utc(now) if now is not None else utc_now()
     state = read_selfcheck_state() or {}
     probes = state.get("probes") if isinstance(state.get("probes"), dict) else {}
-    up = 1 if state.get("ok") is True else 0
+    checked_at = _parse_utc(state.get("checked_at"))
+    stale_after = max(120, int(settings.PLATFORM_SELFCHECK_INTERVAL_SECONDS) * SELFCHECK_STALE_MULTIPLIER)
+    state_age = (current - checked_at).total_seconds() if checked_at is not None else None
+    fresh = state_age is not None and 0 <= state_age <= stale_after
+    up = 1 if state.get("ok") is True and fresh else 0
     audit_probe = probes.get("audit_chain") if isinstance(probes.get("audit_chain"), dict) else {}
     audit_ok = 1 if audit_probe.get("status") == "ok" else 0
     lines = _metric_lines(
@@ -415,6 +420,11 @@ def render_platform_selfcheck_metrics(now: Optional[datetime] = None) -> list[st
         "aether_audit_chain_ok",
         "Latest platform self-check audit hash chain verification result",
         [f"aether_audit_chain_ok {audit_ok}"],
+    )
+    lines += _metric_lines(
+        "aether_platform_selfcheck_age_seconds",
+        "Age of the latest scheduler self-check snapshot (absent when no valid snapshot exists)",
+        [f"aether_platform_selfcheck_age_seconds {state_age:.3f}"] if state_age is not None else [],
     )
     try:
         snapshot = disk_usage_snapshot()
@@ -442,5 +452,32 @@ def render_platform_selfcheck_metrics(now: Optional[datetime] = None) -> list[st
         "aether_backup_age_seconds",
         "Seconds since the last successful paired database+uploads backup (absent until a valid marker exists)",
         backup_samples,
+    )
+    backup_ok = backup.get("status") in {"ok", "failed"} and "age_seconds" in backup
+    lines += _metric_lines(
+        "aether_backup_marker_present",
+        "Whether a valid backup marker with a successful recovery-set timestamp exists",
+        [f"aether_backup_marker_present {1 if backup_ok else 0}"],
+    )
+    heartbeat_path = Path(settings.UPLOAD_DIR) / "scheduler_health.json"
+    scheduler_up = 0
+    scheduler_failures = 0
+    try:
+        heartbeat = json.loads(heartbeat_path.read_text(encoding="utf-8"))
+        heartbeat_age = current.timestamp() - float(heartbeat["last_success_at"])
+        scheduler_failures = int(heartbeat["consecutive_failures"])
+        max_age = max(15, int(settings.COLLECT_INTERVAL_SECONDS) * 3)
+        scheduler_up = int(0 <= heartbeat_age <= max_age and scheduler_failures < 3)
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        pass
+    lines += _metric_lines(
+        "aether_scheduler_loop_up",
+        "Recent scheduler iteration success and bounded consecutive failures",
+        [f"aether_scheduler_loop_up {scheduler_up}"],
+    )
+    lines += _metric_lines(
+        "aether_scheduler_consecutive_failures",
+        "Consecutive scheduler monitor iteration failures",
+        [f"aether_scheduler_consecutive_failures {scheduler_failures}"],
     )
     return lines

@@ -81,7 +81,7 @@ class ChangeApproval(Base):
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now)
 
-    # D-46 model gate convention: relationship annotations are list-shaped Mapped[...]
+    # Relationship annotations use the list-shaped SQLAlchemy Mapped convention.
     # strings even for this many-to-one back-reference; changing it breaks the snapshot.
     change: Mapped[list[ChangeRequest]] = relationship("ChangeRequest", back_populates="approvals")
 

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import ChartPanel from '@/components/ChartPanel.vue'
-import { fetchTopologyImpact, type TopologyImpactLink, type TopologyImpactNode } from '@/api/round3Subsystems'
+import { fetchTopologyImpact, type TopologyImpactLink, type TopologyImpactNode } from '@/api/topology'
+import { escapeHtml } from '@/utils/escapeHtml'
 import type { EChartsOption } from 'echarts'
 
 const CATEGORY_ORDER = ['application', 'middleware', 'host', 'cluster'] as const
@@ -59,7 +60,22 @@ const chartOption = computed<EChartsOption>(() => {
   const legendNames = activeCategories.value.map(categoryLabel)
   const indexMap = categoryIndexMap.value
   return {
-    tooltip: { trigger: 'item' },
+    tooltip: {
+      trigger: 'item',
+      formatter: (params: unknown) => {
+        const p = params as {
+          dataType?: string
+          name?: unknown
+          data?: { name?: unknown; source?: unknown; target?: unknown; categoryLabel?: unknown }
+        }
+        if (p.dataType === 'edge' && p.data) {
+          return `${escapeHtml(p.data.source)} → ${escapeHtml(p.data.target)}`
+        }
+        const label = p.data?.name ?? p.name ?? ''
+        const cat = p.data?.categoryLabel ? `（${escapeHtml(p.data.categoryLabel)}）` : ''
+        return `<b>${escapeHtml(label)}</b>${cat}`
+      },
+    },
     legend: [{ data: legendNames }],
     series: [
       {
@@ -74,6 +90,7 @@ const chartOption = computed<EChartsOption>(() => {
           id: n.id,
           name: n.name,
           category: indexMap[n.category] ?? 0,
+          categoryLabel: categoryLabel(n.category),
           symbolSize: impactedSet.has(n.id) || n.id === focusNodeId.value ? 34 : 24,
           itemStyle: impactedSet.has(n.id) ? { borderColor: '#b91c1c', borderWidth: 3 } : undefined,
         })),
@@ -118,7 +135,7 @@ onMounted(() => {
         受影响上游业务线：<strong>{{ impactedLines.join('、') }}</strong>
       </div>
       <div class="topo-chart-box">
-        <ChartPanel :option="chartOption" height="360px" />
+        <ChartPanel :option="chartOption" height-class="h-96" />
       </div>
     </template>
   </section>

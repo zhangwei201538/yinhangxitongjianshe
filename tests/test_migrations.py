@@ -1,7 +1,33 @@
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
 from sqlalchemy import create_engine, text
 
 from backend.core import migrations
 from backend.core.migrations import add_column_if_missing, column_exists, run_migrations
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_concurrent_process_initialization_is_serialized(tmp_path):
+    database = tmp_path / "init-race.db"
+    env = {
+        **os.environ,
+        "OPS_DATABASE_URL": f"sqlite:///{database.as_posix()}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    command = [sys.executable, "-c", "from backend.core.database import init_db; init_db()"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: subprocess.run(command, cwd=ROOT, env=env, capture_output=True), range(2)))
+    assert [result.returncode for result in results] == [0, 0], [
+        (result.stdout, result.stderr) for result in results
+    ]
+    engine = create_engine(f"sqlite:///{database.as_posix()}")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT MAX(version) FROM schema_migrations")).scalar_one() == 39
 
 
 def _engine():
@@ -23,8 +49,8 @@ def test_migrations_apply_once_and_are_idempotent():
     _prepare(eng)
     first = run_migrations(eng)
     assert first == [v for v, _, _ in migrations.MIGRATIONS]
-    assert first[-1] == 34
-    assert len(first) == 34
+    assert first[-1] == 39
+    assert len(first) == 39
     assert run_migrations(eng) == []  # nothing pending the second time
     with eng.connect() as c:
         idx = {r[0] for r in c.execute(text("SELECT name FROM sqlite_master WHERE type='index'"))}
@@ -52,8 +78,22 @@ def test_release_audit_scope_migrations_copy_legacy_rows():
                 "new_item_key VARCHAR(256), new_item_value TEXT, new_status VARCHAR(32), changed_at DATETIME)"
             )
         )
-        c.execute(text("CREATE TABLE release_audit_env_assets (id INTEGER PRIMARY KEY, category VARCHAR(32), service_name VARCHAR(128), release_date VARCHAR(10), item_key VARCHAR(256), item_value TEXT, status VARCHAR(32), updated_at DATETIME)"))
-        c.execute(text("CREATE TABLE release_audit_env_history (id INTEGER PRIMARY KEY, asset_id INTEGER, old_category VARCHAR(32), old_service_name VARCHAR(128), old_release_date VARCHAR(10), old_item_key VARCHAR(256), old_item_value TEXT, old_status VARCHAR(32), new_category VARCHAR(32), new_service_name VARCHAR(128), new_release_date VARCHAR(10), new_item_key VARCHAR(256), new_item_value TEXT, new_status VARCHAR(32), changed_at DATETIME)"))
+        c.execute(
+            text(
+                "CREATE TABLE release_audit_env_assets (id INTEGER PRIMARY KEY, category VARCHAR(32), "
+                "service_name VARCHAR(128), release_date VARCHAR(10), item_key VARCHAR(256), "
+                "item_value TEXT, status VARCHAR(32), updated_at DATETIME)"
+            )
+        )
+        c.execute(
+            text(
+                "CREATE TABLE release_audit_env_history (id INTEGER PRIMARY KEY, asset_id INTEGER, "
+                "old_category VARCHAR(32), old_service_name VARCHAR(128), old_release_date VARCHAR(10), "
+                "old_item_key VARCHAR(256), old_item_value TEXT, old_status VARCHAR(32), "
+                "new_category VARCHAR(32), new_service_name VARCHAR(128), new_release_date VARCHAR(10), "
+                "new_item_key VARCHAR(256), new_item_value TEXT, new_status VARCHAR(32), changed_at DATETIME)"
+            )
+        )
         c.execute(text("CREATE TABLE release_audit_pipelines (id INTEGER PRIMARY KEY, commit_id VARCHAR(64))"))
         c.execute(text("CREATE TABLE release_audit_runs (id INTEGER PRIMARY KEY, service_name VARCHAR(128))"))
         c.execute(
@@ -106,7 +146,7 @@ def test_v32_aam_governance_tables_are_created_when_missing():
 
     applied = run_migrations(eng)
     # A database already at v31 now receives the complete pending suffix.
-    assert applied == [32, 33, 34]
+    assert applied == [32, 33, 34, 35, 36, 37, 38, 39]
 
     with eng.connect() as c:
         inspector = migrations.inspect(c)
@@ -180,8 +220,8 @@ def test_schema_and_migrations_compile_for_postgresql():
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.schema import CreateTable
 
-    from backend.core.database import Base
     import backend.models.models  # noqa: F401 - populate metadata
+    from backend.core.database import Base
 
     dialect = postgresql.dialect()
     ddl = "\n".join(str(CreateTable(table).compile(dialect=dialect)) for table in Base.metadata.sorted_tables)
@@ -222,3 +262,43 @@ def test_change_freeze_window_migration_is_idempotent():
     # Re-running the step on an already-migrated schema is a no-op.
     with eng.begin() as c:
         migrations._m024_change_freeze_windows(c)
+
+
+def test_v38_v39_create_all_stage_a_tables_empty_and_idempotently():
+    eng = _engine()
+    _prepare(eng)
+    applied = run_migrations(eng)
+    assert 38 in applied and 39 in applied and applied[-1] == 39
+    expected = set(migrations._STAGE_A_V38_TABLES) | set(migrations._STAGE_A_V39_TABLES)
+    assert len(expected) == 27
+    with eng.connect() as c:
+        inspector = migrations.inspect(c)
+        present = set(inspector.get_table_names())
+        assert expected <= present
+        # No demo/business rows are fabricated by a schema migration.
+        for table in expected:
+            assert c.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar() == 0
+    # Re-executing both migration callables on existing tables is a no-op.
+    with eng.begin() as c:
+        migrations._m038_stage_a_shared_foundation(c)
+        migrations._m039_itsm_mvp(c)
+    assert run_migrations(eng) == []
+
+
+def test_stage_a_v38_v39_chain_applies_after_partial_upgrade():
+    """A database stopped at v36 receives 38 then 39; no v37 owned by this line."""
+    eng = _engine()
+    _prepare(eng)
+    with eng.begin() as c:
+        migrations._apply_pending(c)
+        c.execute(text("DELETE FROM schema_migrations WHERE version IN (38, 39)"))
+        for table in migrations._STAGE_A_V39_TABLES:
+            c.execute(text(f"DROP TABLE {table}"))
+        for table in migrations._STAGE_A_V38_TABLES:
+            c.execute(text(f"DROP TABLE {table}"))
+    applied = run_migrations(eng)
+    assert applied == [38, 39]
+    with eng.connect() as c:
+        present = set(migrations.inspect(c).get_table_names())
+        assert set(migrations._STAGE_A_V38_TABLES) <= present
+        assert set(migrations._STAGE_A_V39_TABLES) <= present

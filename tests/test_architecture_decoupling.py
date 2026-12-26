@@ -13,6 +13,7 @@ from backend.core.database import SessionLocal
 from backend.core.leases import LeaseManager
 from backend.core.state_store import MemoryStateStore
 from backend.dev_release_hub.main import app as dev_app
+from backend.itsm_hub.main import app as itsm_app
 from backend.main import app as main_app
 from backend.models.bank_platform import AlertCollaboration, Application, PipelineRun, VisualPipeline
 from backend.models.models import AlertRule, AuditLog, User
@@ -41,7 +42,7 @@ def test_dev_release_only_exposes_readonly_wiki_collab_and_release_audit_routes(
             ),
         ):
             response = client.post(path, headers=headers, json=payload)
-            assert response.status_code in {404, 405}, (path, response.status_code, response.text)
+            assert response.status_code == 405, (path, response.status_code, response.text)
 
 
 def test_release_audit_hub_users_router_is_readonly_mapping():
@@ -55,9 +56,9 @@ def test_release_audit_hub_users_router_is_readonly_mapping():
             headers=headers,
             json={"username": "should_not_create", "password": "StrongPass-123!", "role": "admin"},
         )
-        assert created.status_code in {404, 405}
+        assert created.status_code == 405, created.text
         reset = client.post("/api/v1/users/1/reset-password", headers=headers, json={"new_password": "StrongPass-456!"})
-        assert reset.status_code in {404, 405}
+        assert reset.status_code == 405, reset.text
 
 
 class _Clock:
@@ -116,12 +117,19 @@ def test_correlation_id_flows_through_header_logs_outbound_and_audit_chain(monke
                 assert get_correlation_id() == "corr-e2e-12345"
                 assert correlation_headers()["X-Correlation-ID"] == "corr-e2e-12345"
 
-            admin = _login(client)
-            resp = client.post(
-                "/api/v1/itsm/incidents",
-                headers={**admin, "X-Correlation-ID": "corr-audit-9988"},
-                json={"title": f"关联追踪重大故障 {uuid.uuid4().hex[:6]}", "severity": "P2", "summary": "验证关联 ID"},
-            )
+            # ITSM authoritative writes moved to the sixth host; release-audit
+            # remains covered above for its read-only users mapping.
+            with TestClient(itsm_app) as audit_client:
+                admin = _login(audit_client)
+                resp = audit_client.post(
+                    "/api/v1/itsm/incidents",
+                    headers={**admin, "X-Correlation-ID": "corr-audit-9988"},
+                    json={
+                        "title": f"关联追踪重大故障 {uuid.uuid4().hex[:6]}",
+                        "severity": "P2",
+                        "summary": "验证关联 ID",
+                    },
+                )
             assert resp.status_code == 201, resp.text
             assert resp.headers["X-Correlation-ID"] == "corr-audit-9988"
             db = SessionLocal()
@@ -137,9 +145,7 @@ def test_correlation_id_flows_through_header_logs_outbound_and_audit_chain(monke
                 from backend.services.audit_service import verify_audit_chain
 
                 chain = verify_audit_chain(db)
-                if not chain["ok"]:
-                    # Shared-suite tamper tests may intentionally leave older breaks; our new row must itself verify.
-                    assert row.id != chain["first_break_id"]
+                assert chain["ok"] is True, chain
             finally:
                 db.close()
             invalid = client.get("/health", headers={"X-Correlation-ID": "bad value with spaces!"})
@@ -178,7 +184,8 @@ def test_unified_alert_rule_and_incident_views_plus_bidirectional_sync():
         synced = sync_obs_rule_to_legacy(db, obs)
         assert synced.name == f"[OBS:{obs.code}] {obs.name}"
         assert synced.metric == "cpu_usage" and synced.threshold == 88
-        assert synced.channels_json == "[]" if hasattr(synced, "channels_json") else True
+        assert synced.channel_ids == "[]"
+        assert synced.target_group == "ALL"
         rule_view = list_unified_alert_rules(db)
         assert any(r["source"] == "legacy" and r["name"] == legacy.name for r in rule_view)
         assert any(r["source"] == "obs" and r["code"] == obs.code for r in rule_view)
@@ -255,7 +262,10 @@ def test_pipeline_lease_protects_live_worker_and_expired_run_is_reclaimed(monkey
     finally:
         db.close()
 
-    manager = pipeline_service.get_pipeline_lease_manager()
+    # This simulation recovery unit test explicitly opts into an in-memory
+    # single-process lease. Production/live managers remain fail-closed.
+    manager = LeaseManager(store=MemoryStateStore(), namespace=f"pipeline-recovery-{suffix}")
+    monkeypatch.setattr(pipeline_service, "get_pipeline_lease_manager", lambda: manager)
     name = pipeline_service.pipeline_lease_name(run_id)
     live = manager.acquire(name, owner="worker-live", ttl_seconds=30)
     assert live is not None

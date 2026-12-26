@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.time_utils import utc_now
-from backend.models.bank_platform import Application, AppPermission, Notification
+from backend.models.bank_platform import Application, AppPermission, Notification, PipelineRun
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -22,6 +22,32 @@ UNFINISHED_STEP_STATUSES = {"pending", "waiting", "running"}
 
 # These steps produce the image records a run is built on; without them a run needs an existing one.
 IMAGE_PRODUCING_STEP_TYPES = {"push_dev_image", "promote_image"}
+
+
+class PipelineLeaseUnavailable(RuntimeError):
+    """Shared execution ownership was lost; keep the run recoverable."""
+
+
+def memory_lease_allowed() -> bool:
+    return bool(
+        settings.ALLOW_MEMORY_LEASE
+        and settings.ENVIRONMENT in {"development", "test"}
+        and not settings.USE_CELERY
+        and not settings.REDIS_URL
+    )
+
+
+def assert_live_lease(run: PipelineRun, guard: object | None) -> None:
+    if run.execution_mode != "live":
+        return
+    lease = getattr(guard, "lease", None)
+    if (
+        guard is None
+        or not getattr(guard, "is_valid", False)
+        or lease is None
+        or getattr(lease, "backend", "memory") != "redis"
+    ):
+        raise PipelineLeaseUnavailable(f"run {run.id} requires a valid Redis execution lease")
 
 
 def pipeline_live_enabled() -> bool:

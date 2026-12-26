@@ -9,9 +9,8 @@ fi
 umask 077
 printf '%s' "$OPS_METRICS_TOKEN" > /tmp/metrics_token
 
-# D-51: fail fast if the mounted platform rule file is missing. prometheus.yml
-# references the same path, and docker-compose mounts deploy/prometheus-rules.yml
-# read-only alongside this entrypoint and the main configuration.
+# Fail fast if the mounted platform rule file is missing. The main config
+# references the same path, so an absent mount cannot look healthy.
 rules_file="${PROMETHEUS_RULES_FILE:-/etc/prometheus/prometheus-rules.yml}"
 if [ ! -r "$rules_file" ]; then
   echo "Prometheus rule file is missing or unreadable: $rules_file" >&2

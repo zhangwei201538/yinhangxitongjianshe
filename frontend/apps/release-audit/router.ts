@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw, type RouterHistory } from 'vue-router'
 import { installBusinessSsoGuard } from '@/appBootstrap'
-import type { Role } from '@/api/types'
+import type { RoleRequirement } from '@/api/types'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -13,13 +13,13 @@ export const routes: RouteRecordRaw[] = [
     path: '/audit',
     name: 'release-audit-logs',
     component: () => import('@/views/subsystems/ReleaseAuditSubsystemView.vue'),
-    meta: { label: '全局审计日志', minRole: 'operator' as Role },
+    meta: { label: '全局审计日志', minRole: 'auditor' as RoleRequirement },
   },
   {
     path: '/settings',
     name: 'release-audit-settings',
     component: () => import('@/views/subsystems/ReleaseAuditSubsystemView.vue'),
-    meta: { label: '发布审核设置', minRole: 'admin' as Role },
+    meta: { label: '发布审核设置', minRole: 'admin' as RoleRequirement },
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]

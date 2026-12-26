@@ -112,6 +112,8 @@ class StandardPipelineIn(BaseModel):
 class PipelineDeployIn(BaseModel):
     application: str = Field(..., max_length=128)
     release_date: str = Field(..., max_length=10)
+    version: str = Field("", max_length=128)
+    image_digest: str = Field("", max_length=160)
     note: str = Field("", max_length=2000)
 
 
@@ -138,6 +140,8 @@ class FreezeWindowIn(BaseModel):
 class BatchDeployIn(BaseModel):
     application: str = Field(..., max_length=128)
     release_date: str = Field(..., max_length=10)
+    version: str = Field("", max_length=128)
+    image_digest: str = Field("", max_length=160)
     environment: str = Field(..., max_length=24)
     asset_ids: list[int] = Field(default_factory=list, max_length=200)
     hostnames: list[str] = Field(default_factory=list, max_length=200)
@@ -472,6 +476,8 @@ def deploy_standard_pipeline(
             pipeline_id,
             application=req.application,
             release_date=req.release_date,
+            version=req.version,
+            image_digest=req.image_digest,
             note=req.note,
         )
     except DeliveryNotFoundError as exc:
@@ -707,6 +713,8 @@ def create_batch_deployment(
             environment=req.environment,
             asset_ids=req.asset_ids,
             hostnames=req.hostnames,
+            version=req.version,
+            image_digest=req.image_digest,
             note=req.note,
         )
     except ApprovalRequiredError as exc:

@@ -158,6 +158,55 @@ def test_postgresql_pg_dump_wrapper_keeps_password_out_of_argv(tmp_path, monkeyp
     assert captured["kwargs"]["env"]["PGPASSWORD"] == "p@ss"
 
 
+@pytest.mark.parametrize("failure_kind", ("exit", "timeout"))
+def test_pg_dump_partial_failure_preserves_previous_backup_and_cleans_temp(
+    tmp_path, monkeypatch, failure_kind
+):
+    destination = tmp_path / "pg.dump"
+    destination.write_bytes(b"known-good-backup")
+
+    def fake_run(cmd, **kwargs):
+        output = Path(cmd[cmd.index("--file") + 1])
+        output.write_bytes(b"PGDMP-partial")
+        if failure_kind == "timeout":
+            raise backup_db.subprocess.TimeoutExpired(cmd=cmd, timeout=3600)
+        raise backup_db.subprocess.CalledProcessError(returncode=1, cmd=cmd, stderr="injected")
+
+    monkeypatch.setattr(backup_db.subprocess, "run", fake_run)
+    with pytest.raises(BackupError):
+        backup_postgresql(
+            "postgresql+psycopg://dbuser:secret@db.internal:5432/aether_ops",
+            destination,
+            overwrite=True,
+        )
+    assert destination.read_bytes() == b"known-good-backup"
+    artifacts = [
+        path for path in tmp_path.iterdir()
+        if path.name == destination.name or path.name.startswith(f".{destination.name}.")
+    ]
+    assert artifacts == [destination]
+
+
+def test_pg_verify_rejects_loopback_alias_before_any_subprocess(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(backup_db.subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(
+        backup_db,
+        "_postgres_identity",
+        lambda url: ("cluster-42", "aether_ops"),
+    )
+    source = "postgresql+psycopg://dbuser:secret@localhost:5432/aether_ops"
+    alias = "postgresql+psycopg://dbuser:secret@127.0.0.1:5432/aether_ops"
+    with pytest.raises(BackupError, match="不得指向源数据库"):
+        backup_database(
+            source_url=source,
+            verify_url=alias,
+            output_path=tmp_path / "pg.dump",
+            verify=True,
+        )
+    assert calls == []
+
+
 def test_siem_adapter_redacts_and_rejects_ssrf_targets(monkeypatch):
     row = SimpleNamespace(
         id=9,

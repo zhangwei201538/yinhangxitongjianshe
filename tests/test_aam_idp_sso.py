@@ -171,9 +171,65 @@ def test_auto_approve_is_ignored_unless_dev_flag_enabled(client, monkeypatch):
     off = client.get("/oauth/authorize", params=params, headers=HTML)
     assert off.status_code == 200 and off.headers["content-type"].startswith("text/html")
 
+
+def test_auto_approve_restricted_to_loopback_and_dedicated_test_client(monkeypatch):
+    monkeypatch.setattr(settings, "SEED_DEMO", True)
     monkeypatch.setattr(settings, "AAM_DEV_AUTO_APPROVE", True)
-    on = client.get("/oauth/authorize", params=params, headers=HTML)
-    assert on.status_code == 302 and "code=" in on.headers["location"]
+    test_client_id = "aam-dev-test-client"
+
+    with TestClient(aam_app, follow_redirects=False, client=("127.0.0.1", 50000)) as loopback_client:
+        login = loopback_client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
+        assert login.status_code == 200
+        admin_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        reg = loopback_client.post(
+            "/api/v1/aam/clients",
+            headers=admin_h,
+            json={
+                "client_id": test_client_id,
+                "client_name": "Dedicated Auto-Approve Test Client",
+                "app_code": "TEST-AUTO",
+                "client_secret": "auto-test-secret-123",
+                "redirect_uris": [CALLBACK],
+                "require_pkce": True,
+            },
+        )
+        assert reg.status_code in (201, 409)
+        loopback_client.cookies.clear()
+
+        # 1. Loopback + dedicated test client -> allowed
+        ok = loopback_client.get(
+            "/oauth/authorize",
+            params=_params(test_client_id, auto_approve="true", username="chenyu.cs"),
+            headers=HTML,
+        )
+        assert ok.status_code == 302 and "code=" in ok.headers["location"]
+
+        # 2. Loopback + ordinary subsystem client -> rejected 403
+        wrong_client = loopback_client.get(
+            "/oauth/authorize",
+            params=_params("bank-dev-release-hub", auto_approve="true", username="chenyu.cs"),
+            headers=HTML,
+        )
+        assert wrong_client.status_code == 403, wrong_client.text
+        assert "code=" not in wrong_client.headers.get("location", "")
+
+        # 3. Loopback peer carrying non-loopback X-Forwarded-For -> rejected 403
+        proxied = loopback_client.get(
+            "/oauth/authorize",
+            params=_params(test_client_id, auto_approve="true", username="chenyu.cs"),
+            headers={**HTML, "X-Forwarded-For": "203.0.113.42"},
+        )
+        assert proxied.status_code == 403, proxied.text
+
+    # 4. Non-loopback peer IP + dedicated test client -> rejected 403 even with flag enabled
+    with TestClient(aam_app, follow_redirects=False, client=("10.24.18.99", 50000)) as remote_client:
+        remote_resp = remote_client.get(
+            "/oauth/authorize",
+            params=_params(test_client_id, auto_approve="true", username="chenyu.cs"),
+            headers=HTML,
+        )
+        assert remote_resp.status_code == 403, remote_resp.text
+        assert "code=" not in remote_resp.headers.get("location", "")
 
 
 def test_production_refuses_dev_auto_approve(monkeypatch):

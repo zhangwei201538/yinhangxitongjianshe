@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PROD = ROOT / "deploy" / "prod"
 
 
-def test_prod_manifest_files_are_complete_and_generated_artifacts_absent():
+def test_prod_manifest_files_are_complete_and_generated_artifacts_absent(tmp_path):
     required = {
         "render_standalone_prod.py",
         "Caddyfile.template",
@@ -36,11 +36,15 @@ def test_prod_manifest_files_are_complete_and_generated_artifacts_absent():
     assert not list(PROD.glob("*.tar.gz"))
     template = (PROD / "Caddyfile.template").read_text(encoding="utf-8")
     assert "{{SUBDOMAIN}}" in template
-    assert template.count("reverse_proxy 127.0.0.1:818") == 5
+    assert template.count("reverse_proxy 127.0.0.1:818") == 6
     assert "redir https://aam.{{SUBDOMAIN}}{uri} permanent" in template
     for script in required:
         if script.endswith(".py"):
-            py_compile.compile(str(PROD / script), doraise=True)
+            py_compile.compile(
+                str(PROD / script),
+                cfile=str(tmp_path / f"{script}.pyc"),
+                doraise=True,
+            )
             text = (PROD / script).read_text(encoding="utf-8")
             for forbidden in ("154.217.234.188", "xiaolizi.zgywz.top"):
                 assert forbidden not in text, (script, forbidden)
@@ -80,8 +84,7 @@ def test_render_prod_adds_jwks_loopback_ports_secret_placeholders_and_caddy(tmp_
     assert "aether-api" not in services
     assert "aether-api" not in result["compose_text"]
     assert services["scheduler"]["depends_on"] == {
-        "db": {"condition": "service_healthy"},
-        "redis": {"condition": "service_healthy"},
+        "data-init": {"condition": "service_completed_successfully"},
     }
     for name, service in services.items():
         depends = service.get("depends_on") or {}
@@ -92,15 +95,27 @@ def test_render_prod_adds_jwks_loopback_ports_secret_placeholders_and_caddy(tmp_
         ("release-audit", 8183),
         ("infra-ops", 8184),
         ("obs-collab", 8185),
+        ("itsm-hub", 8186),
     ):
         assert services[name]["ports"] == [f"127.0.0.1:{port}:8000"]
         assert services[name]["environment"]["OPS_ENV"] == "production"
         assert services[name]["environment"]["OPS_SEED_DEMO"] == "false"
-    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = services[name]["environment"]
         assert env["OPS_AAM_JWKS_URL"] == "http://aam-portal:8000/.well-known/jwks.json"
         assert ":?set " in env["OPS_AAM_CLIENT_SECRET"]
         assert env["OPS_AAM_AUTHORIZATION_URL"] == "https://aam.example.invalid/oauth/authorize"
+    itsm = services["itsm-hub"]
+    assert itsm["environment"]["OPS_FRONTEND_DIST"] == "/app/frontend/itsm"
+    assert itsm["environment"]["OPS_AAM_CLIENT_ID"] == "bank-itsm-service-hub"
+    assert itsm["environment"]["OPS_AAM_CLIENT_SECRET"] == (
+        "${ITSM_AAM_CLIENT_SECRET:?set ITSM_AAM_CLIENT_SECRET in .env}"
+    )
+    assert itsm["environment"]["OPS_AAM_REDIRECT_URI"] == "https://itsm.example.invalid/api/v1/auth/aam/callback"
+    assert itsm["build"]["args"]["VITE_ITSM_URL"] == "https://itsm.example.invalid"
+    sync_env = services["aam-clients-sync"]["environment"]
+    assert sync_env["ITSM_AAM_CLIENT_SECRET"] == "${ITSM_AAM_CLIENT_SECRET:?set ITSM_AAM_CLIENT_SECRET in .env}"
+    assert sync_env["ITSM_AAM_REDIRECT_URI"] == "https://itsm.example.invalid/api/v1/auth/aam/callback"
     for old in ("dev-hub-secret-2026", "release-audit-secret-2026", "infra-ops-secret-2026", "obs-collab-secret-2026"):
         assert old not in result["compose_text"]
     assert services["aam-portal"]["environment"]["OPS_AAM_DEV_AUTO_APPROVE"] == "${OPS_AAM_DEV_AUTO_APPROVE:-false}"
@@ -112,7 +127,7 @@ def test_render_prod_retires_monolith_by_default_and_keeps_explicit_escape(tmp_p
 
     default_doc = mod.render_compose_dict(source, "example.invalid")
     assert "aether-api" not in default_doc["services"]
-    for name in ("scheduler", "prometheus", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("scheduler", "prometheus", "dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         assert "aether-api" not in (default_doc["services"][name].get("depends_on") or {}), name
     # The renderer must not mutate its input document or the checked-in base compose.
     assert "aether-api" in source["services"]
@@ -126,10 +141,13 @@ def test_render_prod_retires_monolith_by_default_and_keeps_explicit_escape(tmp_p
     assert api["environment"]["OPS_SEED_DEMO"] == "false"
     assert api["environment"]["OPS_CORS_ORIGINS"] == (
         "https://aam.example.invalid,https://dev.example.invalid,https://audit.example.invalid,"
-        "https://infra.example.invalid,https://obs.example.invalid"
+        "https://infra.example.invalid,https://obs.example.invalid,https://itsm.example.invalid"
     )
-    assert api["environment"]["OPS_FORWARDED_ALLOW_IPS"] == "127.0.0.1,172.30.0.0/16"
-    assert escaped["services"]["scheduler"]["depends_on"] == {"aether-api": {"condition": "service_healthy"}}
+    assert api["environment"]["OPS_FORWARDED_ALLOW_IPS"] == "127.0.0.1,172.30.0.1"
+    assert escaped["services"]["scheduler"]["depends_on"] == {
+        "aether-api": {"condition": "service_healthy"},
+        "data-init": {"condition": "service_completed_successfully"},
+    }
 
     default_out = tmp_path / "cli-default"
     assert mod.main(["--domain", "example.invalid", "--sha", "CLI", "--out", str(default_out)]) == 0
@@ -177,6 +195,7 @@ def test_render_prod_dependency_graph_strips_monolith_edges_in_dict_and_list_for
     assert doc["services"]["scheduler"]["depends_on"] == {
         "db": {"condition": "service_healthy"},
         "redis": {"condition": "service_healthy"},
+        "data-init": {"condition": "service_completed_successfully"},
     }
     assert "depends_on" not in doc["services"]["worker-list"]
     assert doc["services"]["worker-mixed"]["depends_on"] == ["db"]
@@ -186,7 +205,7 @@ def test_render_prod_injects_shared_redis_and_https_issuer_for_all_subsystems(tm
     mod = _load_script("deploy/prod/render_standalone_prod.py")
     result = mod.render(ROOT / "docker-compose.yml", tmp_path, "bank.example.invalid", "ISSUER", write=False)
     services = result["services"]
-    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = services[name]["environment"]
         assert env["OPS_REDIS_URL"] == (
             "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/2"

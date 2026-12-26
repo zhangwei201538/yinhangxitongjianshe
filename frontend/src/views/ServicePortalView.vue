@@ -8,7 +8,7 @@ import {
   type PortalMaintenanceWindow,
   type PortalServiceHealth,
   type PortalServiceRequestItem,
-} from '@/api/round3Subsystems'
+} from '@/api/servicePortal'
 import { useFormDraft } from '@/composables/useFormDraft'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -25,10 +25,15 @@ const requestNotice = ref('')
 const submitting = ref(false)
 
 const formDefaults = {
+  request_type: 'environment' as 'environment' | 'permission' | 'release_window',
+  application_code: '',
+  environment: 'preprod',
+  permission_name: '',
+  planned_start: '',
+  planned_end: '',
+  priority: 'medium' as 'low' | 'medium' | 'high',
   title: '',
-  request_type: 'env',
-  product_line: '',
-  detail: '',
+  reason: '',
 }
 const form = reactive({ ...formDefaults })
 const { restored: draftRestored, clearDraft } = useFormDraft({
@@ -40,17 +45,28 @@ const { restored: draftRestored, clearDraft } = useFormDraft({
 })
 
 function healthClass(status: string): string {
-  if (status === 'healthy') return 'is-ok'
-  if (status === 'degraded') return 'is-warn'
-  if (status === 'outage') return 'is-bad'
+  if (status === 'green') return 'is-ok'
+  if (status === 'yellow') return 'is-warn'
+  if (status === 'red') return 'is-bad'
   return 'is-muted'
 }
 
-function healthLabel(status: string): string {
-  if (status === 'healthy') return '正常'
-  if (status === 'degraded') return '降级'
-  if (status === 'outage') return '故障'
+function healthLabel(item: PortalServiceHealth): string {
+  if (item.health_label) return item.health_label
+  if (item.status === 'green') return '正常'
+  if (item.status === 'yellow') return '关注'
+  if (item.status === 'red') return '故障'
   return '待采集'
+}
+
+function requestStatusLabel(status: string): string {
+  const map: Record<string, string> = {
+    pending: '待处理',
+    in_progress: '处理中',
+    completed: '已完成',
+    rejected: '已驳回',
+  }
+  return map[status] || status
 }
 
 async function loadAll(): Promise<void> {
@@ -69,23 +85,42 @@ async function loadAll(): Promise<void> {
 }
 
 async function handleSubmit(): Promise<void> {
-  if (!form.title.trim() || !form.product_line.trim()) {
-    ui.notify('请填写申请标题和所属金融产品线', 'warning')
+  if (form.reason.trim().length < 2) {
+    ui.notify('请填写申请理由（至少 2 个字符）', 'warning')
     return
+  }
+  if (form.request_type === 'environment' && !form.environment.trim()) {
+    ui.notify('环境申请必须填写目标环境', 'warning')
+    return
+  }
+  if (form.request_type === 'permission' && !form.permission_name.trim()) {
+    ui.notify('权限申请必须填写目标权限名称', 'warning')
+    return
+  }
+  if (form.request_type === 'release_window') {
+    if (!form.environment.trim() || !form.planned_start.trim() || !form.planned_end.trim()) {
+      ui.notify('发布窗口申请必须填写目标环境与计划起止时间', 'warning')
+      return
+    }
   }
   submitting.value = true
   try {
     await submitPortalRequest({
-      title: form.title.trim(),
       request_type: form.request_type,
-      product_line: form.product_line.trim(),
-      detail: form.detail.trim(),
+      title: form.title.trim(),
+      reason: form.reason.trim(),
+      application_code: form.application_code.trim() || undefined,
+      environment: form.environment.trim() || undefined,
+      permission_name: form.request_type === 'permission' ? form.permission_name.trim() : undefined,
+      planned_start: form.request_type === 'release_window' ? form.planned_start.trim() : undefined,
+      planned_end: form.request_type === 'release_window' ? form.planned_end.trim() : undefined,
+      priority: form.priority,
     })
     clearDraft(true)
     ui.notify('自助服务申请已提交', 'success')
     await loadAll()
   } catch (err) {
-    ui.notify((err as Error).message || '自助服务接口暂未接入', 'error')
+    ui.notify((err as Error).message || '自助服务申请提交失败', 'error')
   } finally {
     submitting.value = false
   }
@@ -114,12 +149,20 @@ onMounted(() => {
         <article v-for="item in statusItems" :key="item.id" class="portal-card">
           <div class="portal-card-top">
             <strong class="portal-card-title">{{ item.service_name }}</strong>
-            <span class="portal-pill" :class="healthClass(item.status)">{{ healthLabel(item.status) }}</span>
+            <span class="portal-pill" :class="healthClass(item.status)">{{ healthLabel(item) }}</span>
           </div>
-          <div class="portal-card-meta">{{ item.product_line }}</div>
+          <div class="portal-card-meta">
+            {{ item.product_line }}
+            <span v-if="item.code"> · {{ item.code }}</span>
+            <span v-if="item.tier_label"> · {{ item.tier_label }}</span>
+          </div>
           <div class="portal-sla">
             30 天 SLA：
-            <strong>{{ typeof item.sla_30d_pct === 'number' ? `${item.sla_30d_pct.toFixed(3)}%` : '待采集' }}</strong>
+            <strong v-if="typeof item.sla_30d_pct === 'number'">{{ item.sla_30d_pct.toFixed(3) }}%</strong>
+            <strong v-else-if="typeof item.sla_target_pct === 'number'">
+              目标 {{ item.sla_target_pct }}%（{{ item.sla_reason || '实测待采集' }}）
+            </strong>
+            <strong v-else>{{ item.sla_reason || '待采集' }}</strong>
           </div>
           <p class="portal-desc">{{ item.summary || '暂无异常通告' }}</p>
         </article>
@@ -134,13 +177,17 @@ onMounted(() => {
         <ul v-else class="portal-list">
           <li v-for="mw in maintenance" :key="mw.id" class="portal-list-item">
             <div class="portal-item-title">{{ mw.title }}</div>
-            <div class="portal-item-sub">{{ mw.product_line }} · 影响级别：{{ mw.impact_level }}</div>
+            <div class="portal-item-sub">
+              渠道：{{ mw.affected_channels.join(' / ') || '未指定' }}
+              <span v-if="mw.affected_applications.length"> · 应用：{{ mw.affected_applications.join(', ') }}</span>
+              · 影响级别：{{ mw.impact_level }}
+            </div>
             <div class="portal-item-time">{{ mw.starts_at }} → {{ mw.ends_at }}</div>
           </li>
         </ul>
       </div>
 
-      <form class="portal-panel portal-form" @submit.prevent="handleSubmit">
+      <form class="portal-panel portal-form" data-testid="portal-req-form" @submit.prevent="handleSubmit">
         <h2>自助服务申请向导</h2>
         <div
           v-if="draftRestored"
@@ -154,24 +201,73 @@ onMounted(() => {
           </button>
         </div>
         <label class="portal-field">
-          <span>申请类型</span>
-          <select v-model="form.request_type">
-            <option value="env">测试/预发环境申请</option>
-            <option value="permission">访问权限申请</option>
-            <option value="release_window">生产发布窗口申请</option>
+          <span>申请类型 *</span>
+          <select v-model="form.request_type" data-testid="portal-req-type">
+            <option value="environment">环境申请 (environment)</option>
+            <option value="permission">访问权限申请 (permission)</option>
+            <option value="release_window">生产发布窗口申请 (release_window)</option>
           </select>
         </label>
         <label class="portal-field">
-          <span>金融产品线</span>
-          <input v-model="form.product_line" required placeholder="例如：手机银行 / 核心支付" />
+          <span>关联应用编号（选填）</span>
+          <input
+            v-model="form.application_code"
+            list="portal-app-codes"
+            placeholder="例如：CBS-CORE"
+            data-testid="portal-req-app-code"
+          />
+          <datalist id="portal-app-codes">
+            <option v-for="item in statusItems" :key="item.id" :value="item.code">{{ item.service_name }}</option>
+          </datalist>
+        </label>
+        <label class="portal-field">
+          <span>目标环境{{ form.request_type === 'permission' ? '（选填）' : ' *' }}</span>
+          <select v-model="form.environment" data-testid="portal-req-env">
+            <option value="dev">dev</option>
+            <option value="preprod">preprod</option>
+            <option value="prod">prod</option>
+          </select>
+        </label>
+        <label v-if="form.request_type === 'permission'" class="portal-field">
+          <span>申请权限名称 *</span>
+          <input
+            v-model="form.permission_name"
+            required
+            placeholder="例如：deploy:preprod / db:readonly"
+            data-testid="portal-req-permission"
+          />
+        </label>
+        <template v-if="form.request_type === 'release_window'">
+          <label class="portal-field">
+            <span>计划开始时间 *</span>
+            <input v-model="form.planned_start" type="datetime-local" required data-testid="portal-req-planned-start" />
+          </label>
+          <label class="portal-field">
+            <span>计划结束时间 *</span>
+            <input v-model="form.planned_end" type="datetime-local" required data-testid="portal-req-planned-end" />
+          </label>
+        </template>
+        <label class="portal-field">
+          <span>优先级</span>
+          <select v-model="form.priority" data-testid="portal-req-priority">
+            <option value="low">低 (low)</option>
+            <option value="medium">中 (medium)</option>
+            <option value="high">高 (high)</option>
+          </select>
         </label>
         <label class="portal-field">
           <span>申请标题</span>
-          <input v-model="form.title" required placeholder="简要描述申请事项" />
+          <input v-model="form.title" placeholder="简要描述申请事项（留空自动生成）" data-testid="portal-req-title" />
         </label>
         <label class="portal-field">
-          <span>详细说明</span>
-          <textarea v-model="form.detail" rows="3" placeholder="填写预期时间、范围与业务影响" />
+          <span>申请理由 *</span>
+          <textarea
+            v-model="form.reason"
+            rows="3"
+            required
+            placeholder="填写预期时间、范围与业务影响（至少 2 字）"
+            data-testid="portal-req-reason"
+          />
         </label>
         <button type="submit" class="bank-btn bank-btn-primary" :disabled="submitting">
           {{ submitting ? '提交中…' : '提交自助申请' }}
@@ -187,17 +283,26 @@ onMounted(() => {
         <div v-for="req in requests" :key="req.id" class="portal-tracker-card">
           <div class="portal-card-top">
             <strong>{{ req.title }}</strong>
-            <span class="portal-item-sub">{{ req.product_line }} · {{ req.status }}</span>
+            <span class="portal-item-sub">
+              <span v-if="req.request_no" class="mono">{{ req.request_no }} · </span>
+              {{ req.application_name || req.application_code || req.environment || req.request_type_label }}
+              <span v-if="req.requester"> · 申请人 {{ req.requester }}</span>
+              · {{ requestStatusLabel(req.status) }}
+            </span>
           </div>
           <ol class="portal-steps">
             <li
-              v-for="(st, idx) in req.stages"
-              :key="st"
+              v-for="node in req.progress"
+              :key="node.id"
               class="portal-step"
-              :class="{ 'is-done': idx < req.current_stage_index, 'is-current': idx === req.current_stage_index }"
+              :class="{
+                'is-done': node.status === 'completed',
+                'is-current': node.status === 'in_progress',
+                'is-rejected': node.status === 'rejected',
+              }"
             >
-              <span class="portal-step-dot">{{ idx + 1 }}</span>
-              <span class="portal-step-label">{{ st }}</span>
+              <span class="portal-step-dot">{{ node.sequence }}</span>
+              <span class="portal-step-label">{{ node.name }}</span>
             </li>
           </ol>
         </div>

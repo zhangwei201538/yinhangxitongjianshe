@@ -187,6 +187,10 @@ class Settings:
     CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
     CELERY_RESULT_BACKEND: str = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/1")
     USE_CELERY: bool = os.getenv("OPS_USE_CELERY", "false").lower() == "true"
+    ALLOW_MEMORY_LEASE: bool = _env_bool(
+        "OPS_ALLOW_MEMORY_LEASE",
+        os.getenv("OPS_ENV", "development").strip().lower() in {"development", "test"},
+    )
 
     # Shared ephemeral state (WS ticket single-use, login rate limiting, token revocation).
     # Empty -> per-process memory store + startup warning. Multi-worker deployments MUST set this.
@@ -280,11 +284,13 @@ class Settings:
         "http://audit.localhost",
         "http://infra.localhost",
         "http://obs.localhost",
+        "http://itsm.localhost",
         "http://aam.localhost:8181",
         "http://dev.localhost:8182",
         "http://audit.localhost:8183",
         "http://infra.localhost:8184",
         "http://obs.localhost:8185",
+        "http://itsm.localhost:8186",
     ]
 
     # Hardening
@@ -298,7 +304,7 @@ class Settings:
     # One-time opaque tickets for native browser downloads (compliance/package artifacts).
     DOWNLOAD_TICKET_SECONDS: int = _env_int("OPS_DOWNLOAD_TICKET_SECONDS", 60)
     MAX_BUNDLE_BYTES: int = _env_int("OPS_MAX_BUNDLE_BYTES", 512 * 1024 * 1024)
-    # D-41 SFTP upload guard: reject oversized transfers before streaming to disk.
+    # SFTP upload guard: reject oversized transfers before streaming to disk.
     SFTP_MAX_BYTES: int = _env_int("OPS_SFTP_MAX_BYTES", 50 * 1024 * 1024)
     # PAM: asciicast v2 Web SSH recordings (redacted before disk) and JIT grants.
     SSH_RECORDING_DIR: Path = Path(
@@ -320,12 +326,12 @@ class Settings:
     QA_MAX_HIGH_VULNERABILITIES: int = int(os.getenv("OPS_QA_MAX_HIGH_VULNERABILITIES", "0"))
     # Background pipeline execution leases: Redis when configured, local fallback otherwise.
     PIPELINE_LEASE_TTL_SECONDS: int = _env_int("OPS_PIPELINE_LEASE_TTL_SECONDS", 30)
-    # D-34: pipeline queue/executor sizing and Celery durability knobs. The thread-pool
+    # Pipeline queue/executor sizing and Celery durability knobs. The thread-pool
     # fallback uses these when Celery/Redis is not available; Celery workers ignore the
     # per-process slot counter and rely on the Redis lease instead.
     PIPELINE_MAX_QUEUED_RUNS: int = _env_int("OPS_PIPELINE_MAX_QUEUED_RUNS", 20)
     PIPELINE_MAX_CONCURRENT_RUNS: int = _env_int("OPS_PIPELINE_MAX_CONCURRENT_RUNS", 4)
-    # D-34: scheduler leader election (Redis lease with fencing token). Replicas that do
+    # Scheduler leader election (Redis lease with fencing token). Replicas that do
     # not hold the lease stay hot standby and keep their liveness heartbeat fresh.
     SCHEDULER_LEADER_NAMESPACE: str = "aether:scheduler"
     SCHEDULER_LEADER_NAME: str = os.getenv("OPS_SCHEDULER_LEADER_NAME", "leader").strip() or "leader"
@@ -380,7 +386,7 @@ class Settings:
     ]
     WEBHOOK_TIMEOUT_SECONDS: int = _env_int("OPS_WEBHOOK_TIMEOUT_SECONDS", 5)
     WEBHOOK_MAX_RESPONSE_BYTES: int = _env_int("OPS_WEBHOOK_MAX_RESPONSE_BYTES", 65536)
-    # D-55 SMS provider SPI: config validation requires both values; dispatch also
+    # SMS provider SPI: config validation requires both values; dispatch also
     # requires a real provider implementation to be registered (none is bundled).
     SMS_PROVIDER: str = os.getenv("OPS_SMS_PROVIDER", "").strip().lower()
     SMS_API_KEY: str = os.getenv("OPS_SMS_API_KEY", "").strip()
@@ -400,16 +406,16 @@ class Settings:
     ALERT_EVENT_RETENTION_DAYS: int = _env_int("OPS_ALERT_RETENTION_DAYS", 90, minimum=0)
     BATCH_RESULT_RETENTION_DAYS: int = _env_int("OPS_BATCH_RETENTION_DAYS", 90, minimum=0)
     RETENTION_EVERY_TICKS: int = _env_int("OPS_RETENTION_EVERY_TICKS", 60)
-    # D-56: bounded growth for actionable-inbox receipts and terminal PAM grants.
+    # Bounded growth for actionable-inbox receipts and terminal PAM grants.
     # 0 disables that policy; active grants are never deleted by retention.
     INBOX_RECEIPT_RETENTION_DAYS: int = _env_int("OPS_INBOX_RECEIPT_RETENTION_DAYS", 90, minimum=0)
     PAM_GRANT_RETENTION_DAYS: int = _env_int("OPS_PAM_GRANT_RETENTION_DAYS", 90, minimum=0)
-    # D-51: leader-only platform self-check cadence and data-filesystem warning watermark.
+    # Leader-only platform self-check cadence and data-filesystem warning watermark.
     PLATFORM_SELFCHECK_INTERVAL_SECONDS: int = _env_int("OPS_PLATFORM_SELFCHECK_INTERVAL_SECONDS", 3600)
     PLATFORM_DISK_WARN_PERCENT: float = _env_float_range(
         "OPS_PLATFORM_DISK_WARN_PERCENT", 85.0, minimum=1.0, maximum=100.0
     )
-    # D-52: leader-only T-30/T-7/T-1 expiry scan cadence (dedup makes hourly rescans cheap).
+    # Leader-only T-30/T-7/T-1 expiry scan cadence (dedup makes hourly rescans cheap).
     SECRET_EXPIRY_SCAN_INTERVAL_SECONDS: int = _env_int("OPS_SECRET_EXPIRY_SCAN_INTERVAL_SECONDS", 3600)
 
     def is_production(self) -> bool:
@@ -458,6 +464,8 @@ class Settings:
     GITEA_TOKEN: str = os.getenv("OPS_GITEA_TOKEN", "").strip()
     COOLIFY_URL: str = os.getenv("OPS_COOLIFY_URL", "").strip().rstrip("/")
     COOLIFY_TOKEN: str = os.getenv("OPS_COOLIFY_TOKEN", "").strip()
+    COOLIFY_DEPLOY_TIMEOUT_SECONDS: int = _env_int("OPS_COOLIFY_DEPLOY_TIMEOUT_SECONDS", 600)
+    COOLIFY_DEPLOY_POLL_SECONDS: int = _env_int("OPS_COOLIFY_DEPLOY_POLL_SECONDS", 5)
     TRAEFIK_API_URL: str = os.getenv("OPS_TRAEFIK_API_URL", "").strip().rstrip("/")
 
     def aam_active(self) -> bool:

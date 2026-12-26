@@ -14,14 +14,16 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.correlation import correlation_headers
 from backend.core.resilience import get_circuit_breaker
 from backend.core.time_utils import utc_iso_z, utc_now
-from backend.models.models import AlertEvent, AlertRule, NotificationChannel, ServerAsset
+from backend.models.models import AlertEvent, AlertRule, NotificationChannel, NotificationOutbox, ServerAsset
 from backend.schemas.schemas import ALERT_METRICS, ALERT_OPERATORS
+from backend.services import alert_delivery
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -35,6 +37,12 @@ _METRIC_ATTRS = {
 }
 
 _HTTP_CHANNEL_TYPES = ("dingtalk", "wecom", "webhook", "feishu")
+OUTBOX_MAX_ATTEMPTS = 3
+OUTBOX_RETRY_BASE_SECONDS = 5.0
+OUTBOX_RETRY_MAX_SECONDS = 300.0
+OUTBOX_CLAIM_TIMEOUT_SECONDS = 300.0
+OUTBOX_BATCH_SIZE = 200
+_ACTIVE_EVENT_STATUSES = ("firing", "acknowledged")
 
 
 @dataclass(frozen=True)
@@ -160,7 +168,7 @@ def _interpret_http_response(resp) -> Tuple[bool, str]:
 
 
 def _interpret_feishu_response(resp) -> Tuple[bool, str]:
-    """D-55/C3 Feishu contract: HTTP 2xx is success; non-2xx is failure."""
+    """Feishu contract: HTTP 2xx is success; non-2xx is failure."""
     status = resp.status_code
     if 200 <= status < 300:
         return True, f"HTTP {status}"
@@ -606,21 +614,71 @@ def _had_successful_trigger_dispatch(dispatch_status: str) -> bool:
 
 
 def _enabled_rule_channels(db: Session, rule: AlertRule) -> List[NotificationChannel]:
-    """规则绑定的、当前仍启用的通知渠道（停用渠道不发送）。"""
-    try:
-        raw_ids = json.loads(rule.channel_ids or "[]")
-    except Exception:
-        raw_ids = []
-    if not isinstance(raw_ids, list):
-        return []
-    ids = [int(cid) for cid in raw_ids if isinstance(cid, int)]
-    if not ids:
-        return []
-    return (
-        db.query(NotificationChannel)
-        .filter(NotificationChannel.id.in_(ids), NotificationChannel.enabled == True)  # noqa: E712
-        .order_by(NotificationChannel.id.asc())
-        .all()
+    """Resolve direct and routed channels immediately before creating delivery work."""
+    from backend.obs_collab.unified import effective_rule_channels
+
+    return effective_rule_channels(db, rule)
+
+
+def enqueue_event_notifications(
+    db: Session,
+    event: AlertEvent,
+    channels: Sequence[NotificationChannel],
+    *,
+    title: str,
+    message: str,
+    kind: str = "trigger",
+    now: Optional[datetime] = None,
+) -> int:
+    return alert_delivery.enqueue_event_notifications(
+        db,
+        event,
+        channels,
+        title=title,
+        message=message,
+        kind=kind,
+        now=now,
+        max_attempts=OUTBOX_MAX_ATTEMPTS,
+    )
+
+
+def close_alert_rule_events(
+    db: Session,
+    rule: AlertRule,
+    *,
+    reason: str,
+    now: Optional[datetime] = None,
+) -> int:
+    return alert_delivery.close_alert_rule_events(db, rule, reason=reason, now=now)
+
+
+def resolve_secret_expiry_events(
+    db: Session,
+    asset_id: int,
+    *,
+    reason: str,
+    now: Optional[datetime] = None,
+) -> int:
+    return alert_delivery.resolve_secret_expiry_events(db, asset_id, reason=reason, now=now)
+
+
+def _has_successful_trigger(db: Session, event: AlertEvent) -> bool:
+    return alert_delivery.has_successful_trigger(db, event)
+
+
+def refresh_event_delivery_status(db: Session, event: AlertEvent) -> None:
+    alert_delivery.refresh_event_delivery_status(db, event)
+
+
+def process_notification_outbox(db: Session, *, now: Optional[datetime] = None) -> List[dict]:
+    return alert_delivery.process_notification_outbox(
+        db,
+        dispatch=dispatch_notification,
+        now=now,
+        retry_base_seconds=OUTBOX_RETRY_BASE_SECONDS,
+        retry_max_seconds=OUTBOX_RETRY_MAX_SECONDS,
+        claim_timeout_seconds=OUTBOX_CLAIM_TIMEOUT_SECONDS,
+        batch_size=OUTBOX_BATCH_SIZE,
     )
 
 
@@ -681,24 +739,24 @@ def notify_alert_resolved(
     resolved_at: Optional[datetime] = None,
     current_value: Optional[float] = None,
     manual_by: Optional[str] = None,
+    process: bool = True,
 ) -> None:
-    """向规则绑定的启用渠道发送恢复通知，并追加 dispatch_status。
-
-    发送条件（全部满足）：
-      - 规则存在且 notify_on_resolve 开启；
-      - 该事件触发阶段至少有一个渠道成功（dispatch_status 含 `(OK)`）。
-    manual_by 非空表示人工关闭，正文会注明操作人。
-    恢复通知是旁路能力：任何异常只记日志并追加失败结果，绝不抛出，
-    因此不会影响调用方把事件改为 resolved 并提交。
-    """
+    """Persist idempotent recovery work while preserving the legacy display contract."""
     try:
         if rule is None and event.rule_id is not None:
             rule = db.query(AlertRule).filter(AlertRule.id == event.rule_id).first()
+        alert_delivery.cancel_event_outbox(db, event.id, kind="trigger", reason="事件已关闭，停止触发通知重试")
         if rule is None:
+            if process:
+                db.commit()
             return
         if not bool(getattr(rule, "notify_on_resolve", True)):
+            if process:
+                db.commit()
             return
-        if not _had_successful_trigger_dispatch(event.dispatch_status):
+        if not _has_successful_trigger(db, event):
+            if process:
+                db.commit()
             return
 
         resolved = resolved_at or event.resolved_at or utc_now()
@@ -718,23 +776,34 @@ def notify_alert_resolved(
             f"关闭方式: {origin}"
         )
 
-        summary: List[str] = []
-        for channel in _enabled_rule_channels(db, rule):
-            try:
-                ok, info = dispatch_notification(channel, title, message)
-            except Exception as exc:
-                logger.error(
-                    "恢复通知发送异常 channel=%s event=%s", channel.name, event.id, exc_info=True
-                )
-                ok, info = False, _safe_dispatch_error(exc)
-            summary.append(f"{channel.name}(OK)" if ok else f"{channel.name}(FAIL)[{info}]")
-
-        line = "恢复通知: " + (", ".join(summary) if summary else "无可用渠道（未绑定或已停用）")
-        existing = event.dispatch_status or ""
-        # 追加而非覆盖，保留触发阶段的 `已分发: ...` 原文，兼容现有展示与解析。
-        event.dispatch_status = f"{existing}；{line}" if existing else line
+        channels = _enabled_rule_channels(db, rule)
+        enqueue_event_notifications(
+            db,
+            event,
+            channels,
+            title=title,
+            message=message,
+            kind="resolved",
+            now=resolved,
+        )
+        existing_resolve = (
+            db.query(NotificationOutbox.id)
+            .filter(NotificationOutbox.event_id == event.id, NotificationOutbox.kind == "resolved")
+            .first()
+        )
+        if not channels and existing_resolve is None:
+            base = (event.dispatch_status or "").split("；恢复通知:", 1)[0]
+            line = "恢复通知: 无可用渠道（未绑定或已停用）"
+            event.dispatch_status = f"{base}；{line}" if base else line
+        if process:
+            db.commit()
+            process_notification_outbox(db, now=resolved)
     except Exception:
         logger.error("恢复通知处理失败 event=%s", getattr(event, "id", "?"), exc_info=True)
+        if process:
+            db.rollback()
+        else:
+            raise
 
 
 class _PinnedSMTP_SSL(smtplib.SMTP_SSL):
@@ -927,64 +996,128 @@ def dispatch_notification(channel: NotificationChannel, title: str, message: str
     )
 
 
+def evaluate_alert_rule_value(
+    db: Session,
+    rule: AlertRule,
+    value: float,
+    *,
+    hostname: str,
+    now: Optional[datetime] = None,
+) -> Tuple[Optional[AlertEvent], bool]:
+    """Evaluate a supplied value through the same event/outbox path as scheduler ticks."""
+    current = now or utc_now()
+    host = (hostname or "ALL")[:128]
+    firing = bool(rule.enabled) and _compare(float(value), rule.operator, rule.threshold)
+    active = (
+        db.query(AlertEvent)
+        .filter(
+            AlertEvent.rule_id == rule.id,
+            AlertEvent.asset_id.is_(None),
+            AlertEvent.hostname == host,
+            AlertEvent.status.in_(_ACTIVE_EVENT_STATUSES),
+        )
+        .all()
+    )
+    event = active[0] if active else None
+    if firing:
+        if event is None:
+            message = f"[{rule.severity.upper()}] {host} {rule.metric} 达到 {value:g} (阈值 {rule.operator} {rule.threshold:g})"
+            candidate = AlertEvent(
+                rule_id=rule.id,
+                rule_name=rule.name,
+                asset_id=None,
+                hostname=host,
+                severity=rule.severity,
+                metric=rule.metric,
+                current_value=round(float(value), 2),
+                threshold=rule.threshold,
+                message=message,
+                status="firing",
+                dispatch_status="",
+                fired_at=current,
+            )
+            try:
+                with db.begin_nested():
+                    db.add(candidate)
+                    db.flush()
+                event = candidate
+            except IntegrityError:
+                event = (
+                    db.query(AlertEvent)
+                    .filter(
+                        AlertEvent.rule_id == rule.id,
+                        AlertEvent.asset_id.is_(None),
+                        AlertEvent.hostname == host,
+                        AlertEvent.status.in_(_ACTIVE_EVENT_STATUSES),
+                    )
+                    .first()
+                )
+            if event is candidate:
+                enqueue_event_notifications(
+                    db,
+                    event,
+                    _enabled_rule_channels(db, rule),
+                    title=f"[{rule.severity.upper()}] {rule.name}",
+                    message=f"节点/目标: {host}\n指标: {rule.metric}={value:g} (阈值 {rule.operator} {rule.threshold:g})",
+                    now=current,
+                )
+        else:
+            event.current_value = round(float(value), 2)
+        db.commit()
+    else:
+        for item in active:
+            item.status = "resolved"
+            item.resolved_at = current
+            item.message = f"{item.message} [已自动恢复: {rule.metric}={value:g}]"
+        db.commit()
+        for item in active:
+            notify_alert_resolved(
+                db,
+                item,
+                rule=rule,
+                resolved_at=current,
+                current_value=value,
+                process=False,
+            )
+        db.commit()
+    process_notification_outbox(db, now=current)
+    return event, firing
+
+
 def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
-    """
-    Evaluate all enabled alert rules against current ServerAssets.
-    Supports:
-      - Threshold comparison
-      - Rule silencing (silenced_until)
-      - Denoise deduplication window (denoise_window_seconds)
-      - Multi-channel notification dispatch
-
-    Each rule is evaluated in isolation: a failing rule is rolled back, logged,
-    and reported in the returned `skipped_rules` list without affecting others.
-
-    Returns (new_events, skipped_rules).
-    """
+    """Evaluate canonical rules, persist events/work first, then drain due channel deliveries."""
     now = utc_now()
     rules = db.query(AlertRule).filter(AlertRule.enabled == True).all()  # noqa: E712
     assets = db.query(ServerAsset).all()
-    channels_map = {c.id: c for c in db.query(NotificationChannel).filter(NotificationChannel.enabled == True).all()}  # noqa: E712
-
     new_events: List[AlertEvent] = []
     skipped_rules: List[dict] = []
-
-    # Open (unresolved) events indexed by (rule_id, asset_id) for auto-resolution.
     open_events: dict = {}
-    for ev in db.query(AlertEvent).filter(AlertEvent.status.in_(["firing", "acknowledged"])).all():
+    for ev in db.query(AlertEvent).filter(AlertEvent.status.in_(_ACTIVE_EVENT_STATUSES)).all():
         open_events.setdefault((ev.rule_id, ev.asset_id), []).append(ev)
 
     for rule in rules:
+        rule_id = rule.id
+        rule_name = rule.name
         rule_events: List[AlertEvent] = []
         resolved_any = False
-        # 触发通知与恢复通知都在事务提交后执行，避免 HTTP/SMTP 阻塞持有数据库事务。
-        pending_triggers: List[Tuple[AlertEvent, AlertRule, list, ServerAsset, float]] = []
         pending_resolves: List[Tuple[AlertEvent, AlertRule, float]] = []
-        # Track auto-resolution pops so they can be restored if the rule fails.
         popped: List[Tuple[Tuple[int, int], List[AlertEvent]]] = []
+        rule_savepoint = None
         try:
-            # Check silence period
             if rule.silenced_until and rule.silenced_until > now:
                 continue
+            rule_savepoint = db.begin_nested()
+            from backend.obs_collab.unified import obs_rule_for_legacy
 
-            try:
-                ch_ids = json.loads(rule.channel_ids or "[]")
-            except Exception:
-                ch_ids = []
-            if not isinstance(ch_ids, list):
-                ch_ids = []
-
+            obs_rule = obs_rule_for_legacy(db, rule)
             for asset in assets:
                 if rule.target_group and rule.target_group != "ALL" and asset.group_name != rule.target_group:
                     continue
-
                 metric = rule.metric
                 if metric == "offline":
                     val = 1.0 if asset.status == "offline" else 0.0
                 else:
                     if asset.status in ("offline", "unknown"):
-                        # unknown（远程采集失败）时旧值不可信：既不触发也不自动恢复，
-                        # 直接跳过该资产，避免误报与误恢复。
                         _pending_breaches.pop((rule.id, asset.id), None)
                         continue
                     val = _read_metric(asset, metric)
@@ -992,7 +1125,6 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                 triggered = _compare(val, rule.operator, rule.threshold)
                 if not triggered:
                     _pending_breaches.pop((rule.id, asset.id), None)
-                    # Auto-resolve: condition cleared -> close any open event for this rule+asset.
                     key = (rule.id, asset.id)
                     evs = open_events.pop(key, [])
                     if evs:
@@ -1003,6 +1135,8 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                         ev.message = f"{ev.message} [已自动恢复: {rule.metric}={val:g}]"
                         pending_resolves.append((ev, rule, val))
                         resolved_any = True
+                    if evs and obs_rule is not None:
+                        obs_rule.state = "ok"
                     continue
 
                 for_seconds = int(getattr(rule, "for_seconds", 0) or 0)
@@ -1010,9 +1144,6 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                     first_seen = _pending_breaches.setdefault((rule.id, asset.id), now)
                     if (now - first_seen).total_seconds() < for_seconds:
                         continue
-
-                # State machine: while an event for (rule, asset) is still firing or
-                # acknowledged, never create a duplicate even if denoise_window_seconds expired.
                 if open_events.get((rule.id, asset.id)):
                     continue
 
@@ -1022,8 +1153,7 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                     if rule.metric == "offline"
                     else f"[{rule.severity.upper()}] {asset.hostname} {rule.metric} 达到 {val:.1f}{unit} (阈值 {rule.operator} {rule.threshold}{unit})"
                 )
-
-                event = AlertEvent(
+                candidate = AlertEvent(
                     rule_id=rule.id,
                     rule_name=rule.name,
                     asset_id=asset.id,
@@ -1034,70 +1164,72 @@ def evaluate_alert_rules(db: Session) -> Tuple[List[AlertEvent], List[dict]]:
                     threshold=rule.threshold,
                     message=msg,
                     status="firing",
-                    # 先占位提交，事务关闭后再执行外部通知并回写最终结果。
                     dispatch_status="",
                     fired_at=now,
                 )
-                db.add(event)
+                try:
+                    with db.begin_nested():
+                        db.add(candidate)
+                        db.flush()
+                except IntegrityError:
+                    existing = (
+                        db.query(AlertEvent)
+                        .filter(
+                            AlertEvent.rule_id == rule.id,
+                            AlertEvent.asset_id == asset.id,
+                            AlertEvent.status.in_(_ACTIVE_EVENT_STATUSES),
+                        )
+                        .first()
+                    )
+                    if existing is not None:
+                        open_events.setdefault((rule.id, asset.id), []).append(existing)
+                    continue
+                event = candidate
                 open_events.setdefault((rule.id, asset.id), []).append(event)
                 rule_events.append(event)
-                pending_triggers.append((event, rule, ch_ids, asset, val))
+                enqueue_event_notifications(
+                    db,
+                    event,
+                    _enabled_rule_channels(db, rule),
+                    title=f"[{rule.severity.upper()}] {rule.name}",
+                    message=(
+                        f"节点: {asset.hostname} ({asset.ip})\n"
+                        f"指标: {rule.metric}={val} (阈值 {rule.operator} {rule.threshold})"
+                    ),
+                    now=now,
+                )
+                if obs_rule is not None:
+                    obs_rule.state = "firing"
+                    obs_rule.last_fired_at = now
 
-            # Commit per rule so a later failure cannot discard already-evaluated rules.
+            for ev, rule_obj, val in pending_resolves:
+                notify_alert_resolved(
+                    db,
+                    ev,
+                    rule=rule_obj,
+                    resolved_at=ev.resolved_at,
+                    current_value=val,
+                    process=False,
+                )
+            rule_savepoint.commit()
             if rule_events or resolved_any:
-                db.commit()
-
-            # 外部 HTTP/SMTP 通知在提交之后执行：不再持有长事务，通知失败也不影响
-            # 已落库的 firing/resolved 状态。
-            if pending_triggers or pending_resolves:
-                for event, rule_obj, ids, asset_obj, val in pending_triggers:
-                    dispatched_names = []
-                    for cid in ids:
-                        ch = channels_map.get(cid)
-                        if ch:
-                            ok, info = dispatch_notification(
-                                ch,
-                                f"[{rule_obj.severity.upper()}] {rule_obj.name}",
-                                f"节点: {asset_obj.hostname} ({asset_obj.ip})\n"
-                                f"指标: {rule_obj.metric}={val} (阈值 {rule_obj.operator} {rule_obj.threshold})",
-                            )
-                            dispatched_names.append(f"{ch.name}(OK)" if ok else f"{ch.name}(FAIL)[{info}]")
-                    event.dispatch_status = "已分发: " + (
-                        ", ".join(dispatched_names) if dispatched_names else "仅站内告警"
-                    )
-                for ev, rule_obj, val in pending_resolves:
-                    notify_alert_resolved(
-                        db, ev, rule=rule_obj, resolved_at=ev.resolved_at, current_value=val
-                    )
                 db.commit()
             new_events.extend(rule_events)
         except Exception as exc:
-            # Isolate the failing rule: discard its uncommitted work, restore
-            # in-memory auto-resolution state, and continue with the next rule.
-            db.rollback()
+            if rule_savepoint is not None and rule_savepoint.is_active:
+                rule_savepoint.rollback()
             for key, evs in popped:
                 open_events[key] = evs
-            skipped_rules.append({"rule_id": rule.id, "rule_name": rule.name, "error": str(exc)})
-            # Configuration errors (bad metric/operator) recur every collection tick;
-            # log a single line to avoid flooding the scheduler with tracebacks.
-            if isinstance(exc, ValueError):
-                logger.error(
-                    "告警规则评估失败，已跳过该规则 (id=%s, name=%s): %s",
-                    rule.id,
-                    rule.name,
-                    exc,
-                )
-            else:
-                logger.error(
-                    "告警规则评估失败，已跳过该规则 (id=%s, name=%s): %s",
-                    rule.id,
-                    rule.name,
-                    exc,
-                    exc_info=True,
-                )
+            skipped_rules.append({"rule_id": rule_id, "rule_name": rule_name, "error": str(exc)})
+            logger.error(
+                "告警规则评估失败，已跳过该规则 (id=%s, name=%s): %s",
+                rule_id,
+                rule_name,
+                exc,
+                exc_info=not isinstance(exc, ValueError),
+            )
 
-    # 清理已删除规则/资产遗留的持续时长状态，防止长期运行时字典无限增长。
     all_rule_ids = {row[0] for row in db.query(AlertRule.id).all()}
     _cleanup_orphaned_breaches(all_rule_ids, {asset.id for asset in assets})
-
+    process_notification_outbox(db, now=now)
     return new_events, skipped_rules

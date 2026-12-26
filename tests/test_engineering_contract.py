@@ -118,9 +118,10 @@ def test_readme_reports_measured_compose_ci_and_mypy_inventory():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     mypy_modules = pyproject["tool"]["mypy"]["files"]
     assert f"共 **{len(services)} 个服务**" in readme
-    assert f"共 **{len(ci_jobs)} 个作业**" in readme
+    assert f"定义 **{len(ci_jobs)} 个作业**" in readme
     assert f"**{len(mypy_modules)} 个模块**" in readme
-    assert len(mypy_modules) == 32
+    # D-88 adds relying-party token verification to the typed gate (36 -> 37).
+    assert len(mypy_modules) == 37
 
 
 def test_readme_api_inventory_and_frontend_tree_match_repository():
@@ -134,7 +135,11 @@ def test_readme_api_inventory_and_frontend_tree_match_repository():
     listed = set(re.findall(r"`([a-z_]+)`", segment))
     assert listed == set(api_modules)
     apps = sorted(path.name for path in (ROOT / "frontend/apps").iterdir() if path.is_dir())
-    assert apps == ["aam", "dev-release", "infra", "obs", "release-audit"]
+    # D-89 frontend app `itsm` is delivered by the parallel anti-gravity line.
+    # On the dsh branch only the five existing app sources are present; in the
+    # merged tree the sixth app is mandatory. Either state must provide main.ts.
+    expected_apps = {"aam", "dev-release", "infra", "obs", "release-audit"}
+    assert expected_apps <= set(apps) <= expected_apps | {"itsm"}
     for app in apps:
         assert f"frontend/apps/{app}/main.ts" in readme
     assert "frontend/index.html" not in readme
@@ -145,7 +150,7 @@ def test_readme_api_inventory_and_frontend_tree_match_repository():
 def test_readme_env_section_points_to_authoritative_template_and_new_round5_groups():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     env_text = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "`.env.example` 是全部环境变量的**权威清单**" in readme
+    assert "`.env.example` 是全部环境变量的**完整清单**" in readme
     assignments = set(re.findall(r"^([A-Z][A-Z0-9_]*)\s*=", env_text, re.M))
     ops_count = sum(name.startswith("OPS_") for name in assignments)
     assert f"当前模板共 {len(assignments)} 个赋值项，其中 `OPS_*` {ops_count} 个" in readme

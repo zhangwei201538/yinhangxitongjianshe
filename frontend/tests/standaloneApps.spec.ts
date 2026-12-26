@@ -13,9 +13,14 @@ import InfraApp from '../apps/infra/App.vue'
 import { createAppRouter as createInfraRouter } from '../apps/infra/router'
 import ObsApp from '../apps/obs/App.vue'
 import { createAppRouter as createObsRouter } from '../apps/obs/router'
+import ItsmApp from '../apps/itsm/App.vue'
+import { createAppRouter as createItsmRouter } from '../apps/itsm/router'
 import BankSubsystemShell from '@/components/BankSubsystemShell.vue'
 import BankOpsShell from '@/components/BankOpsShell.vue'
 import { getSubsystemList, getSubsystemUrl } from '@/config/subsystems'
+import { mountSubsystemApp } from '@/appBootstrap'
+import { api } from '@/api/client'
+import * as itsmApi from '@/api/itsm'
 import { useAuthStore } from '@/stores/auth'
 
 function stubLocation() {
@@ -33,12 +38,18 @@ function stubLocation() {
   return assignSpy
 }
 
-describe('5 standalone subsystem apps', () => {
+describe('6 standalone subsystem apps', () => {
   beforeEach(() => {
+    vi.restoreAllMocks()
     setActivePinia(createPinia())
+    vi.spyOn(itsmApi, 'fetchInboxUnreadCount').mockResolvedValue({
+      unread_count: 0,
+      p1_unclaimed_count: 0,
+      source: 'live',
+    })
   })
 
-  it('mounts all 5 standalone app shells without error', async () => {
+  it('mounts all 6 standalone app shells without error', async () => {
     const auth = useAuthStore()
     auth.user = {
       id: 1,
@@ -56,6 +67,7 @@ describe('5 standalone subsystem apps', () => {
       { component: ReleaseAuditApp, router: createReleaseAuditRouter(createMemoryHistory()) },
       { component: InfraApp, router: createInfraRouter(createMemoryHistory()) },
       { component: ObsApp, router: createObsRouter(createMemoryHistory()) },
+      { component: ItsmApp, router: createItsmRouter(createMemoryHistory()) },
     ]
 
     for (const entry of apps) {
@@ -80,6 +92,7 @@ describe('5 standalone subsystem apps', () => {
       createReleaseAuditRouter(createMemoryHistory()),
       createInfraRouter(createMemoryHistory()),
       createObsRouter(createMemoryHistory()),
+      createItsmRouter(createMemoryHistory()),
     ]
 
     for (const router of routers) {
@@ -87,6 +100,35 @@ describe('5 standalone subsystem apps', () => {
       await router.push('/?tab=pipelines').catch(() => undefined)
       expect(assignSpy).toHaveBeenCalledTimes(1)
       expect(assignSpy.mock.calls[0][0]).toBe(`/api/v1/auth/aam/login?next=${encodeURIComponent('/?tab=pipelines')}`)
+    }
+  })
+
+  it('mountSubsystemApp resolves cleanly without unhandled NavigationAborted error during unauthenticated SSO redirect', async () => {
+    const assignSpy = stubLocation()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      aam_enabled: true,
+      aam_required: true,
+      local_login_enabled: false,
+      aam_provider_name: 'AAM',
+    })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ detail: 'unauthorized' }), { status: 401 }),
+    )
+    const target = document.createElement('div')
+    target.id = 'e2e-bootstrap-test-root'
+    document.body.appendChild(target)
+    try {
+      const router = createDevReleaseRouter(createMemoryHistory())
+      await expect(
+        mountSubsystemApp({
+          rootComponent: { template: '<div data-testid="mounted-app" />' },
+          router,
+          mountTarget: '#e2e-bootstrap-test-root',
+        }),
+      ).resolves.toBeDefined()
+      expect(assignSpy).toHaveBeenCalledWith(`/api/v1/auth/aam/login?next=${encodeURIComponent('/')}`)
+    } finally {
+      target.remove()
     }
   })
 
@@ -106,6 +148,7 @@ describe('5 standalone subsystem apps', () => {
       'http://audit.localhost:8183',
       'http://infra.localhost:8184',
       'http://obs.localhost:8185',
+      'http://itsm.localhost:8186',
     ])
 
     const overrides = getSubsystemList({
@@ -114,6 +157,7 @@ describe('5 standalone subsystem apps', () => {
       VITE_AUDIT_URL: 'http://audit.localhost',
       VITE_INFRA_URL: 'http://infra.localhost',
       VITE_OBS_URL: 'http://obs.localhost',
+      VITE_ITSM_URL: 'http://itsm.localhost',
     })
     expect(overrides.map((s) => s.url)).toEqual([
       'http://aam.localhost',
@@ -121,13 +165,14 @@ describe('5 standalone subsystem apps', () => {
       'http://audit.localhost',
       'http://infra.localhost',
       'http://obs.localhost',
+      'http://itsm.localhost',
     ])
     expect(getSubsystemUrl('infra', '/ssh?asset_id=7', { VITE_INFRA_URL: 'http://infra.localhost' })).toBe(
       'http://infra.localhost/ssh?asset_id=7',
     )
   })
 
-  it('renders subsystem switcher with all 5 absolute URLs and gates AAM re-auth on aamEnabled', async () => {
+  it('renders subsystem switcher with all 6 absolute URLs and gates AAM re-auth on aamEnabled', async () => {
     const assignSpy = stubLocation()
     const auth = useAuthStore()
     auth.user = {
@@ -157,13 +202,14 @@ describe('5 standalone subsystem apps', () => {
 
     await subWrapper.get('[data-testid="subsystem-switcher-btn"]').trigger('click')
     const links = subWrapper.findAll('[data-testid="subsystem-switcher-menu"] a')
-    expect(links).toHaveLength(5)
+    expect(links).toHaveLength(6)
     expect(links.map((l) => l.attributes('href'))).toEqual([
       'http://aam.localhost:8181',
       'http://dev.localhost:8182',
       'http://audit.localhost:8183',
       'http://infra.localhost:8184',
       'http://obs.localhost:8185',
+      'http://itsm.localhost:8186',
     ])
     expect(links[1].classes()).toContain('is-current')
 
@@ -199,6 +245,8 @@ describe('5 standalone subsystem apps', () => {
       global: { plugins: [router] },
     })
     await opsWrapper.get('[data-testid="subsystem-switcher-btn"]').trigger('click')
-    expect(opsWrapper.findAll('[data-testid="subsystem-switcher-menu"] a')).toHaveLength(5)
+    expect(opsWrapper.findAll('[data-testid="subsystem-switcher-menu"] a')).toHaveLength(6)
+    subWrapper.unmount()
+    opsWrapper.unmount()
   })
 })

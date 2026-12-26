@@ -310,19 +310,20 @@ def test_live_good_stack_passes_in_documented_sequence_and_never_leaks_token() -
     assert all(result.status == verify.CheckStatus.PASS for result in results)
 
     names = [result.name for result in results]
-    assert names[:10] == [f"{probe}.{key}" for key in verify.SUBSYSTEM_KEYS for probe in ("health", "ready")]
-    assert names[10] == "oidc.discovery"
-    assert names[11:16] == [f"metrics.{key}" for key in verify.SUBSYSTEM_KEYS]
-    assert names[16:] == ["scheduler.leader", "celery.broker", "celery.worker.celery-worker"]
+    assert len(verify.SUBSYSTEM_KEYS) == 6
+    assert names[:12] == [f"{probe}.{key}" for key in verify.SUBSYSTEM_KEYS for probe in ("health", "ready")]
+    assert names[12] == "oidc.discovery"
+    assert names[13:19] == [f"metrics.{key}" for key in verify.SUBSYSTEM_KEYS]
+    assert names[19:] == ["scheduler.leader", "celery.broker", "celery.worker.celery-worker"]
 
     # Health probes happen before OIDC, then metrics gate checks, leader lease and Celery.
-    assert fake.order[:10] == [
+    assert fake.order[:12] == [
         f"http:{verify.SUBSYSTEM_BY_KEY[key][3]}{path}"
         for key in verify.SUBSYSTEM_KEYS
         for path in ("/health", "/health/ready")
     ]
-    assert fake.order[10] == "http:aam.localhost/.well-known/openid-configuration"
-    assert fake.order[11] == "http:aam.localhost/metrics"
+    assert fake.order[12] == "http:aam.localhost/.well-known/openid-configuration"
+    assert fake.order[13] == "http:aam.localhost/metrics"
     assert fake.redis_calls[:3] == [
         (2, ("GET", "aether:scheduler:leader")),
         (2, ("PTTL", "aether:scheduler:leader")),
@@ -332,7 +333,7 @@ def test_live_good_stack_passes_in_documented_sequence_and_never_leaks_token() -
 
     # Every subsystem received anonymous, wrong-token and valid-token requests.
     metric_calls = [auth for host, path, auth in fake.http_calls if path == "/metrics"]
-    assert len(metric_calls) == 15
+    assert len(metric_calls) == 18
     assert metric_calls[:3] == [None, "Bearer aether-invalid-verification-token", f"Bearer {TOKEN}"]
 
     report = verify.format_report(results, mode="standalone", dry_run=False)

@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
@@ -405,6 +406,7 @@ def reserve_environment(
     now = utc_now()
     active = (
         db.query(TestEnvReservation)
+        .with_for_update()
         .filter(TestEnvReservation.environment == environment, TestEnvReservation.status == "active")
         .order_by(TestEnvReservation.id.desc())
         .all()
@@ -414,23 +416,17 @@ def reserve_environment(
             row.status = "expired"
             row.released_at = now
             row.force_released = True
-            _audit(
-                db,
-                user,
-                request,
-                "QA_ENV_RESERVATION_EXPIRED",
-                f"{environment}#{row.id}",
-                f"环境占用锁到期自动回收，原占用版本={row.baseline_version}，owner={row.owner}",
-            )
             continue
         same = (
             row.baseline_version == payload.baseline_version.strip()
             and (row.image_digest or "") == (payload.image_digest.strip() or "")
             and (not payload.application or row.application == payload.application.strip())
         )
-        if same:
+        if same and row.owner == user.username:
+            db.commit()
             response.status_code = 200
             return {"item": serialize_reservation(row, include_token=True), "reused": True}
+        db.commit()
         raise HTTPException(
             status_code=409,
             detail=(
@@ -451,18 +447,35 @@ def reserve_environment(
         expires_at=now + timedelta(minutes=payload.ttl_minutes),
         created_at=now,
     )
-    db.add(row)
-    db.flush()
-    _audit(
-        db,
-        user,
-        request,
-        "QA_ENV_RESERVE",
-        f"{environment}#{row.id}",
-        f"占用 {environment} 环境基线 {row.baseline_version}，TTL={payload.ttl_minutes} 分钟，用途={row.purpose}",
-    )
-    db.refresh(row)
-    return {"item": serialize_reservation(row, include_token=True), "reused": False}
+    try:
+        db.add(row)
+        db.flush()
+        _audit(
+            db,
+            user,
+            request,
+            "QA_ENV_RESERVE",
+            f"{environment}#{row.id}",
+            f"占用 {environment} 环境基线 {row.baseline_version}，TTL={payload.ttl_minutes} 分钟，用途={row.purpose}",
+        )
+        db.refresh(row)
+        return {"item": serialize_reservation(row, include_token=True), "reused": False}
+    except IntegrityError as exc:
+        db.rollback()
+        existing = (
+            db.query(TestEnvReservation)
+            .filter(TestEnvReservation.environment == environment, TestEnvReservation.status == "active")
+            .first()
+        )
+        if (
+            existing is not None
+            and existing.owner == user.username
+            and existing.baseline_version == payload.baseline_version.strip()
+            and (existing.image_digest or "") == payload.image_digest.strip()
+        ):
+            response.status_code = 200
+            return {"item": serialize_reservation(existing, include_token=True), "reused": True}
+        raise HTTPException(status_code=409, detail=f"测试环境 {environment} 已被占用") from exc
 
 
 @router.get("/environments")

@@ -117,7 +117,7 @@ MODEL_MODULES = (
     "backend.secrets_center.models",
 )
 
-# Physical schema snapshot for the 88 migrated tables. Historical Column(...) definitions and
+# Physical schema snapshot for the 89 migrated tables. Historical Column(...) definitions and
 # the Mapped[...] declarations must keep identical table names, column sets and column counts.
 EXPECTED_TABLE_COLUMNS = {
     "portal_maintenance_windows": 18,
@@ -159,22 +159,23 @@ EXPECTED_TABLE_COLUMNS = {
     "alert_rules": 16,
     "audit_chain_head": 3,
     "audit_logs": 13,
-    "batch_jobs": 13,
+    "batch_jobs": 15,
     "batch_job_results": 11,
     "metric_snapshots": 11,
     "notification_channels": 6,
+    "alert_notification_outbox": 17,
     "ops_seed_lock": 3,
     "server_assets": 29,
     "system_logs": 8,
     "users": 11,
-    "release_audit_env_assets": 8,
+    "release_audit_env_assets": 10,
     "release_audit_env_history": 15,
     "release_audit_knowledge": 5,
     "release_audit_pipelines": 11,
     "release_audit_runs": 11,
     "release_audit_settings": 2,
-    "release_batch_deployments": 16,
-    "release_deployment_runs": 15,
+    "release_batch_deployments": 18,
+    "release_deployment_runs": 17,
     "release_production_approvals": 11,
     "release_standard_pipelines": 10,
     "alert_collaborations": 12,
@@ -263,7 +264,7 @@ def test_all_migrated_attributes_are_typed_with_mapped_annotations():
                 assert is_optional == bool(column.nullable), f"{cls.__name__}.{key}={annotation}"
             else:
                 assert annotation.startswith("Mapped[list["), f"{cls.__name__}.{key}={annotation}"
-    assert checked == len(EXPECTED_TABLE_COLUMNS) == 88
+    assert checked == len(EXPECTED_TABLE_COLUMNS) == 89
 
 
 def test_service_portal_defaults_and_progress_chain(db):

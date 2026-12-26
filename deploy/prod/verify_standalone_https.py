@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end verification of the deployed 5-host standalone topology over real HTTPS.
+"""End-to-end verification of the deployed 6-host standalone topology over real HTTPS.
 
 Admin password comes from the ADMIN_PASS environment variable (never printed).
 """
@@ -22,6 +22,7 @@ HOSTS = {
     "audit": f"audit.{DOMAIN}",
     "infra": f"infra.{DOMAIN}",
     "obs": f"obs.{DOMAIN}",
+    "itsm": f"itsm.{DOMAIN}",
 }
 PASS = os.environ.get("ADMIN_PASS", "")
 if not PASS:
@@ -140,9 +141,9 @@ check("[dev] /auth/me admin", r.status_code == 200 and r.json().get("role") == "
 r = client.get(f"https://{HOSTS['dev']}/api/v1/apps", headers=dev_headers)
 check("[dev] /api/v1/apps 200", r.status_code == 200, f"{r.status_code}")
 
-# 6) SSO: audit / infra / obs authorize with same aam_sso cookie -> direct 302 without login page
+# 6) SSO: audit / infra / obs / itsm authorize with same aam_sso cookie -> direct 302 without login page
 tokens = {"dev": dev_headers}
-for key in ("audit", "infra", "obs"):
+for key in ("audit", "infra", "obs", "itsm"):
     r = client.get(f"https://{HOSTS[key]}/api/v1/auth/aam/login", params={"next": "/"})
     loc = r.headers.get("location", "")
     check(f"[{key}] login redirects to AAM authorize", r.status_code == 302 and loc.startswith(f"https://{HOSTS['aam']}/oauth/authorize"), f"{r.status_code}")
@@ -165,6 +166,7 @@ for key, path in (
     ("obs", "/api/v1/obs/overview"),
     ("audit", "/api/v1/release-audit/summary"),
     ("dev", "/api/v1/system/capabilities"),
+    ("itsm", "/api/v1/itsm/inbox"),
 ):
     r = client.get(f"https://{HOSTS[key]}{path}", headers=tokens[key])
     check(f"[{key}] {path} 200", r.status_code == 200, f"{r.status_code}")
@@ -206,4 +208,3 @@ check("[aam] after logout authorize shows login page again", r.status_code == 20
 
 print(f"\n=== 部署验证结果：{passed} 项通过，{failed} 项失败 ===")
 sys.exit(0 if failed == 0 else 1)
-

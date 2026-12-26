@@ -1,14 +1,74 @@
 # ---------------------------------------------------------------------------
-# 5 套独立子系统共享的基础运行环境（数据库、密钥、演示种子开关等）。
+# 6 套独立子系统共享的基础运行环境（数据库、密钥、演示种子开关等）。
 # 每个子系统是独立 FastAPI 进程，各自托管自己的前端 dist 与 API。
+# 本文件是 loopback-only 本地编排；生产使用 deploy/prod/render_standalone_prod.py
+# 生成 Caddy/HTTPS 拓扑，不直接暴露本文件的 HTTP 网关。
 # ---------------------------------------------------------------------------
+x-runtime-env: &runtime-env
+  OPS_USE_CELERY: ${OPS_USE_CELERY:-true}
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/1
+  OPS_UPLOAD_DIR: ${OPS_UPLOAD_DIR:-/app/data/uploads}
+  OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}
+  OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}
+  OPS_PIPELINE_LIVE_ENABLED: ${OPS_PIPELINE_LIVE_ENABLED:-false}
+  OPS_PIPELINE_LEASE_TTL_SECONDS: ${OPS_PIPELINE_LEASE_TTL_SECONDS:-30}
+  OPS_PIPELINE_MAX_QUEUED_RUNS: ${OPS_PIPELINE_MAX_QUEUED_RUNS:-20}
+  OPS_PIPELINE_MAX_CONCURRENT_RUNS: ${OPS_PIPELINE_MAX_CONCURRENT_RUNS:-4}
+  OPS_REGISTRY_MODE: ${OPS_REGISTRY_MODE:-simulation}
+  OPS_REGISTRY_DEV_USER: ${OPS_REGISTRY_DEV_USER:-}
+  OPS_REGISTRY_DEV_PASSWORD: ${OPS_REGISTRY_DEV_PASSWORD:-}
+  OPS_REGISTRY_PREPROD_USER: ${OPS_REGISTRY_PREPROD_USER:-}
+  OPS_REGISTRY_PREPROD_PASSWORD: ${OPS_REGISTRY_PREPROD_PASSWORD:-}
+  OPS_REGISTRY_PROD_USER: ${OPS_REGISTRY_PROD_USER:-}
+  OPS_REGISTRY_PROD_PASSWORD: ${OPS_REGISTRY_PROD_PASSWORD:-}
+  OPS_REGISTRY_ALLOWED_HOSTS: ${OPS_REGISTRY_ALLOWED_HOSTS:-}
+  OPS_REGISTRY_CA_FILE: ${OPS_REGISTRY_CA_FILE:-}
+  OPS_BATCH_MAX_CONCURRENT_JOBS: ${OPS_BATCH_MAX_CONCURRENT_JOBS:-4}
+  OPS_BATCH_MAX_CONCURRENT_HOSTS: ${OPS_BATCH_MAX_CONCURRENT_HOSTS:-16}
+  OPS_BATCH_MAX_QUEUED_JOBS: ${OPS_BATCH_MAX_QUEUED_JOBS:-100}
+  OPS_BATCH_JOB_TIMEOUT_SECONDS: ${OPS_BATCH_JOB_TIMEOUT_SECONDS:-600}
+  OPS_TOKEN_EXPIRE_MINUTES: ${OPS_TOKEN_EXPIRE_MINUTES:-720}
+  OPS_ACCESS_TOKEN_MINUTES: ${OPS_ACCESS_TOKEN_MINUTES:-30}
+  OPS_ACCESS_TOKEN_SECONDS: ${OPS_ACCESS_TOKEN_SECONDS:-0}
+  OPS_REFRESH_TOKEN_DAYS: ${OPS_REFRESH_TOKEN_DAYS:-7}
+  OPS_WS_TICKET_SECONDS: ${OPS_WS_TICKET_SECONDS:-30}
+  OPS_LOGIN_MAX_FAILURES: ${OPS_LOGIN_MAX_FAILURES:-5}
+  OPS_LOGIN_IP_MAX_FAILURES: ${OPS_LOGIN_IP_MAX_FAILURES:-20}
+  OPS_LOGIN_LOCK_SECONDS: ${OPS_LOGIN_LOCK_SECONDS:-300}
+  OPS_QA_GATE_MODE: ${OPS_QA_GATE_MODE:-strict}
+  OPS_QA_MIN_COVERAGE_PERCENT: ${OPS_QA_MIN_COVERAGE_PERCENT:-80}
+  OPS_QA_MIN_AUTOMATION_PASS_RATE: ${OPS_QA_MIN_AUTOMATION_PASS_RATE:-95}
+  OPS_QA_MAX_HIGH_VULNERABILITIES: ${OPS_QA_MAX_HIGH_VULNERABILITIES:-0}
+  OPS_LDAP_ENABLED: ${OPS_LDAP_ENABLED:-false}
+  OPS_LDAP_SERVER_URL: ${OPS_LDAP_SERVER_URL:-}
+  OPS_LDAP_BASE_DN: ${OPS_LDAP_BASE_DN:-}
+  OPS_LDAP_BIND_DN: ${OPS_LDAP_BIND_DN:-}
+  OPS_LDAP_BIND_PASSWORD: ${OPS_LDAP_BIND_PASSWORD:-}
+  OPS_LDAP_USER_FILTER: ${OPS_LDAP_USER_FILTER:-(objectClass=person)}
+  OPS_LDAP_USE_SSL: ${OPS_LDAP_USE_SSL:-true}
+  OPS_LDAP_SYNC_INTERVAL_SECONDS: ${OPS_LDAP_SYNC_INTERVAL_SECONDS:-300}
+  # Six web hosts (6*8=48), four prefork workers (4*8=32), scheduler (8), legacy
+  # monolith (8) and 16 management connections total 112 and fit max_connections=120.
+  OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-4}
+  OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-4}
+  OPS_DB_POOL_RECYCLE: ${OPS_DB_POOL_RECYCLE:-1800}
+  OPS_DB_POOL_TIMEOUT: ${OPS_DB_POOL_TIMEOUT:-30}
+  OPS_DB_STATEMENT_TIMEOUT_MS: ${OPS_DB_STATEMENT_TIMEOUT_MS:-30000}
+
+x-persistent-data-volumes: &persistent-data-volumes
+  - uploads:/app/data/uploads
+  - ssh_recordings:/app/data/recordings/ssh
+  - compliance_archives:/app/data/compliance_archives
+
 x-subsystem-env: &subsystem-env
+  <<: *runtime-env
   OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
   OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
   OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
   OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
   OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
-  # All five standalone subsystems share ephemeral auth/WS state and the live log relay.
+  # All six standalone subsystems share ephemeral auth/WS state and the live log relay.
   OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/2
   OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
   OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
@@ -25,15 +85,15 @@ x-subsystem-env: &subsystem-env
   OPS_SIEM_EXPORT_BATCH_SIZE: ${OPS_SIEM_EXPORT_BATCH_SIZE:-100}
   OPS_SUPPLY_CHAIN_GATE_ENABLED: ${OPS_SUPPLY_CHAIN_GATE_ENABLED:-true}
   OPS_SUPPLY_CHAIN_GATE_REQUIRED: ${OPS_SUPPLY_CHAIN_GATE_REQUIRED:-false}
-  # 仅信任固定编排子网 172.30.0.0/16 内 Traefik 转发的 X-Forwarded-* 头。
-  OPS_FORWARDED_ALLOW_IPS: ${OPS_GATEWAY_FORWARDED_ALLOW_IPS:-172.30.0.0/16}
+  # 仅信任实际 Traefik 网关地址，其他容器不能伪造 X-Forwarded-* 头。
+  OPS_FORWARDED_ALLOW_IPS: ${OPS_GATEWAY_FORWARDED_ALLOW_IPS:-172.30.0.1}
   # D-32/D-36/D-41: pass through runtime overrides so editing .env affects every subsystem.
   OPS_DOWNLOAD_TICKET_SECONDS: ${OPS_DOWNLOAD_TICKET_SECONDS:-60}
   OPS_MAX_BUNDLE_BYTES: ${OPS_MAX_BUNDLE_BYTES:-536870912}
   OPS_PASSWORD_HASH_ITERATIONS: ${OPS_PASSWORD_HASH_ITERATIONS:-600000}
   OPS_PASSWORD_HASH_LEGACY_ITERATIONS: ${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}
-  OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-}
-  OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-}
+  OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}
+  OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}
   OPS_K8S_DISCOVERY_URL: ${OPS_K8S_DISCOVERY_URL:-}
   OPS_K8S_DISCOVERY_TOKEN: ${OPS_K8S_DISCOVERY_TOKEN:-}
   OPS_K8S_DISCOVERY_CA_FILE: ${OPS_K8S_DISCOVERY_CA_FILE:-}
@@ -41,7 +101,7 @@ x-subsystem-env: &subsystem-env
   OPS_PROMETHEUS_DISCOVERY_TOKEN: ${OPS_PROMETHEUS_DISCOVERY_TOKEN:-}
   OPS_SFTP_MAX_BYTES: ${OPS_SFTP_MAX_BYTES:-52428800}
 
-# 4 个依赖方子系统（dev / audit / infra / obs）共用的 AAM OIDC/PKCE 配置；
+# 5 个依赖方子系统（dev / audit / infra / obs / itsm）共用的 AAM OIDC/PKCE 配置；
 # AAM 身份提供方自身不继承本块，避免自举 SSO。
 x-relying-party-env: &relying-party-env
   <<: *subsystem-env
@@ -73,13 +133,14 @@ x-relying-party-env: &relying-party-env
   OPS_DUAL_CONTROL_REQUIRED: ${OPS_DUAL_CONTROL_REQUIRED:-false}
   OPS_AAM_DUAL_CONTROL_VERIFY_URL: ${OPS_AAM_DUAL_CONTROL_VERIFY_URL:-http://aam-portal:8000/api/v1/aam/dual-control/verify}
 
-# 5 个子系统前端构建参数：每个应用的跨系统切换链接（compose 入口端口 80）。
+# 6 个子系统前端构建参数：每个应用的跨系统切换链接（compose 入口端口 80）。
 x-subsystem-build-args: &subsystem-build-args
   VITE_AAM_URL: http://aam.localhost
   VITE_DEV_RELEASE_URL: http://dev.localhost
   VITE_AUDIT_URL: http://audit.localhost
   VITE_INFRA_URL: http://infra.localhost
   VITE_OBS_URL: http://obs.localhost
+  VITE_ITSM_URL: http://itsm.localhost
 
 x-compose-logging: &compose-logging
   driver: json-file
@@ -96,6 +157,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-aether}
       POSTGRES_DB: ${POSTGRES_DB:-aether_ops}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-120}"]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -112,6 +174,8 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
       interval: 10s
@@ -119,6 +183,17 @@ services:
       retries: 10
     # Intentionally not published to the host; only reachable on the compose network.
     restart: unless-stopped
+
+  data-init:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: aether-data-init
+    logging: *compose-logging
+    user: root
+    entrypoint: ["/bin/sh", "-c", "chown -R 10001:10001 /app/data/uploads /app/data/recordings/ssh /app/data/compliance_archives && chmod 0775 /app/data/uploads /app/data/recordings/ssh /app/data/compliance_archives"]
+    volumes: *persistent-data-volumes
+    restart: "no"
 
   aether-api:
     build:
@@ -129,6 +204,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      <<: *runtime-env
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
       OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
@@ -137,13 +213,13 @@ services:
       OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
       OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
       OPS_ADMIN_PASS: ${OPS_ADMIN_PASS:?set OPS_ADMIN_PASS in .env}
-      OPS_USE_CELERY: "true"
+      OPS_USE_CELERY: ${OPS_USE_CELERY:-true}
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis:6379/1
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
       # PostgreSQL pool/timeouts (ignored for SQLite); keep pool_size+overflow within server limits.
-      OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-10}
-      OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-20}
+      OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-4}
+      OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-4}
       OPS_DB_POOL_RECYCLE: ${OPS_DB_POOL_RECYCLE:-1800}
       OPS_DB_POOL_TIMEOUT: ${OPS_DB_POOL_TIMEOUT:-30}
       OPS_DB_STATEMENT_TIMEOUT_MS: ${OPS_DB_STATEMENT_TIMEOUT_MS:-30000}
@@ -209,8 +285,8 @@ services:
       OPS_MAX_BUNDLE_BYTES: ${OPS_MAX_BUNDLE_BYTES:-536870912}
       OPS_PASSWORD_HASH_ITERATIONS: ${OPS_PASSWORD_HASH_ITERATIONS:-600000}
       OPS_PASSWORD_HASH_LEGACY_ITERATIONS: ${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}
-      OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-}
-      OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-}
+      OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}
+      OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}
       OPS_K8S_DISCOVERY_URL: ${OPS_K8S_DISCOVERY_URL:-}
       OPS_K8S_DISCOVERY_TOKEN: ${OPS_K8S_DISCOVERY_TOKEN:-}
       OPS_K8S_DISCOVERY_CA_FILE: ${OPS_K8S_DISCOVERY_CA_FILE:-}
@@ -232,15 +308,15 @@ services:
       OPS_REGISTRY_CA_FILE: ${OPS_REGISTRY_CA_FILE:-}
     # SSH host-key fingerprints are stored per asset in the database after explicit admin
     # confirmation; no mutable known_hosts volume is used.
-    volumes:
-      # Persistent package/architecture uploads. Back up this volume together with
-      # `pg_dump` from the same maintenance window as a single recovery set.
-      - uploads:/app/data/uploads
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   celery-worker:
@@ -249,8 +325,9 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: aether-celery-worker
     logging: *compose-logging
-    command: celery -A backend.tasks.celery_app.celery_app worker --loglevel=info --concurrency=4
+    command: celery -A backend.tasks.celery_app.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-4}
     environment:
+      <<: *runtime-env
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
       OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
@@ -258,12 +335,12 @@ services:
       OPS_DATA_KEY: ${OPS_DATA_KEY:?set OPS_DATA_KEY in .env}
       OPS_DATA_KEY_PREVIOUS: ${OPS_DATA_KEY_PREVIOUS:-}
       OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
-      OPS_USE_CELERY: "true"
+      OPS_USE_CELERY: ${OPS_USE_CELERY:-true}
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis:6379/1
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
-      OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-10}
-      OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-20}
+      OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-4}
+      OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-4}
       OPS_DB_POOL_RECYCLE: ${OPS_DB_POOL_RECYCLE:-1800}
       OPS_DB_POOL_TIMEOUT: ${OPS_DB_POOL_TIMEOUT:-30}
       OPS_DB_STATEMENT_TIMEOUT_MS: ${OPS_DB_STATEMENT_TIMEOUT_MS:-30000}
@@ -284,8 +361,8 @@ services:
       OPS_MAX_BUNDLE_BYTES: ${OPS_MAX_BUNDLE_BYTES:-536870912}
       OPS_PASSWORD_HASH_ITERATIONS: ${OPS_PASSWORD_HASH_ITERATIONS:-600000}
       OPS_PASSWORD_HASH_LEGACY_ITERATIONS: ${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}
-      OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-}
-      OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-}
+      OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}
+      OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}
       OPS_K8S_DISCOVERY_URL: ${OPS_K8S_DISCOVERY_URL:-}
       OPS_K8S_DISCOVERY_TOKEN: ${OPS_K8S_DISCOVERY_TOKEN:-}
       OPS_K8S_DISCOVERY_CA_FILE: ${OPS_K8S_DISCOVERY_CA_FILE:-}
@@ -309,13 +386,15 @@ services:
       OPS_BATCH_MAX_CONCURRENT_HOSTS: ${OPS_BATCH_MAX_CONCURRENT_HOSTS:-16}
       OPS_BATCH_MAX_QUEUED_JOBS: ${OPS_BATCH_MAX_QUEUED_JOBS:-100}
     # Host-key fingerprints live in the database per asset (admin-confirmed).
-    volumes:
-      - uploads:/app/data/uploads
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "celery -A backend.tasks.celery_app.celery_app inspect --timeout 5 --destination celery@$$HOSTNAME ping || exit 1"]
       interval: 30s
@@ -332,6 +411,7 @@ services:
     logging: *compose-logging
     command: python -m backend.scheduler
     environment:
+      <<: *runtime-env
       OPS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-aether_ops}
       OPS_ENV: ${OPS_ENV:-production}
       OPS_SECRET_KEY: ${OPS_SECRET_KEY:?set OPS_SECRET_KEY in .env}
@@ -340,15 +420,17 @@ services:
       OPS_DATA_KEYS: ${OPS_DATA_KEYS:-}
       OPS_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/2
       # Scheduler dispatches recovered pipeline runs to Celery (same broker as API/worker).
-      OPS_USE_CELERY: "true"
+      OPS_USE_CELERY: ${OPS_USE_CELERY:-true}
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis:6379/1
-      OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-10}
-      OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-20}
+      OPS_DB_POOL_SIZE: ${OPS_DB_POOL_SIZE:-4}
+      OPS_DB_MAX_OVERFLOW: ${OPS_DB_MAX_OVERFLOW:-4}
       OPS_DB_POOL_RECYCLE: ${OPS_DB_POOL_RECYCLE:-1800}
       OPS_DB_POOL_TIMEOUT: ${OPS_DB_POOL_TIMEOUT:-30}
       OPS_DB_STATEMENT_TIMEOUT_MS: ${OPS_DB_STATEMENT_TIMEOUT_MS:-30000}
       OPS_RUN_COLLECTOR: "true"
+      OPS_SCHEDULER_HEARTBEAT_FILE: /app/data/uploads/scheduler_health.json
+      OPS_SCHEDULER_MAX_CONSECUTIVE_FAILURES: ${OPS_SCHEDULER_MAX_CONSECUTIVE_FAILURES:-3}
       # Redis 租约选主：多副本仅 leader 采集/告警/恢复；无 Redis 时降级进程内锁（仅单进程）。
       OPS_SCHEDULER_LEADER_NAME: ${OPS_SCHEDULER_LEADER_NAME:-leader}
       OPS_SCHEDULER_LEADER_TTL_SECONDS: ${OPS_SCHEDULER_LEADER_TTL_SECONDS:-30}
@@ -378,8 +460,8 @@ services:
       OPS_MAX_BUNDLE_BYTES: ${OPS_MAX_BUNDLE_BYTES:-536870912}
       OPS_PASSWORD_HASH_ITERATIONS: ${OPS_PASSWORD_HASH_ITERATIONS:-600000}
       OPS_PASSWORD_HASH_LEGACY_ITERATIONS: ${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}
-      OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-}
-      OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-}
+      OPS_COMPLIANCE_ARCHIVE_DIR: ${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}
+      OPS_SSH_RECORDING_DIR: ${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}
       OPS_K8S_DISCOVERY_URL: ${OPS_K8S_DISCOVERY_URL:-}
       OPS_K8S_DISCOVERY_TOKEN: ${OPS_K8S_DISCOVERY_TOKEN:-}
       OPS_K8S_DISCOVERY_CA_FILE: ${OPS_K8S_DISCOVERY_CA_FILE:-}
@@ -428,9 +510,11 @@ services:
     depends_on:
       aether-api:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
     # SSH 主机指纹由管理员按资产确认后保存在数据库中（无需 known_hosts 卷）。
-    volumes:
-      - uploads:/app/data/uploads
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     healthcheck:
       test:
         - CMD-SHELL
@@ -456,11 +540,17 @@ services:
       - ./deploy/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml:ro
       - ./deploy/prometheus-entrypoint.sh:/etc/prometheus/entrypoint.sh:ro
       - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     depends_on:
       aether-api:
         condition: service_healthy
-      # Standalone /metrics targets. Scrapes use the same OPS_METRICS_TOKEN from .env; AAM,
-      # dev and audit become scrape-ready once Antigravity calls install_subsystem_metrics(app).
+      # Standalone /metrics targets. Scrapes use the same OPS_METRICS_TOKEN from .env; every
+      # subsystem installs the token-gated exporter and the ITSM host is the sixth target.
       aam-portal:
         condition: service_healthy
       dev-release-hub:
@@ -470,6 +560,8 @@ services:
       infra-ops:
         condition: service_healthy
       obs-collab:
+        condition: service_healthy
+      itsm-hub:
         condition: service_healthy
     restart: unless-stopped
 
@@ -481,7 +573,7 @@ services:
     container_name: aether-traefik
     logging: *compose-logging
     ports:
-      - "${GATEWAY_HTTP_PORT:-80}:80"
+      - "127.0.0.1:${GATEWAY_HTTP_PORT:-80}:80"
       # 管理面板仅绑定宿主机回环地址，便于本地排障。
       - "127.0.0.1:${GATEWAY_DASHBOARD_PORT:-8080}:8080"
     volumes:
@@ -500,6 +592,8 @@ services:
         condition: service_healthy
       obs-collab:
         condition: service_healthy
+      itsm-hub:
+        condition: service_healthy
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -512,7 +606,7 @@ services:
       args: *subsystem-build-args
     container_name: aether-aam-portal
     logging: *compose-logging
-    command: ["uvicorn", "backend.aam_portal.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    command: ["uvicorn", "backend.aam_portal.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${OPS_FORWARDED_ALLOW_IPS:-172.30.0.1}"]
     environment:
       <<: *subsystem-env
       OPS_FRONTEND_DIST: /app/frontend/aam
@@ -521,9 +615,9 @@ services:
       OPS_AAM_REQUIRED: "false"
       OPS_AAM_ISSUER: ${OPS_AAM_ISSUER:-http://aam.localhost}
       OPS_AAM_DEV_AUTO_APPROVE: ${OPS_AAM_DEV_AUTO_APPROVE:-false}
-      OPS_AAM_POST_LOGOUT_REDIRECTS: ${OPS_AAM_POST_LOGOUT_REDIRECTS:-http://aam.localhost,http://dev.localhost,http://audit.localhost,http://infra.localhost,http://obs.localhost,http://aam.localhost:8181,http://dev.localhost:8182,http://audit.localhost:8183,http://infra.localhost:8184,http://obs.localhost:8185}
+      OPS_AAM_POST_LOGOUT_REDIRECTS: ${OPS_AAM_POST_LOGOUT_REDIRECTS:-http://aam.localhost,http://dev.localhost,http://audit.localhost,http://infra.localhost,http://obs.localhost,http://itsm.localhost,http://aam.localhost:8181,http://dev.localhost:8182,http://audit.localhost:8183,http://infra.localhost:8184,http://obs.localhost:8185,http://itsm.localhost:8186}
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -533,6 +627,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -545,7 +643,7 @@ services:
       args: *subsystem-build-args
     container_name: aether-dev-release-hub
     logging: *compose-logging
-    command: ["uvicorn", "backend.dev_release_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    command: ["uvicorn", "backend.dev_release_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${OPS_FORWARDED_ALLOW_IPS:-172.30.0.1}"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/dev-release
@@ -553,7 +651,7 @@ services:
       OPS_AAM_CLIENT_SECRET: ${DEV_AAM_CLIENT_SECRET:?set DEV_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://dev.localhost/api/v1/auth/aam/callback
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -565,6 +663,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -577,7 +679,7 @@ services:
       args: *subsystem-build-args
     container_name: aether-release-audit
     logging: *compose-logging
-    command: ["uvicorn", "backend.release_audit_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    command: ["uvicorn", "backend.release_audit_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${OPS_FORWARDED_ALLOW_IPS:-172.30.0.1}"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/release-audit
@@ -585,7 +687,7 @@ services:
       OPS_AAM_CLIENT_SECRET: ${AUDIT_AAM_CLIENT_SECRET:?set AUDIT_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://audit.localhost/api/v1/auth/aam/callback
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -597,6 +699,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -609,7 +715,7 @@ services:
       args: *subsystem-build-args
     container_name: aether-infra-ops
     logging: *compose-logging
-    command: ["uvicorn", "backend.infra_ops.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    command: ["uvicorn", "backend.infra_ops.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${OPS_FORWARDED_ALLOW_IPS:-172.30.0.1}"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/infra
@@ -617,7 +723,7 @@ services:
       OPS_AAM_CLIENT_SECRET: ${INFRA_AAM_CLIENT_SECRET:?set INFRA_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://infra.localhost/api/v1/auth/aam/callback
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -629,6 +735,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
@@ -641,7 +751,7 @@ services:
       args: *subsystem-build-args
     container_name: aether-obs-collab
     logging: *compose-logging
-    command: ["uvicorn", "backend.obs_collab.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.0/16"]
+    command: ["uvicorn", "backend.obs_collab.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${OPS_FORWARDED_ALLOW_IPS:-172.30.0.1}"]
     environment:
       <<: *relying-party-env
       OPS_FRONTEND_DIST: /app/frontend/obs
@@ -649,7 +759,7 @@ services:
       OPS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:?set OBS_AAM_CLIENT_SECRET in .env}
       OPS_AAM_REDIRECT_URI: http://obs.localhost/api/v1/auth/aam/callback
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -661,10 +771,50 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
     restart: unless-stopped
 
   # -------------------------------------------------------------------------
-  # 一次性任务：将 4 个依赖方客户端按 .env 中的密钥/回调地址同步到 AAM。
+  # 子系统 6：ITSM 服务管理中心（领域权威写 + 工作流/通知/事件/主数据）
+  # -------------------------------------------------------------------------
+  itsm-hub:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      args: *subsystem-build-args
+    container_name: aether-itsm-hub
+    logging: *compose-logging
+    command: ["uvicorn", "backend.itsm_hub.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${OPS_FORWARDED_ALLOW_IPS:-172.30.0.1}"]
+    environment:
+      <<: *relying-party-env
+      OPS_FRONTEND_DIST: /app/frontend/itsm
+      OPS_AAM_CLIENT_ID: bank-itsm-service-hub
+      OPS_AAM_CLIENT_SECRET: ${ITSM_AAM_CLIENT_SECRET:?set ITSM_AAM_CLIENT_SECRET in .env}
+      OPS_AAM_REDIRECT_URI: http://itsm.localhost/api/v1/auth/aam/callback
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+      aether-api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      data-init:
+        condition: service_completed_successfully
+    volumes: *persistent-data-volumes
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # 一次性任务：将 5 个依赖方客户端按 .env 中的密钥/回调地址同步到 AAM。
   # 容器正常退出（exit 0）即完成；生产环境请改为在 AAM 门户人工登记。
   # -------------------------------------------------------------------------
   aam-clients-sync:
@@ -685,6 +835,8 @@ services:
       INFRA_AAM_REDIRECT_URI: http://infra.localhost/api/v1/auth/aam/callback
       OBS_AAM_CLIENT_SECRET: ${OBS_AAM_CLIENT_SECRET:?set OBS_AAM_CLIENT_SECRET in .env}
       OBS_AAM_REDIRECT_URI: http://obs.localhost/api/v1/auth/aam/callback
+      ITSM_AAM_CLIENT_SECRET: ${ITSM_AAM_CLIENT_SECRET:?set ITSM_AAM_CLIENT_SECRET in .env}
+      ITSM_AAM_REDIRECT_URI: http://itsm.localhost/api/v1/auth/aam/callback
     depends_on:
       aam-portal:
         condition: service_healthy
@@ -695,6 +847,9 @@ services:
 volumes:
   pgdata:
   uploads:
+  ssh_recordings:
+  compliance_archives:
+  redis_data:
   prometheus_data:
 
 networks:

@@ -518,3 +518,46 @@ def test_database_pool_configuration_checks(overrides, expected_status):
     assert "DB_POOL_SIZE" in str(result["details"]) or "pool_size" in result["details"]
     text = json.dumps(result, ensure_ascii=False)
     assert "Db-Pass#Secret-2026" not in text
+
+
+def test_stage_a_v38_v39_tables_are_required_and_v39_demo_seed_is_counted_without_deleting():
+    import backend.domain_events.models  # noqa: F401
+    import backend.master_data.models  # noqa: F401
+    import backend.notification_center.models  # noqa: F401
+    import backend.workflow.models  # noqa: F401
+    from backend.itsm_hub import mvp_models  # noqa: F401
+    from backend.itsm_hub.demo_seed import seed_itsm_stage_a_demo
+    from backend.scripts import prod_readiness_state_checks as state_checks
+    from backend.scripts.prod_readiness_state_checks import (
+        STAGE_A_V38_TABLES,
+        STAGE_A_V39_TABLES,
+    )
+
+    assert set(STAGE_A_V38_TABLES) | set(STAGE_A_V39_TABLES) <= set(readiness.DEMO_REQUIRED_TABLES)
+    assert len(STAGE_A_V38_TABLES) == 19 and len(STAGE_A_V39_TABLES) == 8
+    assert len(readiness.DEMO_REQUIRED_TABLES) == 48
+
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False, future=True)
+    try:
+        with factory() as db:
+            created = seed_itsm_stage_a_demo(db)
+            assert sum(created.values()) == 8
+        result = readiness._demo_residue_check(factory)
+        assert result["status"] == "warn"
+        assert result["details"]["source"] == state_checks.DEMO_RESIDUE_SOURCE
+        assert result["details"]["total"] == 8
+        expected_nonzero = {name: 1 for name in STAGE_A_V39_TABLES}
+        assert result["details"]["nonzero_counts"] == expected_nonzero
+        assert all(result["details"]["counts"][name] == 0 for name in STAGE_A_V38_TABLES)
+        with factory() as db:
+            assert db.query(mvp_models.ItsmProblem).count() == 1
+            assert db.query(mvp_models.ItsmKnowledgeArticle).count() == 1
+    finally:
+        engine.dispose()

@@ -12,7 +12,7 @@
 
 - 设计规范：`docs/superpowers/specs/2026-12-16-bank-unified-ops-platform-design.md`（第 6 章是前端信息架构）
 - 设计规范落地说明：`docs/UI_DESIGN_V3.md`
-- 审查报告：`docs/handoff/2026-12-16-project-review.md`；接口契约：`docs/handoff/api-contract.md`（若你的 worktree 里没有这两个文件，以本提示词为准；契约部分见文末摘要）
+- 审查报告：`docs/handoff/archive/2026-12-16-project-review.md`；接口契约：`docs/handoff/api-contract.md`（若你的 worktree 里没有这两个文件，以本提示词为准；契约部分见文末摘要）
 - 所有行号基于提交 `56efbf2`。动手前先打开文件复核，行号对不上时以符号名为准。
 
 ## 工作目录、分支与环境

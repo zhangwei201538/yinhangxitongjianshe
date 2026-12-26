@@ -1,6 +1,5 @@
 [Unit]
 Description=Weekly schedule for the Aether Ops restore drill
-Requires=aether-restore-drill.service
 
 [Timer]
 OnCalendar=weekly

@@ -22,22 +22,32 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-KINDS = ("aam", "dev", "audit", "infra", "obs")
-LOOPBACK_PORTS = {"aam": 8181, "dev": 8182, "audit": 8183, "infra": 8184, "obs": 8185}
+KINDS = ("aam", "dev", "audit", "infra", "obs", "itsm")
+LOOPBACK_PORTS = {"aam": 8181, "dev": 8182, "audit": 8183, "infra": 8184, "obs": 8185, "itsm": 8186}
 SERVICE_KEY = {
     "aam-portal": "aam",
     "dev-release-hub": "dev",
     "release-audit": "audit",
     "infra-ops": "infra",
     "obs-collab": "obs",
+    "itsm-hub": "itsm",
+}
+DIST_DIRS = {
+    "aam": "aam",
+    "dev": "dev-release",
+    "audit": "release-audit",
+    "infra": "infra",
+    "obs": "obs",
+    "itsm": "itsm",
 }
 SECRET_ENV = {
     "dev": "DEV_AAM_CLIENT_SECRET",
     "audit": "AUDIT_AAM_CLIENT_SECRET",
     "infra": "INFRA_AAM_CLIENT_SECRET",
     "obs": "OBS_AAM_CLIENT_SECRET",
+    "itsm": "ITSM_AAM_CLIENT_SECRET",
 }
-FWD = "127.0.0.1,172.30.0.0/16"
+FWD = "127.0.0.1,172.30.0.1"
 MONOLITH_SERVICE = "aether-api"
 
 
@@ -66,6 +76,7 @@ def _retire_monolith(services: dict) -> None:
                     service["depends_on"] = {
                         "db": {"condition": "service_healthy"},
                         "redis": {"condition": "service_healthy"},
+                        "data-init": {"condition": "service_completed_successfully"},
                     }
         elif isinstance(depends, list):
             remaining = [item for item in depends if item != MONOLITH_SERVICE]
@@ -77,6 +88,7 @@ def _retire_monolith(services: dict) -> None:
                     service["depends_on"] = {
                         "db": {"condition": "service_healthy"},
                         "redis": {"condition": "service_healthy"},
+                        "data-init": {"condition": "service_completed_successfully"},
                     }
 
 
@@ -106,20 +118,22 @@ def render_compose_dict(compose_doc: dict, domain: str, *, include_monolith: boo
         service = services[name]
         env = service["environment"]
         service["ports"] = [f"127.0.0.1:{LOOPBACK_PORTS[key]}:8000"]
+        if isinstance(service.get("command"), list) and "--forwarded-allow-ips" in service["command"]:
+            index = service["command"].index("--forwarded-allow-ips") + 1
+            service["command"][index] = "${OPS_FORWARDED_ALLOW_IPS:-" + FWD + "}"
         env["OPS_ENV"] = "production"
         env["OPS_SEED_DEMO"] = "false"
         env["OPS_AAM_ISSUER"] = origins["aam"]
         env["OPS_CORS_ORIGINS"] = origin_list
         env["OPS_FORWARDED_ALLOW_IPS"] = FWD
-        env["OPS_FRONTEND_DIST"] = (
-            f"/app/frontend/{'dev-release' if key == 'dev' else 'release-audit' if key == 'audit' else key}"
-        )
+        env["OPS_FRONTEND_DIST"] = f"/app/frontend/{DIST_DIRS[key]}"
         service["build"]["args"] = {
             "VITE_AAM_URL": origins["aam"],
             "VITE_DEV_RELEASE_URL": origins["dev"],
             "VITE_AUDIT_URL": origins["audit"],
             "VITE_INFRA_URL": origins["infra"],
             "VITE_OBS_URL": origins["obs"],
+            "VITE_ITSM_URL": origins["itsm"],
         }
         if key == "aam":
             env["OPS_AAM_POST_LOGOUT_REDIRECTS"] = origin_list
@@ -146,6 +160,18 @@ def render_compose_dict(compose_doc: dict, domain: str, *, include_monolith: boo
         for key, var in SECRET_ENV.items():
             senv[f"{key.upper()}_AAM_REDIRECT_URI"] = f"{origins[key]}/api/v1/auth/aam/callback"
             senv[var] = "${" + var + ":?set " + var + " in .env}"
+    for service in services.values():
+        if isinstance(service, dict) and isinstance(service.get("build"), dict):
+            # The rendered file lives in deploy/prod; Docker resolves build context
+            # and dockerfile paths relative to that file, not the original repository root.
+            service["build"]["context"] = "../.."
+        if isinstance(service, dict) and isinstance(service.get("volumes"), list):
+            service["volumes"] = [
+                "../../deploy/" + item[len("./deploy/"):]
+                if isinstance(item, str) and item.startswith("./deploy/")
+                else item
+                for item in service["volumes"]
+            ]
     return data
 
 
@@ -160,13 +186,29 @@ def render(
 ) -> dict:
     compose_doc = yaml.safe_load(Path(compose_path).read_text(encoding="utf-8"))
     rendered = render_compose_dict(compose_doc, domain, include_monolith=include_monolith)
+    out_path = Path(out_dir)
+    try:
+        relative_root = os.path.relpath(compose_path.parent, out_path).replace(os.sep, "/")
+    except ValueError:
+        # Windows cannot form a relative path across drives (e.g. repo on E: and temp output on C:).
+        relative_root = Path(compose_path).resolve().parent.as_posix()
+    for service in rendered["services"].values():
+        if isinstance(service, dict) and isinstance(service.get("build"), dict):
+            service["build"]["context"] = relative_root
+        if isinstance(service, dict) and isinstance(service.get("volumes"), list):
+            service["volumes"] = [
+                relative_root + "/deploy/" + item[len("../../deploy/"):]
+                if isinstance(item, str) and item.startswith("../../deploy/")
+                else item
+                for item in service["volumes"]
+            ]
     monolith_note = (
         "# Monolith: aether-api retained by the explicit --include-monolith escape hatch (deprecated).\n"
         if include_monolith
         else "# Monolith: retired; the deprecated monolith is intentionally absent from this render.\n"
     )
     compose_text = (
-        "# Rendered by deploy/prod/render_standalone_prod.py for the 5-system standalone topology.\n"
+        "# Rendered by deploy/prod/render_standalone_prod.py for the 6-system standalone topology.\n"
         + monolith_note
         + f"# Hostnames: {', '.join(f'{k}.{domain}' for k in KINDS)}\n"
         + yaml.safe_dump(rendered, sort_keys=False, allow_unicode=True, default_flow_style=False, width=100000)
@@ -174,7 +216,7 @@ def render(
     template = (HERE / "Caddyfile.template").read_text(encoding="utf-8")
     caddy_text = template.replace("{{SUBDOMAIN}}", domain)
     if write:
-        out_dir = Path(out_dir)
+        out_dir = out_path
         out_dir.mkdir(parents=True, exist_ok=True)
         compose_file = out_dir / f"docker-compose.prod.{sha}.yml"
         caddy_file = out_dir / "Caddyfile.new"

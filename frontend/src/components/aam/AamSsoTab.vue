@@ -13,9 +13,10 @@ defineProps<{
   mfaEnrollData: { secret: string; otpauth_uri: string } | null
   clients: AamOidcClientItem[]
   sessions: AamSessionItem[]
+  sessionsRestricted?: boolean
   rbacEnforcementNote: string
   isAdmin: boolean
-  testTokenResult: { access_token: string; session_id: string; expires_in: number } | null
+  testTokenResult: { access_token: string; id: number; session_ref: string; expires_in: number } | null
 }>()
 
 const policy = defineModel<AamPolicyConfig>('policy', { required: true })
@@ -26,6 +27,7 @@ const testTokenForm = defineModel<{ client_id: string; username: string; role: s
 
 const mfaCodeInput = defineModel<string>('mfaCodeInput', { required: true })
 const mfaResetPassword = defineModel<string>('mfaResetPassword', { required: true })
+const mfaRotateOtp = defineModel<string>('mfaRotateOtp', { default: '' })
 
 const emit = defineEmits<{
   savePolicies: []
@@ -34,7 +36,7 @@ const emit = defineEmits<{
   verifyMfa: []
   resetMfa: []
   issueTestToken: []
-  revokeSession: [sessionId: string]
+  revokeSession: [sessionPk: number]
 }>()
 </script>
 
@@ -119,8 +121,10 @@ const emit = defineEmits<{
         <p class="bank-muted" data-testid="aam-password-policy-status">
           口令合规执行状态：
           <strong>{{ policy.password_rotation_enforced ? '已强制执行' : '仅配置阈值（尚未强制执行）' }}</strong>
-          — 后续需在共享用户模型新增 <code>password_changed_at</code> 与口令历史哈希表（与 dsh
-          协调迁移编号后启用历史口令禁复用与到期强制修改）。
+          <template v-if="policy.password_rotation_enforced">
+            — 已启用口令到期强制修改（每 {{ policy.password_rotation_days }} 天）及历史口令禁复用校验。
+          </template>
+          <template v-else> — 当前仅保存周期阈值，尚未启用自动到期拦截。 </template>
         </p>
         <div v-if="isAdmin" class="bank-form-actions">
           <button type="submit" class="bank-btn bank-btn-primary">保存安全策略</button>
@@ -157,12 +161,19 @@ const emit = defineEmits<{
             </div>
           </div>
         </div>
-        <div v-if="mfaStatus?.confirmed" class="bank-row-2">
-          <label class="bank-field">
-            <span>当前登录密码（解除绑定需校验）</span>
-            <input v-model="mfaResetPassword" type="password" placeholder="输入当前密码" />
-          </label>
-          <div class="bank-form-actions bank-align-end">
+        <div v-if="mfaStatus?.confirmed" class="bank-form">
+          <div class="bank-row-2">
+            <label class="bank-field">
+              <span>当前登录密码（轮换或解除绑定需校验）</span>
+              <input v-model="mfaResetPassword" type="password" placeholder="输入当前密码" />
+            </label>
+            <label class="bank-field">
+              <span>现有 6 位动态口令（轮换 MFA 必填）</span>
+              <input v-model="mfaRotateOtp" maxlength="6" placeholder="输入现有 6 位数字" />
+            </label>
+          </div>
+          <div class="bank-form-actions">
+            <button type="button" class="bank-btn" @click="emit('enrollMfa')">发起 MFA 安全轮换</button>
             <button type="button" class="bank-btn bank-btn-danger" @click="emit('resetMfa')">重置 MFA</button>
           </div>
         </div>
@@ -199,13 +210,13 @@ const emit = defineEmits<{
             v-if="testTokenResult"
             type="button"
             class="bank-btn bank-btn-danger"
-            @click="emit('revokeSession', testTokenResult.session_id)"
+            @click="emit('revokeSession', testTokenResult.id)"
           >
             立即吊销该测试令牌
           </button>
         </div>
         <div v-if="testTokenResult" class="bank-code-box">
-          <div><strong>Session ID:</strong> {{ testTokenResult.session_id }}</div>
+          <div><strong>会话编号:</strong> {{ testTokenResult.session_ref }}</div>
           <div class="mono bank-break">{{ testTokenResult.access_token }}</div>
         </div>
       </form>
@@ -213,10 +224,13 @@ const emit = defineEmits<{
 
     <div class="bank-panel">
       <h2>活跃与已吊销 SSO 会话</h2>
-      <table class="bank-table">
+      <p v-if="sessionsRestricted" class="bank-muted" data-testid="aam-sessions-restricted">
+        仅安全审计与管理员角色可查看全量会话记录。
+      </p>
+      <table v-else class="bank-table">
         <thead>
           <tr>
-            <th>Session ID</th>
+            <th>会话编号</th>
             <th>行员</th>
             <th>角色</th>
             <th>接入应用</th>
@@ -226,8 +240,8 @@ const emit = defineEmits<{
           </tr>
         </thead>
         <tbody>
-          <tr v-for="s in sessions" :key="s.session_id">
-            <td class="mono">{{ s.session_id }}</td>
+          <tr v-for="s in sessions" :key="s.id">
+            <td class="mono">{{ s.session_ref }}</td>
             <td>{{ s.display_name }} ({{ s.username }})</td>
             <td class="mono">{{ s.role }}</td>
             <td class="mono">{{ s.client_id }}</td>
@@ -242,7 +256,7 @@ const emit = defineEmits<{
                 v-if="isAdmin && s.status === 'active'"
                 type="button"
                 class="bank-link-btn is-red"
-                @click="emit('revokeSession', s.session_id)"
+                @click="emit('revokeSession', s.id)"
               >
                 强制下线
               </button>

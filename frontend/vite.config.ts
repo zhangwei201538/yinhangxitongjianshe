@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
-const VALID_APPS = new Set(['aam', 'dev-release', 'release-audit', 'infra', 'obs'])
+const VALID_APPS = new Set(['aam', 'dev-release', 'release-audit', 'infra', 'obs', 'itsm'])
 
 // Production builds are served by each subsystem's FastAPI backend under /static/.
 // Each app has its own root under frontend/apps/<app>/ and builds to frontend/dist/<app>/.

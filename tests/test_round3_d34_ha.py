@@ -136,6 +136,23 @@ def _elector(
     )
 
 
+def _use_pipeline_redis(monkeypatch) -> LeaseManager:
+    """Run pipeline Celery tests against the existing deterministic Redis double."""
+    clock = _Clock()
+    store = _SharedStore(_FakeRedis(clock))
+    namespace = f"test:pipeline:{uuid.uuid4().hex}"
+    default = LeaseManager(store=store, clock=clock, namespace=namespace, owner="pipeline-default")
+
+    def _for_owner(owner=None):
+        if owner is None or owner == default.owner:
+            return default
+        return LeaseManager(store=store, clock=clock, namespace=namespace, owner=owner)
+
+    monkeypatch.setattr(pipeline_service, "get_pipeline_lease_manager", lambda: default)
+    monkeypatch.setattr(pipeline_service, "_pipeline_lease_manager_for_owner", _for_owner)
+    return default
+
+
 # ---- Pipeline Celery dispatch, lease handoff and checkpoints -----------------------------------
 
 
@@ -358,6 +375,7 @@ def _ready_pipeline(client: TestClient, suffix: str) -> tuple[int, int, str, str
 def test_pipeline_runs_and_resumes_through_celery_task_at_each_gate(monkeypatch):
     from backend.tasks import celery_app as module
 
+    _use_pipeline_redis(monkeypatch)
     monkeypatch.setattr(settings, "USE_CELERY", True)
     queued: list[tuple] = []
 
@@ -447,6 +465,7 @@ def test_pipeline_runs_and_resumes_through_celery_task_at_each_gate(monkeypatch)
 def test_recovery_enqueues_celery_task_with_handed_off_lease_and_skips_duplicate_recovery(monkeypatch):
     from backend.tasks import celery_app as module
 
+    _use_pipeline_redis(monkeypatch)
     monkeypatch.setattr(settings, "USE_CELERY", True)
     queued: list[tuple] = []
 
@@ -658,7 +677,10 @@ def test_scheduler_run_loop_acquires_leadership_writes_heartbeat_and_releases_on
         await task
 
     asyncio.run(_scenario())
-    assert heartbeat.exists() and heartbeat.read_text(encoding="utf-8").isdigit()
+    payload = json.loads(heartbeat.read_text(encoding="utf-8"))
+    assert payload["last_attempt_at"] > 0
+    assert payload["last_success_at"] == payload["last_attempt_at"]
+    assert payload["consecutive_failures"] == 0
     assert observer.inspect(settings.SCHEDULER_LEADER_NAME) is None
 
 
@@ -745,8 +767,8 @@ def test_d34_settings_defaults_and_environment_overrides():
 def test_base_compose_env_example_and_operations_expose_d34_contract():
     services = _compose("docker-compose.yml")["services"]
     expected_defaults = {
-        "OPS_DB_POOL_SIZE": "10",
-        "OPS_DB_MAX_OVERFLOW": "20",
+        "OPS_DB_POOL_SIZE": "4",
+        "OPS_DB_MAX_OVERFLOW": "4",
         "OPS_DB_POOL_RECYCLE": "1800",
         "OPS_DB_POOL_TIMEOUT": "30",
         "OPS_DB_STATEMENT_TIMEOUT_MS": "30000",
@@ -764,7 +786,7 @@ def test_base_compose_env_example_and_operations_expose_d34_contract():
     worker_env = services["celery-worker"]["environment"]
     for key in ("CELERY_BROKER_URL", "CELERY_RESULT_BACKEND"):
         assert scheduler_env[key] == api_env[key] == worker_env[key]
-    assert scheduler_env["OPS_USE_CELERY"] == "true"
+    assert scheduler_env["OPS_USE_CELERY"] == "${OPS_USE_CELERY:-true}"
     assert scheduler_env["OPS_RUN_COLLECTOR"] == "true"
     for key, default in {
         "OPS_SCHEDULER_LEADER_NAME": "leader",
@@ -775,15 +797,15 @@ def test_base_compose_env_example_and_operations_expose_d34_contract():
 
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for line in (
-        "OPS_USE_CELERY=false",
+        "OPS_USE_CELERY=true",
         "OPS_PIPELINE_LEASE_TTL_SECONDS=30",
         "OPS_PIPELINE_MAX_QUEUED_RUNS=20",
         "OPS_PIPELINE_MAX_CONCURRENT_RUNS=4",
         "OPS_SCHEDULER_LEADER_NAME=leader",
         "OPS_SCHEDULER_LEADER_TTL_SECONDS=30",
         "OPS_SCHEDULER_LEADER_RENEW_INTERVAL_SECONDS=10",
-        "OPS_DB_POOL_SIZE=10",
-        "OPS_DB_MAX_OVERFLOW=20",
+        "OPS_DB_POOL_SIZE=4",
+        "OPS_DB_MAX_OVERFLOW=4",
         "OPS_DB_POOL_RECYCLE=1800",
         "OPS_DB_POOL_TIMEOUT=30",
         "OPS_DB_STATEMENT_TIMEOUT_MS=30000",
@@ -914,8 +936,8 @@ def test_ha_compose_covers_postgres_replication_redis_sentinel_and_multi_replica
     for name in (*api_names, *worker_names, *scheduler_names):
         env = services[name]["environment"]
         for key, default in {
-            "OPS_DB_POOL_SIZE": "10",
-            "OPS_DB_MAX_OVERFLOW": "20",
+            "OPS_DB_POOL_SIZE": "4",
+            "OPS_DB_MAX_OVERFLOW": "4",
             "OPS_DB_POOL_RECYCLE": "1800",
             "OPS_DB_POOL_TIMEOUT": "30",
             "OPS_DB_STATEMENT_TIMEOUT_MS": "30000",

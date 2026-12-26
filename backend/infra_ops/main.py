@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,6 +25,7 @@ from backend.itsm_hub.router import router as itsm_router
 from backend.models.models import User
 from backend.qa_gate.router import router as qa_gate_router
 from backend.service_portal.router import router as service_portal_router
+from backend.services.batch_service import shutdown_batch_executors
 from backend.services.seed_service import seed_initial_data
 from backend.services.subsystem_hosting import (
     api_docs_kwargs,
@@ -52,7 +54,10 @@ async def lifespan(_app: FastAPI):
             seed_infra_demo(db)
     finally:
         db.close()
-    yield
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(shutdown_batch_executors, wait=True)
 
 
 def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:

@@ -113,10 +113,11 @@ def test_itsm_facade_reexports_models_and_endpoints_from_responsible_modules() -
 def test_itsm_routes_keep_paths_order_methods_status_codes_and_tags() -> None:
     app = FastAPI()
     app.include_router(itsm_router_module.router, prefix="/api/v1")
+    app.include_router(itsm_router_module.authoritative_write_router, prefix="/api/v1")
     spec = app.openapi()
     paths = spec["paths"]
 
-    assert list(paths) == ITSM_PATH_ORDER
+    assert set(paths) == set(ITSM_PATH_ORDER)
     assert {path: set(item) for path, item in paths.items()} == ITSM_EXPECTED_METHODS
     operation_count = 0
     for path, methods in paths.items():

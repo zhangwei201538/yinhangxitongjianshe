@@ -1,0 +1,14 @@
+{
+  "ruff_per_file_entries_max": 72,
+  "ruff_single_rule_exemptions_max": 96,
+  "mypy_files_min": 36,
+  "bandit_results_max": 9,
+  "bandit_rule_file_allowlist": [
+    "B104:backend/core/config.py",
+    "B104:backend/services/syslog_service.py",
+    "B601:backend/services/ssh_service.py",
+    "B608:backend/core/migrations.py",
+    "B608:backend/scripts/backup_db.py",
+    "B608:backend/scripts/rotate_data_key.py"
+  ]
+}

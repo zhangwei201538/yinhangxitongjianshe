@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import BankSubsystemShell, { type BankSidebarItem, type BankTabItem } from '@/components/BankSubsystemShell.vue'
+import { getSubsystemUrl } from '@/config/subsystems'
 import ReleaseAuditCoreTabs, {
   type AuditLogEntry,
   type DiffReport,
@@ -24,8 +25,6 @@ import { useUiStore } from '@/stores/ui'
 
 const AuditView = defineAsyncComponent(() => import('@/views/AuditView.vue'))
 const ReleaseSettingsView = defineAsyncComponent(() => import('@/views/ReleaseSettingsView.vue'))
-const ChangeRequestPanel = defineAsyncComponent(() => import('@/components/itsm/ChangeRequestPanel.vue'))
-const MajorIncidentCard = defineAsyncComponent(() => import('@/components/itsm/MajorIncidentCard.vue'))
 const QualityGatePanel = defineAsyncComponent(() => import('@/components/qa/QualityGatePanel.vue'))
 const ReleaseJourneyTimeline = defineAsyncComponent(() => import('@/components/metrics/ReleaseJourneyTimeline.vue'))
 const ComplianceAuditWorkbench = defineAsyncComponent(
@@ -101,6 +100,7 @@ const sodComment = ref('核验通过，符合行内投产合规要求')
 const isCoreTab = computed(() => CORE_TABS.has(activeTab.value))
 const coreTab = computed<CoreAuditTab>(() => (isCoreTab.value ? (activeTab.value as CoreAuditTab) : 'overview'))
 const activeApp = computed(() => appContext.selectedApp)
+const itsmWorkbenchUrl = computed(() => getSubsystemUrl('itsm', '/?tab=changes'))
 
 const tabs = computed<BankTabItem[]>(() => [
   { id: 'overview', label: '治理总览' },
@@ -108,7 +108,6 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'diff', label: 'AI 变量比对' },
   { id: 'sod', label: '三权分立审批' },
   { id: 'bundles', label: '冻结发布包', badge: bundles.value.length },
-  { id: 'itsm', label: 'ITSM 变更与故障' },
   { id: 'qa-gate', label: 'QA 准入门禁' },
   { id: 'journey', label: '发布全景' },
   { id: 'knowledge', label: '规范知识库与审计' },
@@ -263,9 +262,25 @@ watch(
     <section v-else-if="activeTab === 'settings'" class="bank-section">
       <ReleaseSettingsView />
     </section>
-    <section v-else-if="activeTab === 'itsm'" class="bank-section" aria-label="ITSM 变更与重大故障">
-      <ChangeRequestPanel />
-      <MajorIncidentCard />
+    <section
+      v-else-if="activeTab === 'itsm'"
+      class="bank-section"
+      aria-label="ITSM 权威写面迁移说明"
+      data-testid="release-audit-itsm-moved"
+    >
+      <div class="bank-card">
+        <div class="bank-card-head"><h2>ITSM 权威写面已迁移</h2></div>
+        <div class="bank-card-body">
+          <p>
+            事件、变更与 ITSM 工作台权威写面已迁至 ITSM
+            服务管理中心（itsm.localhost:8186）。本中心保留发布合规（ReleaseProductionApproval、QA
+            门禁、冻结包与审计合规）能力，不再提供 ITSM 写按钮。
+          </p>
+          <a class="bank-btn is-sm is-primary" :href="itsmWorkbenchUrl" data-testid="release-audit-itsm-link"
+            >前往 ITSM 服务管理中心</a
+          >
+        </div>
+      </div>
     </section>
     <section v-else-if="activeTab === 'qa-gate'" class="bank-section" aria-label="QA 质量门禁与 UAT 签字">
       <QualityGatePanel :app-code="activeApp?.code" />

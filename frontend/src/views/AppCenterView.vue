@@ -26,7 +26,7 @@ import {
   type BoundServerItem,
   type MentionCandidateItem,
 } from '@/api/bankPlatform'
-import { getAccessToken } from '@/api/client'
+import { api } from '@/api/client'
 import { useAppContextStore, type BankEnvScope } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -106,23 +106,15 @@ async function loadArchitectureImage(url: string, workspaceToken?: number): Prom
   revokeArchBlob()
   if (!url) return
   try {
-    const headers: Record<string, string> = {}
-    const token = getAccessToken()
-    if (token) headers.Authorization = `Bearer ${token}`
-    const resp = await fetch(url, { headers, credentials: 'same-origin' })
-    if (!archImgLatest.isCurrent(imgToken)) return
-    if (workspaceToken !== undefined && !workspaceLatest.isCurrent(workspaceToken)) return
-    if (resp.ok) {
-      const blob = await resp.blob()
-      if (
-        !archImgLatest.isCurrent(imgToken) ||
-        (workspaceToken !== undefined && !workspaceLatest.isCurrent(workspaceToken))
-      ) {
-        return
-      }
-      revokeArchBlob()
-      archBlobUrl.value = URL.createObjectURL(blob)
+    const blob = await api.fetchBlob(url)
+    if (
+      !archImgLatest.isCurrent(imgToken) ||
+      (workspaceToken !== undefined && !workspaceLatest.isCurrent(workspaceToken))
+    ) {
+      return
     }
+    revokeArchBlob()
+    archBlobUrl.value = URL.createObjectURL(blob)
   } catch {
     // Non-fatal in test/offline preview
   }

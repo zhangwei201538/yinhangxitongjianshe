@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, getCurrentInstance, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ChannelModal from '@/components/modals/ChannelModal.vue'
 import RuleModal from '@/components/modals/RuleModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
@@ -21,12 +21,17 @@ const cmdb = useCmdbStore()
 const system = useSystemStore()
 const ui = useUiStore()
 const router = useRouter()
+const hasRoute = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$route)
+const route = hasRoute ? useRoute() : null
 
 const subTab = ref<'events' | 'rules' | 'channels'>('events')
 const events = ref<AlertEvent[]>([])
 const eventTotal = ref(0)
 const eventsLoading = ref(false)
 const eventsError = ref('')
+const eventsLoaded = ref(false)
+const focusedAlertId = ref<number | null>(null)
+const alertDeepLinkError = ref('')
 const rules = ref<AlertRule[]>([])
 const channels = ref<NotificationChannel[]>([])
 const listsLoading = ref(false)
@@ -103,6 +108,42 @@ const { page, pageSize, toggleSort, sortIndicator, buildBaseParams } = useListQu
   watchSources: () => [eventFilter.status, eventFilter.severity],
 })
 
+function getRequestedAlertParam(): string {
+  if (route) {
+    const raw = Array.isArray(route.query.alert) ? route.query.alert[0] : route.query.alert
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+  if (typeof window !== 'undefined') {
+    return (new URLSearchParams(window.location.search).get('alert') || '').trim()
+  }
+  return ''
+}
+
+function syncFocusedAlert(): void {
+  const raw = getRequestedAlertParam()
+  if (!raw) {
+    focusedAlertId.value = null
+    alertDeepLinkError.value = ''
+    return
+  }
+  subTab.value = 'events'
+  const numId = Number(raw)
+  if (!Number.isInteger(numId) || numId < 1) {
+    focusedAlertId.value = null
+    alertDeepLinkError.value = `告警事件编号无效（alert=${raw}）。`
+    return
+  }
+  if (!eventsLoaded.value) return
+  const matched = events.value.find((ev) => ev.id === numId)
+  if (matched) {
+    focusedAlertId.value = matched.id
+    alertDeepLinkError.value = ''
+  } else {
+    focusedAlertId.value = null
+    alertDeepLinkError.value = `未找到目标告警事件（alert=${raw}），可能已关闭或编号无效。`
+  }
+}
+
 async function loadEvents(): Promise<void> {
   const token = eventsLatest.begin()
   eventsLoading.value = true
@@ -118,11 +159,22 @@ async function loadEvents(): Promise<void> {
       : response
     events.value = data.items
     eventTotal.value = data.total
+    eventsLoaded.value = true
+    syncFocusedAlert()
   } catch (error) {
     if (eventsLatest.isCurrent(token)) eventsError.value = (error as Error).message
   } finally {
     if (eventsLatest.isCurrent(token)) eventsLoading.value = false
   }
+}
+
+if (route) {
+  watch(
+    () => route.query.alert,
+    () => {
+      syncFocusedAlert()
+    },
+  )
 }
 
 async function loadLists(): Promise<void> {
@@ -151,7 +203,11 @@ async function act(event: AlertEvent, action: 'ack' | 'resolve'): Promise<void> 
   if (isBusy('event', event.id)) return
   setBusy('event', event.id, true)
   try {
-    await api.post(`/alerts/events/${event.id}/${action}`, {})
+    if (action === 'ack') {
+      await api.post(`/alerts/events/${event.id}/ack`, {})
+    } else {
+      await api.post(`/alerts/events/${event.id}/resolve`, {})
+    }
     ui.notify(action === 'ack' ? `告警 #${event.id} 已确认` : `告警 #${event.id} 已标记解决`, 'success')
     await loadEvents()
     // 确认/解决会改变 firing_alerts_count 与 KPI 分布，同步刷新仪表盘缓存。
@@ -408,6 +464,15 @@ void loadAll()
     <ErrorBanner :message="eventsError" />
 
     <div
+      v-if="alertDeepLinkError"
+      class="rounded-control border border-rose-500/40 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+      role="alert"
+      data-testid="alert-deeplink-error"
+    >
+      {{ alertDeepLinkError }}
+    </div>
+
+    <div
       v-if="evaluateResult && evaluateResult.skipped_rules.length > 0"
       class="rounded-control border border-status-warning/40 bg-amber-500/10 px-4 py-2 text-xs text-status-warning"
     >
@@ -453,7 +518,13 @@ void loadAll()
             <tr v-else-if="events.length === 0">
               <td colspan="6" class="px-4 py-10 text-center text-ink-muted">当前筛选条件下无告警事件</td>
             </tr>
-            <tr v-for="event in events" :key="event.id" class="hover:bg-surface-hover">
+            <tr
+              v-for="event in events"
+              :key="event.id"
+              class="hover:bg-surface-hover"
+              :class="{ 'bg-rose-50/70 ring-1 ring-inset ring-rose-500': focusedAlertId === event.id }"
+              :data-testid="focusedAlertId === event.id ? 'alert-deeplink-target' : undefined"
+            >
               <td class="space-x-1 whitespace-nowrap px-4 py-3">
                 <span :class="statusBadgeClass(event.severity)">
                   {{ statusLabel(event.severity) }}

@@ -295,13 +295,14 @@ def rotate_signing_key(
 
 
 @router.get("/sessions")
-def list_sessions(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+def list_sessions(db: Session = Depends(get_db), _user: User = Depends(require_role("auditor"))):
     ensure_seeded(db)
     rows = db.query(AamSession).order_by(AamSession.id.desc()).limit(100).all()
     return {
         "items": [
             {
-                "session_id": s.session_id,
+                "id": s.id,
+                "session_ref": f"SESS-{s.id}",
                 "subject": s.subject,
                 "username": s.username,
                 "display_name": s.display_name,
@@ -321,28 +322,29 @@ def list_sessions(db: Session = Depends(get_db), _user: User = Depends(get_curre
     }
 
 
-@router.post("/sessions/{session_id}/revoke")
+@router.post("/sessions/{session_pk}/revoke")
 def revoke_session(
-    session_id: str,
+    session_pk: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    sess = db.query(AamSession).filter(AamSession.session_id == session_id).first()
+    sess = db.query(AamSession).filter(AamSession.id == session_pk).first()
     if sess is None:
         raise HTTPException(status_code=404, detail="会话不存在")
     sess.status = "revoked"
     sess.revoked_at = utc_now()
     sess.revoked_by = current_user.username
+    session_ref = f"SESS-{sess.id}"
     record_aam_audit(
         db,
         event_type="SESSION_FORCED_LOGOUT",
         actor=current_user.username,
         subject=sess.subject,
         client_id=sess.client_id,
-        detail=f"强制下线会话 {session_id}（用户 {sess.username}）",
+        detail=f"强制下线会话 {session_ref}（用户 {sess.username}）",
     )
     db.commit()
-    return {"ok": True, "session_id": session_id, "status": "revoked"}
+    return {"ok": True, "id": sess.id, "session_ref": session_ref, "status": "revoked"}
 
 
 @router.post("/tokens/test-issue")
@@ -355,6 +357,7 @@ def issue_test_token(
     ensure_seeded(db)
     session_id = f"test-sess-{secrets.token_hex(6)}"
     subject = f"aam-{hashlib.sha256(body.username.encode('utf-8')).hexdigest()[:12]}"
+    target_user = db.query(User).filter(User.username == body.username).first()
     sess = AamSession(
         session_id=session_id,
         subject=subject,
@@ -365,6 +368,7 @@ def issue_test_token(
         ip_address=request.client.host if request.client else "127.0.0.1",
         user_agent="AAM-TestConsole/1.0",
         mfa_verified=False,
+        user_token_version=int(getattr(target_user, "token_version", 0) or 0) if target_user else None,
         status="active",
         created_at=utc_now(),
         last_seen_at=utc_now(),
@@ -372,6 +376,8 @@ def issue_test_token(
         seeded_demo=False,
     )
     db.add(sess)
+    db.flush()
+    session_ref = f"SESS-{sess.id}"
     token = sign_rs256_jwt(
         db,
         {
@@ -394,16 +400,16 @@ def issue_test_token(
         actor=current_user.username,
         subject=subject,
         client_id=body.client_id,
-        detail=f"签发测试令牌 sid={session_id} role={body.role}",
+        detail=f"签发测试令牌 {session_ref} role={body.role}",
     )
     db.commit()
-    return {"access_token": token, "session_id": session_id, "expires_in": body.ttl_minutes * 60}
+    return {"access_token": token, "id": sess.id, "session_ref": session_ref, "expires_in": body.ttl_minutes * 60}
 
 
 @router.post("/tokens/revoke")
 def revoke_test_token(
-    session_id: str = Query(...),
+    session_pk: int = Query(..., alias="id"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    return revoke_session(session_id=session_id, db=db, current_user=current_user)
+    return revoke_session(session_pk=session_pk, db=db, current_user=current_user)

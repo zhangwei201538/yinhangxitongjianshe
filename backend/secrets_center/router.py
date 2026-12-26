@@ -1,4 +1,4 @@
-"""REST API for D-52 (prefix ``/api/v1/secrets`` when mounted with ``settings.API_PREFIX``).
+"""Secrets-ledger REST API (mounted under ``settings.API_PREFIX``).
 
 Contract C1 routes:
   GET    /secrets/assets                      admin|sec_admin|auditor|sys_admin

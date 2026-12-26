@@ -13,6 +13,7 @@ from backend.aam_portal.routes import (
     audit_users,
     dual_control,
     governance,
+    iga,
     oidc_authorize,
     oidc_tokens,
     sessions,
@@ -21,6 +22,12 @@ from backend.aam_portal.routes import (
 oidc_router = APIRouter(tags=["AAM OIDC Provider"])
 oidc_router.include_router(oidc_tokens.router)
 oidc_router.include_router(oidc_authorize.router)
+
+# Stage A: the IGA router is mounted ONLY on the AAM host (aam_portal.main),
+# not on the shared aam_api_router, so the legacy monolith (backend.main) keeps
+# its pinned route surface and IGA stays AAM-owned.
+iga_router = APIRouter(prefix="/api/v1/aam", tags=["AAM IGA"])
+iga_router.include_router(iga.router)
 
 aam_api_router = APIRouter(prefix="/api/v1/aam", tags=["AAM Portal Management"])
 aam_api_router.include_router(sessions.router)

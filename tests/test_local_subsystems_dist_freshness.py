@@ -1,4 +1,8 @@
-"""D-60: local five-process runner must reject stale frontend dist builds."""
+"""D-60: local six-process runner must reject stale frontend dist builds.
+
+The not-yet-delivered ITSM dist is the sole explicit D-89 exemption: it is
+announced as pending, while any missing or stale non-ITSM dist remains fatal.
+"""
 
 from __future__ import annotations
 
@@ -28,7 +32,9 @@ def _touch(path: Path, mtime: float) -> None:
     os.utime(path, (mtime, mtime))
 
 
-def _fake_repo(tmp_path: Path, *, dist_mtime: float, source_mtime: float) -> Path:
+def _fake_repo(
+    tmp_path: Path, *, dist_mtime: float, source_mtime: float, include_itsm: bool = True
+) -> Path:
     root = tmp_path / "repo"
     frontend = root / "frontend"
     _touch(frontend / "src" / "main.ts", source_mtime)
@@ -37,6 +43,8 @@ def _fake_repo(tmp_path: Path, *, dist_mtime: float, source_mtime: float) -> Pat
     _touch(frontend / "vite.config.ts", source_mtime - 30)
     for name in ("aam", "dev-release", "release-audit", "infra", "obs"):
         _touch(frontend / "dist" / name / "index.html", dist_mtime)
+    if include_itsm:
+        _touch(frontend / "dist" / "itsm" / "index.html", dist_mtime)
     return root
 
 
@@ -86,7 +94,7 @@ def test_stale_dist_fails_with_exit_2_and_lists_every_stale_app(tmp_path, monkey
     assert captured == {}
     err = capsys.readouterr().err
     assert "cd frontend && npm ci && npm run build" in err
-    for key in ("aam", "dev", "audit", "infra", "obs"):
+    for key in ("aam", "dev", "audit", "infra", "obs", "itsm"):
         assert f"stale: {key} (" in err
     assert "frontend/src/main.ts" in err
 
@@ -116,7 +124,7 @@ def test_skip_dist_check_bypasses_freshness_gate(tmp_path, monkeypatch, capsys):
 def test_missing_shared_source_is_undeterminable_and_does_not_fail(tmp_path, monkeypatch, capsys):
     local = _load_local_runner()
     root = tmp_path / "repo"
-    for name in ("aam", "dev-release", "release-audit", "infra", "obs"):
+    for name in ("aam", "dev-release", "release-audit", "infra", "obs", "itsm"):
         _touch(root / "frontend" / "dist" / name / "index.html", 1_000.0)
     captured = _patch_runner(monkeypatch, local, root)
 
@@ -124,6 +132,47 @@ def test_missing_shared_source_is_undeterminable_and_does_not_fail(tmp_path, mon
     assert local.run(_run_args()) == 1
     assert captured == {"spawned": "aam"}
     assert "无法判定" in capsys.readouterr().err
+
+
+def test_missing_itsm_dist_is_disclosed_and_never_reported_as_fresh(tmp_path, monkeypatch, capsys):
+    local = _load_local_runner()
+    root = _fake_repo(tmp_path, dist_mtime=2_000.0, source_mtime=1_000.0, include_itsm=False)
+    captured = _patch_runner(monkeypatch, local, root)
+
+    assert local.run(_run_args()) == 1  # aborts at spawn only after the gate accepts the other five
+    assert captured == {"spawned": "aam"}
+    err = capsys.readouterr().err
+    assert "[pending] itsm" in err
+    assert "itsm" in err and "index.html" in err
+    assert "deferred" in err
+    assert "stale:" not in err
+
+
+def test_missing_other_dist_still_fails_even_when_itsm_is_pending(tmp_path, monkeypatch, capsys):
+    local = _load_local_runner()
+    root = _fake_repo(tmp_path, dist_mtime=2_000.0, source_mtime=1_000.0, include_itsm=False)
+    (root / "frontend" / "dist" / "obs" / "index.html").unlink()
+    captured = _patch_runner(monkeypatch, local, root)
+
+    assert local.run(_run_args()) == 2
+    assert captured == {}
+    err = capsys.readouterr().err
+    assert "[pending] itsm" in err
+    assert "前端构建产物缺失" in err
+    assert "obs" in err
+    assert "itsm/index.html" not in err.split("缺少：", 1)[1]
+
+
+def test_port_base_must_leave_five_successor_ports_within_range(tmp_path, monkeypatch, capsys):
+    local = _load_local_runner()
+    root = _fake_repo(tmp_path, dist_mtime=2_000.0, source_mtime=1_000.0)
+    captured = _patch_runner(monkeypatch, local, root)
+
+    assert local.run(argparse.Namespace(**{**_run_args().__dict__, "port_base": 65531})) == 2
+    assert captured == {}
+    assert "连续 6 个端口" in capsys.readouterr().err
+    assert local.run(argparse.Namespace(**{**_run_args().__dict__, "port_base": 65530})) == 1
+    assert captured == {"spawned": "aam"}
 
 
 def test_latest_frontend_source_ignores_empty_dirs_and_picks_newest_file(tmp_path):

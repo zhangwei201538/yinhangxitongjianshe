@@ -1,4 +1,4 @@
-﻿"""流水线 live 模式诚实化与运行可观测性。
+"""流水线 live 模式诚实化与运行可观测性。
 
 审查发现（行号基于 56efbf2）：
 - `live` 模式只改日志文本：构建步骤写"已预留 CI/CD 构建器执行挂钩"，部署步骤写"已触发
@@ -10,6 +10,7 @@ import json
 import time
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.core.config import settings
@@ -18,6 +19,28 @@ from backend.core.security import hash_password
 from backend.main import app
 from backend.models.bank_platform import AppPermission, PipelineRun
 from backend.models.models import ServerAsset, User
+from backend.services.pipeline import runtime
+
+
+@pytest.fixture(autouse=True)
+def _redis_pipeline_lease_guard(monkeypatch):
+    class FakeLease:
+        backend = "redis"
+
+    class FakeGuard:
+        def __init__(self, run_id: int, lease=None):
+            self.run_id = run_id
+            self.lease = lease or FakeLease()
+            self.acquired = True
+            self.is_valid = True
+
+        def start(self):
+            return None
+
+        def stop(self):
+            self.is_valid = False
+
+    monkeypatch.setattr(runtime, "PipelineLeaseGuard", FakeGuard)
 
 PASSWORD = "Pass1234!"
 
@@ -421,4 +444,3 @@ def test_step_config_rejects_unknown_keys_and_bad_values():
         assert set(build["config_schema"]) == {"build_tool", "hotfix"}
         assert build["config_schema"]["build_tool"]["values"] == ["docker", "tarball"]
         assert build["default_config"] == {"build_tool": "docker"}
-

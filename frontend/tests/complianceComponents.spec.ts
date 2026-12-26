@@ -59,16 +59,18 @@ describe('bank compliance components & error trace fallback', () => {
       last_login_at: null,
     }
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path.startsWith('/pam/recordings')) return { items: [] }
-      if (path === '/pam/sessions/active') {
+      if (path.startsWith('/pam/sessions') && !path.includes('/active')) {
         return {
           items: [
             {
-              session_id: 'sess-1',
+              session_id: 'rec-1',
               username: 'ops1',
-              hostname: 'prod-db-01',
+              asset_id: 5,
+              asset_name: 'prod-db-01',
               client_ip: '10.0.0.9',
               started_at: '2026-12-20T00:00:00Z',
+              size_bytes: 1024,
+              filename: 'rec1.cast',
             },
           ],
         }
@@ -83,7 +85,7 @@ describe('bank compliance components & error trace fallback', () => {
     expect(wrapper.text()).toContain('暂无重大故障报告，无法生成监管快报')
     expect(getSpy.mock.calls.some(([p]) => String(p).includes('regulatory-report'))).toBe(false)
     expect(wrapper.text()).toContain('ops1 @ prod-db-01')
-    expect(wrapper.text()).toContain('仅系统管理员/安全保密员可强制下线在线会话')
+    expect(wrapper.text()).toContain('仅系统管理员/安全保密员可查看与强制下线在线会话')
     expect(wrapper.findAll('button').some((b) => b.text() === '强踢')).toBe(false)
     wrapper.unmount()
   })
@@ -106,20 +108,22 @@ describe('bank compliance components & error trace fallback', () => {
     const notifySpy = vi.spyOn(ui, 'notify')
     const downloadSpy = vi.spyOn(api, 'download').mockResolvedValueOnce(undefined)
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
-      if (path.startsWith('/pam/recordings')) return { items: [] }
       if (path === '/pam/sessions/active') {
         return {
           items: [
             {
               session_id: 'sess-9',
               username: 'ops2',
-              hostname: 'prod-app-09',
-              client_ip: '10.0.0.10',
-              started_at: '2026-12-20T00:00:00Z',
+              role: 'operator',
+              asset_id: 9,
+              asset_auth_type: 'key',
+              required_role: 'operator',
+              connected_at: '2026-12-20T00:00:00Z',
             },
           ],
         }
       }
+      if (path.startsWith('/pam/sessions')) return { items: [] }
       if (path === '/itsm/incidents') {
         return {
           items: [

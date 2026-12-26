@@ -294,6 +294,26 @@ def list_coolify_deployments(db: Session, app_uuid: str, limit: int = 10) -> Lis
     ]
 
 
+def get_coolify_deployment(db: Session, app_uuid: str, deployment_uuid: str) -> Dict[str, Any]:
+    """Read one deployment honestly; transport errors and missing UUIDs are not success."""
+    eff = get_effective_paas_config(db)
+    if not eff["coolify_url"] or not eff["coolify_token"]:
+        raise HTTPException(status_code=400, detail="未配置 Coolify URL 或 Token")
+    res = _request_json(
+        "GET",
+        f"{eff['coolify_url']}/api/v1/deployments/applications/{app_uuid}",
+        headers=_coolify_headers(eff["coolify_token"]),
+    )
+    if not res["ok"]:
+        raise HTTPException(status_code=502, detail=f"查询 Coolify 部署失败：{res['error']}")
+    raw = res["data"]
+    items = raw.get("deployments") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and (item.get("deployment_uuid") or item.get("uuid")) == deployment_uuid:
+            return {"deployment_uuid": deployment_uuid, "status": str(item.get("status") or "unknown")}
+    return {"deployment_uuid": deployment_uuid, "status": "not_found"}
+
+
 def trigger_coolify_deploy(db: Session, app_uuid: str, force_rebuild: bool = False) -> Dict[str, Any]:
     eff = get_effective_paas_config(db)
     if not eff["coolify_url"] or not eff["coolify_token"]:

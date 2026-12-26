@@ -1,4 +1,4 @@
-"""D-40: local five-process runner must isolate mutable runtime directories."""
+"""D-40: local six-process runner must isolate mutable runtime directories."""
 
 import argparse
 import importlib.util
@@ -60,7 +60,7 @@ def test_local_runtime_dirs_are_under_one_run_root_and_outside_repo_data(tmp_pat
         runtime_dir=run_root,
         parent_env={"OPS_UPLOAD_DIR": "C:\\must-not-leak\\uploads", "PATH": "/usr/bin"},
     )
-    assert [entry["key"] for entry in plan] == ["aam", "dev", "audit", "infra", "obs"]
+    assert [entry["key"] for entry in plan] == ["aam", "dev", "audit", "infra", "obs", "itsm"]
     for entry in plan:
         assert all(entry["env"][key] == str(path) for key, path in expected.items())
 

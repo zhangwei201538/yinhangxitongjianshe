@@ -12,6 +12,7 @@ Rules for adding a migration:
 
 import logging
 import threading
+from contextlib import contextmanager
 from typing import Callable, List, Tuple
 
 from sqlalchemy import inspect, text
@@ -32,6 +33,41 @@ def _is_memory_sqlite(engine: Engine) -> bool:
         return False
     database = engine.url.database
     return database in (None, "", ":memory:") or "memory" in str(engine.url.query)
+
+
+@contextmanager
+def migration_connection(engine: Engine):
+    """Serialize DDL plus versioned migrations across every application process."""
+    with _MIGRATION_THREAD_LOCK:
+        if engine.dialect.name == "postgresql":
+            conn = engine.connect()
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_ADVISORY_KEY})
+            conn.commit()
+            try:
+                with conn.begin():
+                    yield conn
+            finally:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_ADVISORY_KEY})
+                conn.commit()
+                conn.close()
+            return
+
+        if engine.dialect.name == "sqlite" and not _is_memory_sqlite(engine):
+            conn = engine.connect()
+            try:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                try:
+                    yield conn
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            finally:
+                conn.close()
+            return
+
+        with engine.begin() as conn:
+            yield conn
 
 
 def column_exists(conn: Connection, table: str, column: str) -> bool:
@@ -476,7 +512,8 @@ def _m023_aam_mfa_session_policies_and_demo_marker(conn: Connection) -> None:
         add_column_if_missing(conn, "aam_auth_codes", "mfa_verified", "BOOLEAN NOT NULL DEFAULT FALSE")
 
     if inspector.has_table("aam_sessions"):
-        add_column_if_missing(conn, "aam_sessions", "last_seen_at", "DATETIME" if conn.dialect.name == "sqlite" else "TIMESTAMP")
+        last_seen_type = "DATETIME" if conn.dialect.name == "sqlite" else "TIMESTAMP"
+        add_column_if_missing(conn, "aam_sessions", "last_seen_at", last_seen_type)
         add_column_if_missing(conn, "aam_sessions", "seeded_demo", "BOOLEAN NOT NULL DEFAULT FALSE")
         conn.execute(
             text(
@@ -657,7 +694,7 @@ def _m033_itsm_change_center(conn: Connection) -> None:
 
 
 def _m034_secrets_ledger_tables(conn: Connection) -> None:
-    """Create the D-52 secrets ledger tables (idempotent, additive; no existing table altered).
+    """Create secrets-ledger tables (idempotent, additive; no existing table altered).
 
     ``secrets_assets`` carries the C1 catalog fields with unique
     ``(provider, provider_ref, version)``; ``secrets_access_events`` stores actor/action/
@@ -667,6 +704,239 @@ def _m034_secrets_ledger_tables(conn: Connection) -> None:
 
     SecretsAsset.__table__.create(bind=conn, checkfirst=True)
     SecretsAccessEvent.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m035_aam_session_epoch_and_mfa_rotation(conn: Connection) -> None:
+    """Add AAM session security epoch (user_token_version) and MFA rotation staging columns.
+
+    Pre-existing ``aam_sessions`` rows intentionally keep ``user_token_version = NULL`` so
+    runtime validation fails closed and forces re-authentication after upgrading.
+    """
+    inspector = inspect(conn)
+    if inspector.has_table("aam_sessions"):
+        add_column_if_missing(conn, "aam_sessions", "user_token_version", "INTEGER")
+    if inspector.has_table("aam_mfa_credentials"):
+        add_column_if_missing(conn, "aam_mfa_credentials", "pending_secret_encrypted", "TEXT")
+        add_column_if_missing(
+            conn,
+            "aam_mfa_credentials",
+            "pending_created_at",
+            "DATETIME" if conn.dialect.name == "sqlite" else "TIMESTAMP",
+        )
+
+def _m036_qa_release_and_reservation_constraints(conn: Connection) -> None:
+    """Bind releases to immutable evidence and enforce one active QA reservation."""
+    for table in ("release_deployment_runs", "release_batch_deployments"):
+        if inspect(conn).has_table(table):
+            add_column_if_missing(conn, table, "version", "VARCHAR(128) NOT NULL DEFAULT ''")
+            add_column_if_missing(conn, table, "image_digest", "VARCHAR(160) NOT NULL DEFAULT ''")
+    if inspect(conn).has_table("qa_quality_waivers"):
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_qa_waiver_gate_finding "
+                "ON qa_quality_waivers (gate_id, vulnerability_id)"
+            )
+        )
+    if inspect(conn).has_table("qa_test_env_reservations"):
+        conn.execute(
+            text(
+                "UPDATE qa_test_env_reservations SET status='expired', "
+                "released_at=CURRENT_TIMESTAMP, force_released=TRUE "
+                "WHERE status='active' AND id NOT IN "
+                "(SELECT MAX(id) FROM qa_test_env_reservations WHERE status='active' GROUP BY environment)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_qa_active_environment "
+                "ON qa_test_env_reservations (environment) WHERE status='active'"
+            )
+        )
+    if inspect(conn).has_table("batch_jobs"):
+        add_column_if_missing(conn, "batch_jobs", "claim_token", "VARCHAR(128)")
+        add_column_if_missing(conn, "batch_jobs", "claimed_at", "TIMESTAMP")
+    if inspect(conn).has_table("batch_job_results") and column_exists(conn, "batch_job_results", "hostname"):
+        conn.execute(
+            text(
+                "DELETE FROM batch_job_results WHERE id NOT IN "
+                "(SELECT MIN(id) FROM batch_job_results GROUP BY job_id, hostname)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_result_job_hostname "
+                "ON batch_job_results (job_id, hostname)"
+            )
+        )
+    alert_columns = (
+        {column["name"] for column in inspect(conn).get_columns("alert_events")}
+        if inspect(conn).has_table("alert_events")
+        else set()
+    )
+    if {"status", "rule_id", "asset_id", "resolved_at"}.issubset(alert_columns):
+        conn.execute(
+            text(
+                "UPDATE alert_events SET status='resolved', resolved_at=CURRENT_TIMESTAMP "
+                "WHERE status IN ('firing','acknowledged') AND rule_id IS NOT NULL "
+                "AND asset_id IS NOT NULL AND id NOT IN "
+                "(SELECT MAX(id) FROM alert_events WHERE status IN ('firing','acknowledged') AND rule_id IS NOT NULL "
+                "AND asset_id IS NOT NULL GROUP BY rule_id, asset_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_active_rule_asset "
+                "ON alert_events (rule_id, asset_id) "
+                "WHERE status IN ('firing','acknowledged') AND rule_id IS NOT NULL AND asset_id IS NOT NULL"
+            )
+        )
+        if "hostname" in alert_columns:
+            conn.execute(
+                text(
+                    "UPDATE alert_events SET status='resolved', resolved_at=CURRENT_TIMESTAMP "
+                    "WHERE status IN ('firing','acknowledged') AND rule_id IS NOT NULL "
+                    "AND asset_id IS NULL AND id NOT IN "
+                    "(SELECT MAX(id) FROM alert_events WHERE status IN ('firing','acknowledged') "
+                    "AND rule_id IS NOT NULL "
+                    "AND asset_id IS NULL GROUP BY rule_id, hostname)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_active_manual_rule_host "
+                    "ON alert_events (rule_id, hostname) "
+                    "WHERE status IN ('firing','acknowledged') AND rule_id IS NOT NULL AND asset_id IS NULL"
+                )
+            )
+        if {"rule_name", "metric"}.issubset(alert_columns):
+            conn.execute(
+                text(
+                    "UPDATE alert_events SET status='resolved', resolved_at=CURRENT_TIMESTAMP "
+                    "WHERE status IN ('firing','acknowledged') AND rule_id IS NULL "
+                    "AND metric='secret_expiry_days' AND id NOT IN "
+                    "(SELECT MAX(id) FROM alert_events WHERE status IN ('firing','acknowledged') AND rule_id IS NULL "
+                    "AND metric='secret_expiry_days' GROUP BY rule_name)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_active_secret_expiry "
+                    "ON alert_events (rule_name) "
+                    "WHERE status IN ('firing','acknowledged') AND rule_id IS NULL "
+                    "AND metric='secret_expiry_days'"
+                )
+            )
+    from backend.models.models import NotificationOutbox
+
+    NotificationOutbox.__table__.create(bind=conn, checkfirst=True)
+
+
+def _m037_aam_iga_and_machine_identities(conn: Connection) -> None:
+    """v37 (Antigravity): AAM OIDC audiences, service accounts, JML, recertification, third-party governance."""
+    from backend.aam_portal.models import (
+        AamJmlRequest,
+        AamRecertCampaign,
+        AamRecertItem,
+        AamServiceAccount,
+        AamThirdPartyAccess,
+        AamThirdPartyOrg,
+    )
+
+    if inspect(conn).has_table("aam_oidc_clients"):
+        add_column_if_missing(
+            conn,
+            "aam_oidc_clients",
+            "audiences",
+            "JSON NOT NULL DEFAULT '[]'",
+        )
+
+    for model in (
+        AamServiceAccount,
+        AamJmlRequest,
+        AamRecertCampaign,
+        AamRecertItem,
+        AamThirdPartyOrg,
+        AamThirdPartyAccess,
+    ):
+        model.__table__.create(bind=conn, checkfirst=True)
+
+
+_STAGE_A_V38_TABLES = (
+    "workflow_definitions",
+    "workflow_instances",
+    "workflow_instance_stages",
+    "workflow_decisions",
+    "workflow_delegations",
+    "workflow_events",
+    "domain_events_outbox",
+    "domain_event_consumer_offsets",
+    "domain_event_deliveries",
+    "domain_event_dead_letters",
+    "notification_subscriptions",
+    "notification_preferences",
+    "notification_oncall_agents",
+    "notification_digests",
+    "notification_deliveries",
+    "notification_delivery_attempts",
+    "master_organizations",
+    "master_vendors",
+    "master_service_catalog",
+)
+
+_STAGE_A_V39_TABLES = (
+    "itsm_business_calendars",
+    "itsm_sla_policies",
+    "itsm_sla_trackers",
+    "itsm_problems",
+    "itsm_problem_incident_links",
+    "itsm_known_errors",
+    "itsm_knowledge_articles",
+    "itsm_improvement_actions",
+)
+
+
+def _create_stage_a_tables(conn: Connection, table_names: Tuple[str, ...]) -> None:
+    """Create a fixed, additive set of ORM tables in FK-safe order.
+
+    ``MetaData.create_all(tables=...)`` sorts the requested tables by their
+    declared foreign keys, so SQLite and PostgreSQL behave the same way.  The
+    requested table list is explicit: an accidental change to a model's
+    ``__tablename__`` fails the migration instead of silently skipping it.
+    """
+    # Import dependency model modules so every referenced FK is registered on
+    # the shared metadata before create_all sorts the new tables.
+    import backend.master_data.models  # noqa: F401
+    import backend.models.bank_platform  # noqa: F401
+    import backend.models.infra_ops  # noqa: F401
+    import backend.models.models  # noqa: F401
+    import backend.models.obs_collab  # noqa: F401
+    import backend.notification_center.models  # noqa: F401
+    from backend.core.database import Base
+
+    if any(name.startswith("workflow_") for name in table_names):
+        import backend.workflow.models  # noqa: F401
+    if any(name.startswith(("domain_event", "master_")) for name in table_names):
+        import backend.domain_events.models  # noqa: F401
+    if any(name.startswith("itsm_") for name in table_names):
+        import backend.itsm_hub.mvp_models  # noqa: F401
+
+    missing = [name for name in table_names if name not in Base.metadata.tables]
+    if missing:
+        raise RuntimeError(f"阶段 A 迁移缺少模型表: {', '.join(missing)}")
+    tables = [Base.metadata.tables[name] for name in table_names]
+    Base.metadata.create_all(bind=conn, tables=tables, checkfirst=True)
+
+
+def _m038_stage_a_shared_foundation(conn: Connection) -> None:
+    """D-88 v38: workflow, domain-event outbox and notification/master-data."""
+
+    _create_stage_a_tables(conn, _STAGE_A_V38_TABLES)
+
+
+def _m039_itsm_mvp(conn: Connection) -> None:
+    """D-89 v39: Problem, known error, SLA, knowledge and improvement tables."""
+
+    _create_stage_a_tables(conn, _STAGE_A_V39_TABLES)
 
 
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
@@ -704,6 +974,11 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (32, "aam_governance_and_dual_control_tables", _m032_aam_governance_and_dual_control_tables),
     (33, "itsm_change_center", _m033_itsm_change_center),
     (34, "secrets_ledger_tables", _m034_secrets_ledger_tables),
+    (35, "aam_session_epoch_and_mfa_rotation", _m035_aam_session_epoch_and_mfa_rotation),
+    (36, "qa_release_and_reservation_constraints", _m036_qa_release_and_reservation_constraints),
+    (37, "aam_iga_and_machine_identities", _m037_aam_iga_and_machine_identities),
+    (38, "stage_a_shared_foundation", _m038_stage_a_shared_foundation),
+    (39, "itsm_mvp", _m039_itsm_mvp),
 ]
 
 
@@ -750,32 +1025,5 @@ def run_migrations(engine: Engine) -> List[int]:
     Concurrent startup is serialized: PostgreSQL uses `pg_advisory_lock`, file-backed
     SQLite uses `BEGIN IMMEDIATE`; in-memory SQLite is per-test and needs no DB lock.
     """
-    with _MIGRATION_THREAD_LOCK:
-        if engine.dialect.name == "postgresql":
-            with engine.connect() as conn:
-                conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_ADVISORY_KEY})
-                conn.commit()
-                try:
-                    with conn.begin():
-                        applied = _apply_pending(conn)
-                finally:
-                    conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _MIGRATION_ADVISORY_KEY})
-                    conn.commit()
-            return applied
-
-        if engine.dialect.name == "sqlite" and not _is_memory_sqlite(engine):
-            with engine.connect() as conn:
-                # Acquire the database write lock before reading the version table so
-                # two containers cannot apply the same migration concurrently.
-                conn.exec_driver_sql("BEGIN IMMEDIATE")
-                try:
-                    applied = _apply_pending(conn)
-                    conn.commit()
-                except Exception:
-                    conn.rollback()
-                    raise
-            return applied
-
-        with engine.begin() as conn:
-            applied = _apply_pending(conn)
-        return applied
+    with migration_connection(engine) as conn:
+        return _apply_pending(conn)

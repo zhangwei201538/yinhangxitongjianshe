@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""In-place deploy of the standalone 5-subsystem stack to a production host.
+"""In-place deploy of the standalone 6-subsystem stack to a production host.
 
 Usage:
   AETHER_HOST=<ip-or-dns> AETHER_HOST_FP=SHA256:... AETHER_DOMAIN=<apex> AETHER_SHA=<short-sha> \
@@ -8,6 +8,7 @@ Usage:
 Password is read from the one-time file and never printed.
 The host key fingerprint is pinned via AETHER_HOST_FP and checked before authentication.
 """
+
 from __future__ import annotations
 
 import base64
@@ -15,7 +16,6 @@ import hashlib
 import os
 import shlex
 import sys
-import time
 from pathlib import Path
 
 import paramiko
@@ -35,7 +35,9 @@ UPLOADS = {
     HERE / f"docker-compose.prod.{SHA}.yml": f"{STAGE}/docker-compose.prod.yml",
     HERE / "update_env_standalone.py": f"{STAGE}/update_env_standalone.py",
     HERE / "Caddyfile.new": f"{STAGE}/Caddyfile.new",
+    HERE / "verify_standalone_https.py": f"{STAGE}/verify_standalone_https.py",
 }
+QSTAGE = shlex.quote(STAGE)
 
 
 def _fingerprint(key) -> str:
@@ -70,7 +72,17 @@ def connect() -> paramiko.SSHClient:
         raise SystemExit("password file is empty")
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(_PinnedHostKeyPolicy(EXPECTED_FP))
-    client.connect(HOST, port=PORT, username=USER, password=pw, timeout=25, banner_timeout=25, auth_timeout=30, allow_agent=False, look_for_keys=False)
+    client.connect(
+        HOST,
+        port=PORT,
+        username=USER,
+        password=pw,
+        timeout=25,
+        banner_timeout=25,
+        auth_timeout=30,
+        allow_agent=False,
+        look_for_keys=False,
+    )
     client.get_transport().set_keepalive(15)
     return client
 
@@ -79,7 +91,7 @@ def run(client: paramiko.SSHClient, cmd: str, *, timeout: float = 1800, label: s
     print(f"\n$ {label or cmd}")
     ch = client.get_transport().open_session()
     ch.settimeout(timeout)
-    ch.exec_command(cmd)
+    ch.exec_command("bash -lc " + shlex.quote("set -euo pipefail\n" + cmd))
     while True:
         if ch.recv_ready():
             data = ch.recv(65536)
@@ -101,7 +113,10 @@ def run(client: paramiko.SSHClient, cmd: str, *, timeout: float = 1800, label: s
 
 
 def step_preflight(c: paramiko.SSHClient) -> None:
-    run(c, "hostname; . /etc/os-release; echo $PRETTY_NAME; docker --version; docker compose version; caddy version; ufw status | head -3; df -h / | tail -1; free -m | sed -n '1,2p'")
+    run(
+        c,
+        "hostname; . /etc/os-release; echo $PRETTY_NAME; docker --version; docker compose version; caddy version; ufw status | head -3; df -h / | tail -1; free -m | sed -n '1,2p'",
+    )
     run(c, "ls -la /opt/aether-ops | head -25")
     run(c, "cd /opt/aether-ops && docker compose ps 2>&1 | head -16")
     run(c, "docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -12")
@@ -109,15 +124,26 @@ def step_preflight(c: paramiko.SSHClient) -> None:
 
 def step_backup(c: paramiko.SSHClient) -> None:
     script = (
-        "set -e; ts=$(date -u +%Y%m%dT%H%M%SZ); BK=/root/aether-pre-standalone-$ts; mkdir -p $BK; chmod 700 $BK; "
-        "tar -czf $BK/opt-aether-ops.tgz -C /opt aether-ops; "
-        "cp /etc/caddy/Caddyfile $BK/Caddyfile.before; "
-        "docker exec aether-db sh -c 'pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\"' | gzip > $BK/db.sql.gz; "
-        "docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' > $BK/images.before.txt; "
-        "ufw status verbose > $BK/ufw.before.txt; "
-        "ls -la $BK; echo BACKUP_DIR=$BK"
+        "set -euo pipefail; umask 077; ts=$(date -u +%Y%m%dT%H%M%SZ); "
+        "BK=/root/aether-pre-standalone-$ts; TMP=/root/.aether-pre-standalone-$ts.$$.tmp; "
+        'test ! -e "$BK"; mkdir -p "$TMP"; chmod 700 "$TMP"; '
+        'tar -czf "$TMP/opt-aether-ops.tgz" -C /opt aether-ops; '
+        'if test -f /etc/caddy/Caddyfile; then cp /etc/caddy/Caddyfile "$TMP/Caddyfile.before"; fi; '
+        'docker exec aether-db sh -c \'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump --format=custom --no-owner --no-privileges -U "$POSTGRES_USER" -d "$POSTGRES_DB"\' > "$TMP/database.dump"; '
+        'docker exec -i aether-db pg_restore --list < "$TMP/database.dump" > /dev/null; '
+        "image=$(docker inspect --format '{{.Image}}' aether-infra-ops); "
+        "docker run --rm --volumes-from aether-infra-ops:ro --workdir /app/data --entrypoint tar "
+        '"$image" -czf - uploads recordings/ssh compliance_archives > "$TMP/persistent-files.tgz"; '
+        'tar -tzf "$TMP/persistent-files.tgz" > /dev/null; '
+        "docker run --rm --volumes-from aether-redis:ro --workdir /data --entrypoint tar "
+        '"$image" -czf - . > "$TMP/redis-data.tgz"; '
+        'tar -tzf "$TMP/redis-data.tgz" > /dev/null; '
+        "docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' > \"$TMP/images.before.txt\"; "
+        'ufw status verbose > "$TMP/ufw.before.txt"; '
+        '(cd "$TMP" && sha256sum database.dump persistent-files.tgz redis-data.tgz opt-aether-ops.tgz > SHA256SUMS && sha256sum -c SHA256SUMS); '
+        'mv "$TMP" "$BK"; ls -la "$BK"; echo BACKUP_DIR="$BK"'
     )
-    run(c, script, label="backup /opt/aether-ops + pg_dump + caddyfile")
+    run(c, script, label="atomic backup of database, all persistent volumes and configuration")
 
 
 def step_upload(c: paramiko.SSHClient) -> None:
@@ -131,43 +157,83 @@ def step_upload(c: paramiko.SSHClient) -> None:
 
 def step_switch(c: paramiko.SSHClient) -> None:
     script = (
-        "set -e\n"
+        "set -euo pipefail\n"
         "cd /opt/aether-ops\n"
         "rm -rf /tmp/aether-new && mkdir -p /tmp/aether-new\n"
-        f"tar -xzf {STAGE}/{TARBALL} -C /tmp/aether-new\n"
+        f"tar -xzf {shlex.quote(f'{STAGE}/{TARBALL}')} -C /tmp/aether-new\n"
         "find /opt/aether-ops -mindepth 1 -maxdepth 1 ! -name .env ! -name data -exec rm -rf {} +\n"
         "cp -a /tmp/aether-new/. /opt/aether-ops/\n"
-        "cp /root/aether-standalone-upload/docker-compose.prod.yml /opt/aether-ops/docker-compose.prod.yml\n"
-        "cp /root/aether-standalone-upload/docker-compose.prod.yml /opt/aether-ops/docker-compose.yml\n"
-        f"AETHER_DOMAIN={shlex.quote(DOMAIN)} python3 {STAGE}/update_env_standalone.py\n"
+        f"cp {QSTAGE}/docker-compose.prod.yml /opt/aether-ops/docker-compose.prod.yml\n"
+        f"cp {QSTAGE}/docker-compose.prod.yml /opt/aether-ops/docker-compose.yml\n"
+        f"AETHER_DOMAIN={shlex.quote(DOMAIN)} python3 {QSTAGE}/update_env_standalone.py\n"
         "docker compose -f docker-compose.yml config -q && echo COMPOSE_CONFIG_OK\n"
     )
     run(c, script, label="replace source + prod compose + .env merge")
-    run(c, "cd /opt/aether-ops && docker compose -f docker-compose.yml build", timeout=3600, label="docker compose build (server-side)")
-    run(c, "cd /opt/aether-ops && docker compose -f docker-compose.yml up -d --remove-orphans", timeout=900, label="docker compose up -d")
+    run(
+        c,
+        "cd /opt/aether-ops && docker compose -f docker-compose.yml build",
+        timeout=3600,
+        label="docker compose build (server-side)",
+    )
+    run(
+        c,
+        "cd /opt/aether-ops && docker compose -f docker-compose.yml up -d --remove-orphans",
+        timeout=900,
+        label="docker compose up -d",
+    )
     run(c, "cd /opt/aether-ops && docker compose ps", timeout=120)
 
 
 def step_caddy(c: paramiko.SSHClient) -> None:
     script = (
-        "set -e; cp /etc/caddy/Caddyfile /root/aether-standalone-upload/Caddyfile.before.reload; "
-        "cp /root/aether-standalone-upload/Caddyfile.new /etc/caddy/Caddyfile; "
-        "caddy validate --config /etc/caddy/Caddyfile; systemctl reload caddy; systemctl is-active caddy"
+        "set -euo pipefail; "
+        f"caddy validate --config {QSTAGE}/Caddyfile.new; "
+        f"cp /etc/caddy/Caddyfile {QSTAGE}/Caddyfile.before.reload; "
+        f"install -m 0644 {QSTAGE}/Caddyfile.new /etc/caddy/.Caddyfile.aether-new; "
+        "mv /etc/caddy/.Caddyfile.aether-new /etc/caddy/Caddyfile; "
+        "if ! systemctl reload caddy || ! systemctl is-active --quiet caddy; then "
+        f"install -m 0644 {QSTAGE}/Caddyfile.before.reload /etc/caddy/.Caddyfile.aether-rollback; "
+        "mv /etc/caddy/.Caddyfile.aether-rollback /etc/caddy/Caddyfile; "
+        "systemctl reload caddy; systemctl is-active --quiet caddy; exit 1; fi"
     )
-    run(c, script, label="update Caddyfile and reload caddy")
+    run(c, script, label="validate, atomically install and reload Caddy with rollback")
 
 
 def step_verify(c: paramiko.SSHClient) -> None:
-    run(c, "docker network inspect aether-ops-net -f 'subnet={{range .IPAM.Config}}{{.Subnet}} gw={{.Gateway}}{{end}}' 2>&1; "
-           "for p in 8000 8181 8182 8183 8184 8185; do printf 'port %s: ' $p; curl -s -m 5 http://127.0.0.1:$p/health/ready || echo FAIL; echo; done")
+    run(c, "docker network inspect aether-ops-net -f 'subnet={{range .IPAM.Config}}{{.Subnet}} gw={{.Gateway}}{{end}}'")
+    run(
+        c,
+        "set -euo pipefail; failures=0; "
+        "for p in 8181 8182 8183 8184 8185 8186; do "
+        'if ! body=$(curl -fsS -m 5 "http://127.0.0.1:$p/health/ready"); then '
+        'echo "port $p readiness transport FAILED"; failures=$((failures+1)); continue; fi; '
+        'if ! printf \'%s\' "$body" | grep -Eq \'"status"[[:space:]]*:[[:space:]]*"ready"\'; then '
+        'echo "port $p readiness body FAILED: $body"; failures=$((failures+1)); fi; done; '
+        'test "$failures" -eq 0 || { echo "readiness failures=$failures"; exit 1; }',
+    )
     run(c, "docker ps --format '{{.Names}}\t{{.Status}}' | sort")
-    run(c, "docker ps -a --filter name=aether-aam-clients-sync --format '{{.Status}}'; docker logs aether-aam-clients-sync 2>&1 | tail -4")
+    run(
+        c,
+        "docker ps -a --filter name=aether-aam-clients-sync --format '{{.Status}}'; docker logs aether-aam-clients-sync 2>&1 | tail -4",
+    )
+    run(
+        c,
+        f'set -a; . /opt/aether-ops/.env; set +a; ADMIN_PASS="$OPS_ADMIN_PASS" AETHER_DOMAIN={shlex.quote(DOMAIN)} python3 {QSTAGE}/verify_standalone_https.py',
+        timeout=300,
+        label="strict public HTTPS topology verifier",
+    )
 
 
 if __name__ == "__main__":
     action = sys.argv[1] if len(sys.argv) > 1 else "preflight"
-    steps = {"preflight": step_preflight, "backup": step_backup, "upload": step_upload,
-             "switch": step_switch, "caddy": step_caddy, "verify": step_verify}
+    steps = {
+        "preflight": step_preflight,
+        "backup": step_backup,
+        "upload": step_upload,
+        "switch": step_switch,
+        "caddy": step_caddy,
+        "verify": step_verify,
+    }
     if action not in steps:
         raise SystemExit(f"usage: deploy_standalone.py [{'|'.join(steps)}]")
     cli = connect()
@@ -175,4 +241,3 @@ if __name__ == "__main__":
         steps[action](cli)
     finally:
         cli.close()
-

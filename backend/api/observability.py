@@ -2,15 +2,16 @@ import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from backend.core.database import SessionLocal, get_db
 from backend.core.security import consume_ws_ticket, get_current_user, require_operator
-from backend.models.models import MetricSnapshot, ServerAsset, SystemLog, User
+from backend.models.models import MetricSnapshot, ServerAsset, User
 from backend.schemas.schemas import LogCreate
 from backend.services.audit_service import record_audit
-from backend.services.log_service import append_log, broadcast_log_events, log_hub, serialize_log
+from backend.services.log_federation import project_system_log, search_federated_logs
+from backend.services.log_service import append_log, broadcast_log_events, log_hub
 from backend.services.ws_registry import registry
 from backend.services.ws_session import SessionGuard, register_ws_connection, watch_session
 
@@ -54,21 +55,25 @@ def search_logs(
     level: Optional[str] = Query(None),
     service: Optional[str] = Query(None),
     keyword: Optional[str] = Query(None),
+    trace_id: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
     limit: int = Query(100, ge=10, le=500),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    q = db.query(SystemLog)
-    if hostname and hostname != "ALL":
-        q = q.filter(SystemLog.hostname == hostname)
-    if level and level != "ALL":
-        q = q.filter(SystemLog.level == level.upper())
-    if service and service != "ALL":
-        q = q.filter(SystemLog.service == service)
-    if keyword:
-        q = q.filter(SystemLog.message.ilike(f"%{keyword}%"))
-    rows = q.order_by(SystemLog.created_at.desc()).limit(limit).all()
-    return [serialize_log(r) for r in rows]
+    try:
+        return search_federated_logs(
+            db,
+            hostname=hostname,
+            service=service,
+            level=level,
+            keyword=keyword,
+            trace_id=trace_id,
+            source=source,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/logs")
@@ -92,7 +97,7 @@ async def ingest_log(
                 source=req.source,
                 asset_id=asset.id if asset else None,
             )
-            return serialize_log(entry)
+            return project_system_log(entry)
         finally:
             db.close()
 

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
 from backend.core.time_utils import utc_now
-from backend.itsm_hub.models import ChangeApproval, ChangeRequest, EmergencyExemption
+from backend.itsm_hub.exemptions import find_valid_emergency_exemption
+from backend.itsm_hub.models import ChangeApproval, ChangeRequest
 from backend.itsm_hub.routes.change_center import (
     _claim_legacy_decision,
     _compute_change_metrics,
@@ -294,24 +295,13 @@ def submit_change(
         raise
     now = utc_now()
     if _is_frozen(db, now):
-        exemptions = (
-            db.query(EmergencyExemption).filter(EmergencyExemption.ticket_id == row.id).all()
-        )
-        if exemptions:
-            # Formal exemptions are time-bounded; an expired one never falls back to the
-            # legacy manual exemption number stored on the change.
-            exempted = any(
-                item.status == "active" and item.expires_at is not None and item.expires_at > now
-                for item in exemptions
-            )
-        else:
-            exempted = bool(row.emergency_exemption_no.strip())
-        if row.change_type != "emergency" or not exempted:
+        exemption = find_valid_emergency_exemption(db, row, now=now)
+        if row.change_type != "emergency" or exemption is None:
             _audit_failure(
                 db, user, request, "CHANGE_FREEZE_BLOCKED", row.change_no,
-                "封网期内仅允许带豁免批复的紧急变更",
+                "封网期内仅允许带正式有效豁免批复的紧急变更",
             )
-            raise HTTPException(status_code=409, detail="当前处于封网期，仅允许带豁免批复的紧急变更")
+            raise HTTPException(status_code=409, detail="当前处于封网期，仅允许带正式有效豁免批复的紧急变更")
     else:
         # An exemption only matters during a freeze; keep it visible for audit but do not require it.
         pass

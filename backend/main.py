@@ -117,7 +117,7 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         # Let a run that is executing finish its current step before the process goes away.
-        shutdown_pipeline_executor(wait=True)
+        await asyncio.to_thread(shutdown_pipeline_executor, wait=True)
         relay_task = _app.state.log_relay_task
         if relay_task is not None:
             relay_task.cancel()

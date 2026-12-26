@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5 套独立子系统 + AAM 单点登录端到端冒烟测试（Docker 网关 或 本地五进程）。
+"""6 套独立子系统 + AAM 单点登录端到端冒烟测试（Docker 网关 或 本地六进程）。
 
 用法：
   python deploy/smoke_subsystems.py --local --admin-pass admin123
@@ -7,10 +7,12 @@
   python deploy/smoke_subsystems.py --local --auto-approve   # 仅当 AAM 显式开启 OPS_AAM_DEV_AUTO_APPROVE=true
 
 覆盖：
-  1. 5 个子系统 /health 健康检查；5 个根页面各自返回本系统独立前端与资源引用；
+  1. 6 个子系统 /health 健康检查；已交付根页面各自返回本系统独立前端与资源引用；
+     反重力尚未交付 ITSM 前端时，仅 ITSM 的 SPA 页面/资源检查显式记为 deferred，
+     其 health、auth、SSO 与其余全部检查照常执行且不放宽；
   2. 未登录访问各业务子系统 /api/v1/auth/me → 401，/auth/config 强制 AAM 且禁用本地口令；
   3. 完整 SSO：dev 登录 → AAM HTML 登录页 → admin 账号密码登录 → 回调 → refresh → me(admin)；
-     同一个 AAM 会话 Cookie 访问 audit / infra / obs 的 authorize → 直接 302 签发 code（免密）；
+     同一个 AAM 会话 Cookie 访问 audit / infra / obs / itsm 的 authorize → 直接 302 签发 code（免密）；
   4. 篡改 state / code → 错误重定向且不产生新会话；
   5. 业务子系统退出登录清本域 Cookie 并吊销 access token；AAM /oauth/logout 清 SSO Cookie 后
      再次 authorize 回到 HTML 登录页。
@@ -33,8 +35,9 @@ APP_DEFS: list[dict[str, Any]] = [
     {"key": "audit", "host": "audit.localhost", "port": 8183, "compose": "release-audit", "service": "bank-release-audit"},
     {"key": "infra", "host": "infra.localhost", "port": 8184, "compose": "infra-ops", "service": "bank-infra-ops", "api_probe": "/api/v1/infra/overview"},
     {"key": "obs", "host": "obs.localhost", "port": 8185, "compose": "obs-collab", "service": "bank-observability-collab", "api_probe": "/api/v1/obs/overview"},
+    {"key": "itsm", "host": "itsm.localhost", "port": 8186, "compose": "itsm-hub", "service": "bank-itsm-service-hub", "api_probe": "/api/v1/itsm/inbox"},
 ]
-BUSINESS_KEYS = ("dev", "audit", "infra", "obs")
+BUSINESS_KEYS = ("dev", "audit", "infra", "obs", "itsm")
 
 
 class OriginCookieJar:
@@ -124,6 +127,7 @@ class Checker:
     def __init__(self) -> None:
         self.passed = 0
         self.failed: list[str] = []
+        self.deferred: list[str] = []
 
     def check(self, name: str, ok: bool, detail: str = "") -> bool:
         if ok:
@@ -134,6 +138,12 @@ class Checker:
             self.failed.append(text)
             print(f"[FAIL] {text}")
         return ok
+
+    def defer(self, name: str, detail: str = "") -> None:
+        """Record an explicitly disclosed cross-line pending artifact; never a pass."""
+        text = f"{name} {detail}".strip()
+        self.deferred.append(text)
+        print(f"[DEFERRED] {text}")
 
 
 def _json(resp: httpx.Response) -> dict[str, Any]:
@@ -146,6 +156,7 @@ def _json(resp: httpx.Response) -> dict[str, Any]:
 
 def check_health_and_pages(client: SubsystemClient, checker: Checker) -> None:
     signatures: list[tuple[str, tuple[str, ...]]] = []
+    deferred_keys: set[str] = set()
     for app in APP_DEFS:
         origin = client.origin(app)
         health = client.send(origin, "GET", "/health")
@@ -157,6 +168,13 @@ def check_health_and_pages(client: SubsystemClient, checker: Checker) -> None:
         )
         page = client.send(origin, "GET", "/", headers={"Accept": "text/html"})
         html = page.text
+        if app["key"] == "itsm" and page.status_code == 503:
+            deferred_keys.add(app["key"])
+            checker.defer(
+                f"独立首页 {origin}/",
+                "反重力 ITSM 前端 dist 尚未交付；宿主诚实返回 503，SPA 页面与资源检查按 D-89 任务书延后并披露",
+            )
+            continue
         assets = re.findall(r'''(?:src|href)=["'](/static/assets/[^"']+)["']''', html)
         is_html = "text/html" in page.headers.get("content-type", "")
         checker.check(
@@ -173,7 +191,12 @@ def check_health_and_pages(client: SubsystemClient, checker: Checker) -> None:
                 f"status={asset.status_code} content-type={asset.headers.get('content-type')}",
             )
     unique = len({sig for _, sig in signatures if sig})
-    checker.check("5 个子系统首页资源引用互不相同", unique == 5, f"unique={unique} signatures={[len(sig) for _, sig in signatures]}")
+    expected_unique = len(APP_DEFS) - len(deferred_keys)
+    checker.check(
+        f"{expected_unique} 个已交付子系统首页资源引用互不相同",
+        unique == expected_unique,
+        f"unique={unique} expected={expected_unique} signatures={[len(sig) for _, sig in signatures]}",
+    )
 
 
 def check_auth_config_and_unauthenticated(client: SubsystemClient, checker: Checker) -> None:
@@ -368,8 +391,8 @@ def run(args: argparse.Namespace) -> int:
         tokens: dict[str, str | None] = {}
         # 1) dev：无 AAM Cookie → HTML 登录页 → admin 密码登录
         tokens["dev"] = _sso_login(client, checker, apps["dev"], admin_user, admin_pass, expect_login_page=True, auto_approve=args.auto_approve)
-        # 2) 同一 AAM Cookie 访问其余三个业务子系统 → 直接 302 免密签发 code
-        for key in ("audit", "infra", "obs"):
+        # 2) 同一 AAM Cookie 访问其余四个业务子系统 → 直接 302 免密签发 code
+        for key in ("audit", "infra", "obs", "itsm"):
             tokens[key] = _sso_login(client, checker, apps[key], admin_user, admin_pass, expect_login_page=False)
         # 3) 篡改 state / code
         check_tampered_callback(client, checker, apps["obs"])
@@ -420,18 +443,23 @@ def run(args: argparse.Namespace) -> int:
         checker.check("冒烟流程异常", False, f"{type(exc).__name__}: {exc}")
     finally:
         client.close()
-    print(f"\n=== 冒烟结果：{checker.passed} 项通过，{len(checker.failed)} 项失败 ===")
+    print(
+        f"\n=== 冒烟结果：{checker.passed} 项通过，{len(checker.deferred)} 项延后（已披露），"
+        f"{len(checker.failed)} 项失败 ==="
+    )
+    for item in checker.deferred:
+        print(f"  - [DEFERRED] {item}")
     for item in checker.failed:
         print(f"  - {item}")
     return 1 if checker.failed else 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AETHER 五套独立子系统 + AAM SSO 冒烟测试")
+    parser = argparse.ArgumentParser(description="AETHER 六套独立子系统 + AAM SSO 冒烟测试")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--local", action="store_true", help="本地五进程模式（默认端口 8181..8185）")
+    group.add_argument("--local", action="store_true", help="本地六进程模式（默认端口 8181..8186）")
     group.add_argument("--gateway", default="", help="Compose/Traefik 网关地址（如 http://127.0.0.1）")
-    parser.add_argument("--port-base", type=int, default=8181, help="--local 模式下 AAM 端口（其余 +1..+4）")
+    parser.add_argument("--port-base", type=int, default=8181, help="--local 模式下 AAM 端口（其余 +1..+5）")
     parser.add_argument("--admin-user", default="admin", help="AAM 登录用户名（默认 admin）")
     parser.add_argument("--admin-pass", default="", help="AAM 登录密码（默认读取 OPS_ADMIN_PASS，否则本地演示口令 admin123）")
     parser.add_argument("--auto-approve", action="store_true", help="使用 AAM 显式开启的 OPS_AAM_DEV_AUTO_APPROVE 测试钩子（跳过密码表单）")

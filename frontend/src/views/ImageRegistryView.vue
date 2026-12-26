@@ -33,7 +33,7 @@ const router = useRouter()
 const appContext = useAppContextStore()
 const auth = useAuthStore()
 const ui = useUiStore()
-const { isSimulationRegistry } = useCapabilities()
+const { isSimulationRegistry, isCapabilitiesError } = useCapabilities()
 
 const detail = ref<BankApplication | null>(null)
 const images = ref<ImageRecordLike[]>([])
@@ -571,7 +571,13 @@ watch(
           <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
               <label class="text-xs font-medium text-ink-muted">SHA256 Digest (sha256:64位十六进制) *</label>
-              <StatusBadge v-if="isSimulationRegistry" tone="warning" label="演练" />
+              <StatusBadge
+                v-if="isCapabilitiesError"
+                data-testid="capabilities-error-badge"
+                tone="danger"
+                label="能力未知/不可用"
+              />
+              <StatusBadge v-else-if="isSimulationRegistry" tone="warning" label="演练" />
             </div>
             <button
               v-if="isSimulationRegistry"

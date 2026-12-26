@@ -11,6 +11,7 @@ from backend.aam_portal import main as aam_main
 from backend.core.config import settings
 from backend.dev_release_hub import main as dev_main
 from backend.infra_ops.main import create_infra_app
+from backend.itsm_hub.main import create_itsm_app
 from backend.obs_collab.main import create_obs_collab_app
 from backend.release_audit_hub import main as audit_main
 
@@ -30,6 +31,7 @@ FACTORIES = [
     pytest.param(_hub_app(aam_main), id="aam"),
     pytest.param(_hub_app(dev_main), id="dev"),
     pytest.param(_hub_app(audit_main), id="audit"),
+    pytest.param(create_itsm_app, id="itsm"),
 ]
 
 
@@ -68,7 +70,7 @@ def test_subsystem_metrics_respects_direct_client_ip_allowlist(factory, monkeypa
         assert allowed.status_code == 200
 
 
-def test_prometheus_scrapes_monolith_and_all_five_subsystems():
+def test_prometheus_scrapes_all_six_subsystems():
     config = yaml.safe_load((ROOT / "deploy" / "prometheus.yml").read_text(encoding="utf-8"))
     targets = config["scrape_configs"][0]["static_configs"][0]["targets"]
     assert targets == [
@@ -77,4 +79,5 @@ def test_prometheus_scrapes_monolith_and_all_five_subsystems():
         "release-audit:8000",
         "infra-ops:8000",
         "obs-collab:8000",
+        "itsm-hub:8000",
     ]

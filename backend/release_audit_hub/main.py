@@ -12,6 +12,7 @@ from backend.api import (
     apps,
     audit,
     auth,
+    cmdb,
     compliance,
     metrics,
     pam,
@@ -88,6 +89,11 @@ for router in (
     pam.router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
+
+# ITSM authoritative writes moved to the sixth standalone host (bank-itsm-service-hub).
+# Release-audit keeps only the shared GET deep links and personal inbox receipts;
+# its release/approval/QA/WORM compliance domain remains authoritative here.
+app.include_router(readonly_router(cmdb.router), prefix=settings.API_PREFIX)
 
 # 跨子系统共享的 AAM 端点（审计员工作台核验哈希链、变更审批双人复核 challenge/approve）。
 app.include_router(aam_shared_router)

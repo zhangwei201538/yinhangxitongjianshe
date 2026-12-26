@@ -15,9 +15,13 @@ import yaml
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import backend.domain_events.models  # noqa: F401 - D-88 v38 demo-table completeness
+import backend.master_data.models  # noqa: F401 - D-88 v38 demo-table completeness
 import backend.models.bank_platform  # noqa: F401 - register tables for Base.metadata
 import backend.models.infra_ops  # noqa: F401 - register demo-check tables
 import backend.models.obs_collab  # noqa: F401 - register demo-check tables
+import backend.notification_center.models  # noqa: F401 - D-88 v38 demo-table completeness
+import backend.workflow.models  # noqa: F401 - D-88 v38 demo-table completeness
 from backend.core.database import Base
 from backend.models.models import AuditChainHead, AuditLog, ServerAsset, SystemLog
 from backend.scripts import prod_readiness_check as readiness
@@ -105,23 +109,27 @@ def _sqlite_factory(path: Path, tables=None):
 
 
 def test_demo_residue_reuses_purge_recognition_and_strict_blocks_without_deleting(demo_db, tmp_path, capsys):
+    from backend.scripts import prod_readiness_state_checks as state_checks
+
     with demo_db() as db:
-        expected = purge_demo_data.collect_demo_counts(db, include_infra=True, include_obs=True)
+        legacy_expected = purge_demo_data.collect_demo_counts(db, include_infra=True, include_obs=True)
+    expected = {
+        **legacy_expected,
+        **{name: 0 for name in (*state_checks.STAGE_A_V38_TABLES, *state_checks.STAGE_A_V39_TABLES)},
+    }
     assert expected["server_assets"] == 1
     assert expected["system_logs"] == 1
     assert sum(expected.values()) == 2
 
     result = readiness._demo_residue_check(demo_db)
     assert result["status"] == "warn"
-    assert result["details"]["source"] == (
-        "purge_demo_data.collect_demo_counts(include_infra=True, include_obs=True)"
-    )
+    assert result["details"]["source"] == state_checks.DEMO_RESIDUE_SOURCE
     assert result["details"]["total"] == 2
     assert result["details"]["counts"] == expected
     assert result["details"]["nonzero_counts"] == {"server_assets": 1, "system_logs": 1}
     with demo_db() as db:
         # Readiness only reports; recognized demo rows and real rows are untouched.
-        assert purge_demo_data.collect_demo_counts(db, include_infra=True, include_obs=True) == expected
+        assert purge_demo_data.collect_demo_counts(db, include_infra=True, include_obs=True) == legacy_expected
         assert db.query(ServerAsset).count() == 2
         assert db.query(SystemLog).count() == 2
 

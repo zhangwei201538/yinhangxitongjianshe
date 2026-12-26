@@ -709,10 +709,13 @@ def _seed_initial_data_unlocked(db: Session):
 
     # 11. 独立子系统演示数据（仅显式演示模式；非演示安装保持空表）。
     from backend.infra_ops.seed import seed_infra_demo
+    from backend.itsm_hub.demo_seed import seed_itsm_stage_a_demo
     from backend.obs_collab.seed import seed_obs_demo
 
     seed_infra_demo(db)
     seed_obs_demo(db)
+    # 12. 阶段 A（v38/v39）可识别演示数据；仅在已通过 OPS_SEED_DEMO 的显式演示分支调用。
+    seed_itsm_stage_a_demo(db)
 
 
 def seed_initial_data(db: Session):

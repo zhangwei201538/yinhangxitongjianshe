@@ -7,6 +7,7 @@ import MajorIncidentCard from '@/components/itsm/MajorIncidentCard.vue'
 import * as aamApi from '@/api/aamPortal'
 import { ApiError, api } from '@/api/client'
 import * as itsmApi from '@/api/itsm'
+import * as itsmPortalApi from '@/api/itsmPortal'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
@@ -300,7 +301,7 @@ describe('A-20 ITSM API DTO adapter and state machine endpoints', () => {
       },
     })
 
-    const created = await itsmApi.createChangeRequest({
+    const created = await itsmPortalApi.createChangeRequest({
       title: '核心参数调整',
       description: '调整日终批量线程数',
       app_code: 'CBS',
@@ -355,10 +356,10 @@ describe('A-20 ITSM API DTO adapter and state machine endpoints', () => {
       },
     })
 
-    await itsmApi.submitChangeRequest(10)
+    await itsmPortalApi.submitChangeRequest(10)
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/submit', {})
 
-    await itsmApi.approveChangeRequest(10, { comment: '同意通过', approval_token: 'tok-123' })
+    await itsmPortalApi.approveChangeRequest(10, { comment: '同意通过', approval_token: 'tok-123' })
     const [, approveBody] = postSpy.mock.calls[postSpy.mock.calls.length - 1]
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/approve', {
       comment: '同意通过',
@@ -366,22 +367,22 @@ describe('A-20 ITSM API DTO adapter and state machine endpoints', () => {
     })
     expect(approveBody).not.toHaveProperty('decision')
 
-    await itsmApi.rejectChangeRequest(10, { comment: '回退方案不足' })
+    await itsmPortalApi.rejectChangeRequest(10, { comment: '回退方案不足' })
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/reject', { comment: '回退方案不足' })
 
-    await itsmApi.executeChangeRequest(10)
+    await itsmPortalApi.executeChangeRequest(10)
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/execute', {})
 
-    await itsmApi.startPvtChangeRequest(10)
+    await itsmPortalApi.startPvtChangeRequest(10)
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/start-pvt', {})
 
-    await itsmApi.closeChangeRequestPvt(10, { result: 'passed', summary: '生产拨测正常' })
+    await itsmPortalApi.closeChangeRequestPvt(10, { result: 'passed', summary: '生产拨测正常' })
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/pvt', {
       result: 'passed',
       summary: '生产拨测正常',
     })
 
-    await itsmApi.rollbackChangeRequest(10, { reason: '错误率上升触发回滚' })
+    await itsmPortalApi.rollbackChangeRequest(10, { reason: '错误率上升触发回滚' })
     expect(postSpy).toHaveBeenLastCalledWith('/itsm/changes/10/rollback', {
       reason: '错误率上升触发回滚',
     })
@@ -460,6 +461,14 @@ describe('A-20 ChangeRequestPanel & MajorIncidentCard UI', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.restoreAllMocks()
+    vi.spyOn(itsmApi, 'fetchChangeMetrics').mockResolvedValue({
+      active_freeze_windows: 0,
+      avg_approval_hours: 1.5,
+      change_success_rate: 99.5,
+      rollback_rate: 0.5,
+      unreviewed_count: 0,
+      source: 'live',
+    })
   })
 
   it('validates mandatory fields and CAB approvers count (excluding applicant) in ChangeRequestPanel', async () => {
@@ -492,7 +501,7 @@ describe('A-20 ChangeRequestPanel & MajorIncidentCard UI', () => {
       items: [makeChangeFixture({ id: 7, status: 'draft' })],
       source: 'live',
     })
-    vi.spyOn(itsmApi, 'createChangeRequest').mockRejectedValue(new ApiError('change_type: 非法字段', 422))
+    vi.spyOn(itsmPortalApi, 'createChangeRequest').mockRejectedValue(new ApiError('change_type: 非法字段', 422))
 
     const wrapper = mount(ChangeRequestPanel)
     await flushPromises()
@@ -515,22 +524,22 @@ describe('A-20 ChangeRequestPanel & MajorIncidentCard UI', () => {
       source: 'live',
     })
     const submitSpy = vi
-      .spyOn(itsmApi, 'submitChangeRequest')
+      .spyOn(itsmPortalApi, 'submitChangeRequest')
       .mockResolvedValue(makeChangeFixture({ id: 1, status: 'pending_cab' }))
     const rejectSpy = vi
-      .spyOn(itsmApi, 'rejectChangeRequest')
+      .spyOn(itsmPortalApi, 'rejectChangeRequest')
       .mockResolvedValue(makeChangeFixture({ id: 1, status: 'rejected' }))
     const execSpy = vi
-      .spyOn(itsmApi, 'executeChangeRequest')
+      .spyOn(itsmPortalApi, 'executeChangeRequest')
       .mockResolvedValue(makeChangeFixture({ id: 1, status: 'executing' }))
     const startPvtSpy = vi
-      .spyOn(itsmApi, 'startPvtChangeRequest')
+      .spyOn(itsmPortalApi, 'startPvtChangeRequest')
       .mockResolvedValue(makeChangeFixture({ id: 1, status: 'pvt_pending' }))
     const pvtSpy = vi
-      .spyOn(itsmApi, 'closeChangeRequestPvt')
+      .spyOn(itsmPortalApi, 'closeChangeRequestPvt')
       .mockResolvedValue(makeChangeFixture({ id: 1, status: 'closed' }))
     const rollbackSpy = vi
-      .spyOn(itsmApi, 'rollbackChangeRequest')
+      .spyOn(itsmPortalApi, 'rollbackChangeRequest')
       .mockResolvedValue(makeChangeFixture({ id: 1, status: 'rolled_back' }))
 
     const wrapper = mount(ChangeRequestPanel)

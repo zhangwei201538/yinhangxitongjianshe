@@ -22,13 +22,13 @@ python -m backend.scripts.verify_audit_chain
 
 ## Tag 与快照
 
-- **tag 仅在用户确认后执行**：目标版本 3.1.0 的 `git tag -a v3.1.0 -m "AETHER-OPS 3.1.0"` 由编排在合并后执行，本轮不打 tag；推送由用户确认目标远端后操作，不要在自动化脚本中自行 push。
+- **tag 仅在用户确认后执行**：目标版本 3.1.0 的 `git tag -a v3.1.0 -m "AETHER-OPS 3.1.0"` 由发布负责人在合并后执行；推送前由用户确认目标远端，不在自动化脚本中自行 push。
 - 发布归档：从确认后的提交导出源码归档并计算 SHA-256，记录到发布说明（GitHub 发布附件使用 SHA-256）。
 - 本地 Git 使用 SHA-1 对象哈希；归档同步时同时记录提交 SHA-1 与归档 SHA-256，校验下载文件：`Get-FileHash <archive>.tar.gz -Algorithm SHA256`。
 - 快照 tar 不包含 `.env`、`data/`、`deploy/prod/docker-compose.prod.*.yml` 等本地/生成文件。
 
 ## 远端与发布边界
 
-- 六轮交付已合入 `main`，GitHub `main` 已同步到第六轮快照（含 GitHub 流水线配置）。本地 Git 为 SHA-1 对象格式；`origin`（GitHub）为 SHA-256 对象格式的独立快照历史，不能直接 `git push`，发布时从本地 `main` 导出树并在 SHA-256 仓库追加快照提交（历史见 GitHub `main` 的 `round N` 快照提交）。`gitea` 远端仍停留在第五轮 `d88c627`。
-- 当前尚无 v3.1.0 tag 与生产部署；tag/push 与生产部署需由用户与编排确认后执行。
+- 远端名称与同步进度不是固定发布契约。发布负责人应在每次发版前核对 `git remote -v`、目标分支和对象格式；本地检出使用 SHA-1 时，若目标远端是 SHA-256 对象格式的独立快照历史，则从确认的本地提交导出树并在目标仓库追加快照提交，不直接推送不兼容历史。
+- tag、push 与生产部署均需由用户和发布负责人确认后执行；交付报告应记录实际提交、目标远端与执行结果，不使用轮次快照代替发布状态。
 - 生产部署清单见 `deploy/prod/README.md`；本仓库不自行添加 LICENSE，许可证类型待用户确认。

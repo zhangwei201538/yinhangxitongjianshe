@@ -14,10 +14,25 @@ import type { User } from '@/api/types'
 
 const mockPush = vi.fn()
 
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>MermaidMock</text></svg>',
+    }),
+  },
+}))
+
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mockPush }),
   useRoute: () => ({ path: '/cmdb', query: {} }),
 }))
+
+const mountedWrappers: Array<{ unmount: () => void }> = []
+function trackMount<T extends { unmount: () => void }>(wrapper: T): T {
+  mountedWrappers.push(wrapper)
+  return wrapper
+}
 
 const adminUser: User = {
   id: 1,
@@ -106,11 +121,18 @@ const mockVariables: bankApi.AppVariableItem[] = [
 describe('Task 8 Frontend Business Domains', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.spyOn(bankApi, 'getCapabilities').mockResolvedValue({
+      registry_mode: 'simulation',
+      pipeline_live_enabled: false,
+    })
     mockPush.mockReset()
     document.body.innerHTML = ''
   })
 
   afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop()?.unmount()
+    }
     document.body.innerHTML = ''
   })
 
@@ -499,6 +521,7 @@ describe('Task 8 Frontend Business Domains', () => {
 
     vi.spyOn(bankApi, 'getAppDetail').mockResolvedValue(appDetail)
     vi.spyOn(bankApi, 'listAppServers').mockResolvedValue(mockServers)
+    vi.spyOn(bankApi, 'listAppMembers').mockResolvedValue([])
     vi.spyOn(bankApi, 'listAppAnnouncements').mockResolvedValue([
       {
         id: 1,
@@ -616,10 +639,12 @@ describe('Task 8 Frontend Business Domains', () => {
       checked_at: '2026-05-01T12:00:00Z',
     })
 
-    const wrapper = mount(DevReleaseHubView, {
-      attachTo: document.body,
-      global: { plugins: [pinia] },
-    })
+    const wrapper = trackMount(
+      mount(DevReleaseHubView, {
+        attachTo: document.body,
+        global: { plugins: [pinia] },
+      }),
+    )
     await flushPromises()
 
     await wrapper.get('[data-testid="diff-version-ref-input"]').setValue('v2026.05.01')

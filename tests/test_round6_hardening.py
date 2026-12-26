@@ -1,11 +1,9 @@
 """Round-6 hardening tests: SSRF, Paramiko deadline, dashboard count, UTC Z,
 schema validation, probe error passthrough, local subprocess bounds, batch terminal
 guard, remote-pool deadline, state-store hygiene and migration locking."""
-import asyncio
 import json
 import socket
 import sys
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -14,7 +12,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 import backend.models.models  # noqa: F401
 from backend.api.batch import _serialize_job
@@ -22,7 +19,7 @@ from backend.core.config import settings
 from backend.core.database import Base, SessionLocal
 from backend.core.migrations import run_migrations
 from backend.core.security import LoginRateLimiter
-from backend.core.state_store import MemoryStateStore, reset_state_store_for_tests
+from backend.core.state_store import MemoryStateStore
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.main import app
 from backend.models.models import (

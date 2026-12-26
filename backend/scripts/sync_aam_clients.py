@@ -1,4 +1,4 @@
-"""将 4 个依赖方子系统注册/同步到 AAM 统一身份中心的 OIDC 客户端表。
+"""将 5 个依赖方子系统注册/同步到 AAM 统一身份中心的 OIDC 客户端表。
 
 仅用于 Docker Compose 本地编排（容器 aam-clients-sync 启动时执行一次）：
   1. 以 OPS_ADMIN_USER / OPS_ADMIN_PASS 登录 AAM 门户管理 API；
@@ -49,6 +49,14 @@ CLIENT_DEFINITIONS = [
         "secret_env": "OBS_AAM_CLIENT_SECRET",
         "redirect_env": "OBS_AAM_REDIRECT_URI",
         "redirect_default": "http://obs.localhost/api/v1/auth/aam/callback",
+    },
+    {
+        "client_id": "bank-itsm-service-hub",
+        "client_name": "ITSM 服务管理中心",
+        "app_code": "ITSM-HUB",
+        "secret_env": "ITSM_AAM_CLIENT_SECRET",
+        "redirect_env": "ITSM_AAM_REDIRECT_URI",
+        "redirect_default": "http://itsm.localhost/api/v1/auth/aam/callback",
     },
 ]
 

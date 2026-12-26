@@ -13,6 +13,7 @@ import json
 import math
 import re
 import socket
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.core.config import settings
@@ -29,6 +30,7 @@ from backend.services.executors.base import (
     live_output,
 )
 from backend.services.executors.common import assert_prod_gate
+from backend.services.pipeline.support import assert_live_lease
 
 REAL_SSH_AUTH_TYPES = ("password", "key")
 
@@ -40,6 +42,24 @@ _PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
 # they are placed in.
 _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,512}$")
 _HEALTH_PROBE_TIMEOUT_SECONDS = 3.0
+
+
+def _save_progress(db, ctx: dict, output: dict) -> None:
+    step = ctx.get("_pipeline_step")
+    if step is not None:
+        step.output_json = json.dumps(output, ensure_ascii=False)
+        db.commit()
+
+
+def _previous_output(ctx: dict) -> dict:
+    step = ctx.get("_pipeline_step")
+    if step is None:
+        return {}
+    try:
+        value = json.loads(step.output_json or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def tcp_probe(ip: str, port: int, timeout: float = _HEALTH_PROBE_TIMEOUT_SECONDS) -> Tuple[bool, str]:
@@ -114,23 +134,67 @@ def live_batch_deploy(db, *, run: PipelineRun, step_config: dict, app_obj, actor
     if deploy_mode == "paas_rolling" and coolify_uuid:
         # PaaS 滚动发布：应用绑定了 Coolify 时走真实派发（与主干 PaaS/GitOps 集成一致）；
         # 未绑定时继续落到下面的“未配置部署命令”，不编造成功。
-        from backend.services.paas_integration_service import trigger_coolify_deploy
+        from backend.services.paas_integration_service import get_coolify_deployment, trigger_coolify_deploy
 
-        deploy_res = trigger_coolify_deploy(db, coolify_uuid)
-        deployment_uuid = str(deploy_res.get("deployment_uuid") or "")
+        previous = _previous_output(ctx)
+        deployment_uuid = str(previous.get("deployment_uuid") or "")
+        assert_live_lease(run, ctx.get("_lease_guard"))
+        if not deployment_uuid:
+            deploy_res = trigger_coolify_deploy(db, coolify_uuid)
+            deployment_uuid = str(deploy_res.get("deployment_uuid") or "")
         log_lines: List[str] = [
             f"[LIVE] 派发 Coolify 真实部署 (app={coolify_uuid}, env={target_env}, version={run.version_ref})",
-            f"[LIVE] Coolify 已受理部署请求：deployment_uuid={deployment_uuid or '—'}，message={deploy_res.get('message', '')}",
+            f"[LIVE] Coolify deployment_uuid={deployment_uuid or '—'}",
         ]
-        return live_output(
+        output = {
+            "deploy_mode": "paas_rolling",
+            "target_env": target_env,
+            "coolify_app_uuid": coolify_uuid,
+            "deployment_uuid": deployment_uuid,
+            "health_check": "dispatched",
+            "status": "queued",
+        }
+        _save_progress(db, ctx, output)
+        if not deployment_uuid:
+            return blocked_output(
+                log_lines + ["[ERROR] Coolify 未返回 deployment_uuid，无法核验部署终态"],
+                {**output, "health_check": "dispatch_failed"},
+                detail="Coolify 派发缺少 deployment_uuid",
+                status=502,
+            )
+        deadline = time.monotonic() + int(settings.COOLIFY_DEPLOY_TIMEOUT_SECONDS)
+        terminal = ""
+        while time.monotonic() < deadline:
+            assert_live_lease(run, ctx.get("_lease_guard"))
+            current = get_coolify_deployment(db, coolify_uuid, deployment_uuid)
+            terminal = str(current.get("status") or "unknown").lower()
+            log_lines.append(f"[LIVE] Coolify deployment={deployment_uuid} status={terminal}")
+            if terminal in {"succeeded", "success", "finished", "completed"}:
+                output.update({"health_check": "succeeded", "status": terminal})
+                _save_progress(db, ctx, output)
+                assert_live_lease(run, ctx.get("_lease_guard"))
+                return live_output(log_lines, output)
+            if terminal in {"failed", "failure", "error", "cancelled", "canceled", "not_found", "unknown"}:
+                output.update({"health_check": "failed", "status": terminal})
+                _save_progress(db, ctx, output)
+                return blocked_output(
+                    log_lines,
+                    output,
+                    detail=f"Coolify 部署终态失败: {terminal}",
+                    status=502,
+                )
+            if terminal not in {"queued", "pending", "running", "in_progress", "deploying"}:
+                output.update({"health_check": "unknown", "status": terminal})
+                _save_progress(db, ctx, output)
+                return blocked_output(log_lines, output, detail=f"Coolify 返回未知状态: {terminal}", status=502)
+            time.sleep(max(1, int(settings.COOLIFY_DEPLOY_POLL_SECONDS)))
+        output.update({"health_check": "timeout", "status": terminal or "queued"})
+        _save_progress(db, ctx, output)
+        return blocked_output(
             log_lines,
-            {
-                "deploy_mode": "paas_rolling",
-                "target_env": target_env,
-                "coolify_app_uuid": coolify_uuid,
-                "deployment_uuid": deployment_uuid,
-                "health_check": "dispatched" if deployment_uuid else "passed",
-            },
+            output,
+            detail=f"Coolify 部署等待终态超时（最后状态={terminal or 'queued'}）",
+            status=504,
         )
 
     template = str(step_config.get("deploy_command") or "").strip()
@@ -184,7 +248,10 @@ def live_batch_deploy(db, *, run: PipelineRun, step_config: dict, app_obj, actor
         return refused("冻结发布包引用的镜像记录不存在")
     if not (image.registry_url or "").startswith(("http://", "https://")):
         return refused(f"冻结发布包引用的镜像来自演练镜像库 ({image.registry_url})，不能部署到真实主机")
-    log_lines.append(f"[DEPLOY] 制品: {image.image_name}:{image.image_tag} ({image.image_digest})，镜像库 {image.registry_url}")
+    log_lines.append(
+        f"[DEPLOY] 制品: {image.image_name}:{image.image_tag} "
+        f"({image.image_digest})，镜像库 {image.registry_url}"
+    )
 
     # 2. The command: only the known placeholders are filled, and it must not be one that the
     #    batch engine would hold back for an interactive confirmation.
@@ -215,27 +282,51 @@ def live_batch_deploy(db, *, run: PipelineRun, step_config: dict, app_obj, actor
     )
 
     # 4. Run batch by batch through the batch engine; stop at the first batch that is not clean.
+    previous = _previous_output(ctx)
+    previous_batches = {
+        int(item["index"]): item
+        for item in previous.get("batches", [])
+        if isinstance(item, dict) and str(item.get("index") or "").isdigit()
+    }
     summaries: List[dict] = []
     deployed = 0
     failed = 0
     stop_reason: Optional[str] = None
     for index, batch in enumerate(batches, start=1):
-        job = BatchJob(
-            name=f"流水线运行#{run.id}|{run.version_ref}|第 {index}/{len(batches)} 批",
-            execution_type="command",
-            command=command,
-            target_asset_ids=json.dumps([target["id"] for target in batch]),
-            status="pending",
-            total_targets=len(batch),
-            operator=actor.username,
-            created_at=utc_now(),
-        )
-        db.add(job)
-        db.commit()
+        if index in previous_batches:
+            summary = previous_batches[index]
+            summaries.append(summary)
+            success = int(summary.get("success") or 0)
+            batch_failed = int(summary.get("failed") or 0)
+            deployed += success
+            failed += batch_failed
+            log_lines.append(f"[DEPLOY] 复用已提交第 {index} 批结果 (batch_job_id={summary.get('batch_job_id')})")
+            stop_reason = str(previous.get("stop_reason") or "") or None
+            if stop_reason:
+                break
+            continue
+
+        assert_live_lease(run, ctx.get("_lease_guard"))
+        job_name = f"流水线运行#{run.id}|{run.version_ref}|第 {index}/{len(batches)} 批"
+        job = db.query(BatchJob).filter(BatchJob.name == job_name).first()
+        if job is None:
+            job = BatchJob(
+                name=job_name,
+                execution_type="command",
+                command=command,
+                target_asset_ids=json.dumps([target["id"] for target in batch]),
+                status="pending",
+                total_targets=len(batch),
+                operator=actor.username,
+                created_at=utc_now(),
+            )
+            db.add(job)
+            db.commit()
         job_id = job.id
         log_lines.append(f"[DEPLOY] 第 {index}/{len(batches)} 批：{len(batch)} 台开始执行 (batch_job_id={job_id})")
 
-        batch_service.execute_batch_job_sync(job_id)
+        batch_service.execute_batch_job_sync(job_id, resume=True, claim_stale_seconds=0)
+        assert_live_lease(run, ctx.get("_lease_guard"))
         db.expire_all()  # the engine wrote results through its own sessions
         job = db.query(BatchJob).filter(BatchJob.id == job_id).first()
         results = sorted(job.results, key=lambda item: (item.hostname or "", item.id))
@@ -283,6 +374,17 @@ def live_batch_deploy(db, *, run: PipelineRun, step_config: dict, app_obj, actor
                 "health_check": health,
             }
         )
+        output = {
+            "deploy_mode": "batch_ssh",
+            "target_env": target_env,
+            "command": command,
+            "batch_ratio": ratio,
+            "health_check_port": health_port or None,
+            "batches": summaries,
+            "summary": {"targets": len(targets), "deployed": deployed, "failed": failed},
+            "stop_reason": stop_reason,
+        }
+        _save_progress(db, ctx, output)
         if stop_reason:
             break
         # A cancel is honoured between batches: the next one is not started.

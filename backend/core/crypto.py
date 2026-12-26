@@ -152,7 +152,7 @@ def _encrypt_channel_configs(db) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Pluggable enterprise crypto / secret providers (D-24)
+# Pluggable enterprise crypto / secret providers
 # ---------------------------------------------------------------------------
 
 

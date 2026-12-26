@@ -1,13 +1,20 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ApiError } from '@/api/client'
 import {
+  defaultPostReviewOutcome,
+  type ChangeExecutionResult,
+  type ChangePostReviewOutcome,
+  type ChangeRequestItem,
+  type ChangeStageConfigItem,
+} from '@/api/itsm'
+import {
+  configureChangeApprovals,
   createEmergencyExemption,
   decideChangeApprovalStage,
   recordChangeExecution,
   submitChangePostReview,
-  type ChangeRequestItem,
-} from '@/api/itsm'
+} from '@/api/itsmPortal'
 import { fmtTime } from '@/utils/time'
 
 const props = defineProps<{
@@ -32,11 +39,41 @@ const isSelfRequester = computed(
 )
 
 const needsPostReview = computed(
-  () => props.selected.status === 'rolled_back' || props.selected.pvt_result === 'failed',
+  () =>
+    props.selected.status === 'failed' ||
+    props.selected.status === 'rolled_back' ||
+    props.selected.pvt_result === 'failed' ||
+    props.selected.pvt_result === 'rolled_back',
 )
 
-const execForm = reactive({
-  center: 'release' as 'release' | 'pipeline' | 'manual',
+const canConfigureStages = computed(
+  () =>
+    props.isAdmin &&
+    (props.selected.status === 'draft' || props.selected.status === 'pending_cab') &&
+    !props.selected.cab_approvals.some((ap) => ap.decision !== 'pending'),
+)
+
+const exemptionIneligibleNote = computed(() => {
+  if (props.selected.change_level !== 'emergency') {
+    return '仅紧急变更（emergency）可登记正式封网豁免，当前工单为非紧急变更。'
+  }
+  if (['closed', 'rejected', 'failed', 'rolled_back'].includes(props.selected.status)) {
+    return '当前变更已结束，无法再登记紧急豁免。'
+  }
+  return ''
+})
+
+const stageConfigText = ref('tech_review:operator\ncab_final:admin')
+const stageConfigError = ref('')
+const stageConfigMsg = ref('')
+
+const execForm = reactive<{
+  center: 'release' | 'pipeline' | 'manual'
+  external_run_ref: string
+  result: ChangeExecutionResult
+  evidence_digest: string
+}>({
+  center: 'release',
   external_run_ref: '',
   result: 'succeeded',
   evidence_digest: '',
@@ -44,8 +81,13 @@ const execForm = reactive({
 const execError = ref('')
 const execMsg = ref('')
 
-const reviewForm = reactive({
-  outcome: 'resolved',
+const reviewForm = reactive<{
+  outcome: ChangePostReviewOutcome
+  incident_ref: string
+  lesson: string
+  action_items_text: string
+}>({
+  outcome: defaultPostReviewOutcome(props.selected),
   incident_ref: '',
   lesson: '',
   action_items_text: '',
@@ -54,13 +96,54 @@ const reviewError = ref('')
 const reviewMsg = ref('')
 
 const exemptionForm = reactive({
-  ticket_id: props.selected.cr_number || '',
+  ticket_id: props.selected.id,
   reason: '',
   expires_at: '',
   reviewer: '',
 })
 const exemptionError = ref('')
 const exemptionMsg = ref('')
+
+function resetFormsForChange(change: ChangeRequestItem): void {
+  Object.keys(stageComment).forEach((key) => {
+    delete stageComment[key]
+  })
+  stageError.value = ''
+  stageConfigError.value = ''
+  stageConfigMsg.value = ''
+  execForm.center = 'release'
+  execForm.external_run_ref = ''
+  execForm.result = 'succeeded'
+  execForm.evidence_digest = ''
+  execError.value = ''
+  execMsg.value = ''
+  reviewForm.outcome = defaultPostReviewOutcome(change)
+  reviewForm.incident_ref = ''
+  reviewForm.lesson = ''
+  reviewForm.action_items_text = ''
+  reviewError.value = ''
+  reviewMsg.value = ''
+  exemptionForm.ticket_id = change.id
+  exemptionForm.reason = ''
+  exemptionForm.expires_at = ''
+  exemptionForm.reviewer = ''
+  exemptionError.value = ''
+  exemptionMsg.value = ''
+}
+
+watch(
+  () => props.selected.id,
+  () => {
+    resetFormsForChange(props.selected)
+  },
+)
+
+watch(
+  () => [props.selected.status, props.selected.pvt_result] as const,
+  () => {
+    reviewForm.outcome = defaultPostReviewOutcome(props.selected)
+  },
+)
 
 const exemptionExpiringSoon = computed(() => {
   if (!exemptionForm.expires_at) return ''
@@ -147,26 +230,58 @@ async function handleSubmitReview(): Promise<void> {
   }
 }
 
+async function handleConfigureStages(): Promise<void> {
+  stageConfigError.value = ''
+  stageConfigMsg.value = ''
+  const parsed: ChangeStageConfigItem[] = []
+  for (const rawLine of stageConfigText.value.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const [stageRaw, roleRaw = 'admin'] = line.split(':')
+    const stage = stageRaw.trim()
+    const role = roleRaw.trim().toLowerCase()
+    if (!stage || (role !== 'operator' && role !== 'admin')) {
+      stageConfigError.value = '阶段格式应为 stage:operator 或 stage:admin（每行一项）。'
+      return
+    }
+    parsed.push({ stage, required_role: role })
+  }
+  if (parsed.length === 0) {
+    stageConfigError.value = '请至少配置一个审批阶段。'
+    return
+  }
+  try {
+    await configureChangeApprovals(props.selected.id, parsed)
+    stageConfigMsg.value = `已配置 ${parsed.length} 个多阶段审批节点。`
+    emit('updated')
+  } catch (err) {
+    stageConfigError.value = err instanceof Error ? err.message : '配置审批阶段失败'
+  }
+}
+
 async function handleCreateExemption(): Promise<void> {
   exemptionError.value = ''
   exemptionMsg.value = ''
+  const ticketId = Number(exemptionForm.ticket_id)
   if (
-    !exemptionForm.ticket_id.trim() ||
+    !Number.isInteger(ticketId) ||
+    ticketId < 1 ||
     !exemptionForm.reason.trim() ||
     !exemptionForm.expires_at.trim() ||
     !exemptionForm.reviewer.trim()
   ) {
-    exemptionError.value = '请填写全部必填字段：工单号、豁免原因、到期时间、复核人。'
+    exemptionError.value = '请填写全部必填字段：工单 ID、豁免原因、到期时间、复核人。'
     return
   }
   try {
-    await createEmergencyExemption({
-      ticket_id: exemptionForm.ticket_id,
+    const created = await createEmergencyExemption({
+      ticket_id: ticketId,
       reason: exemptionForm.reason,
       expires_at: exemptionForm.expires_at,
       reviewer: exemptionForm.reviewer,
     })
-    exemptionMsg.value = '紧急豁免已登记（到期自动失效，强制关联复盘）。'
+    const refNo = created?.exemption_no ? `（批复号 ${created.exemption_no}）` : ''
+    exemptionMsg.value = `正式紧急豁免已登记${refNo}，到期自动失效并强制关联复盘。`
     exemptionForm.reason = ''
     emit('updated')
   } catch (err) {
@@ -236,6 +351,21 @@ async function handleCreateExemption(): Promise<void> {
           </div>
         </li>
       </ul>
+      <form
+        v-if="canConfigureStages"
+        class="wf-form bank-mt-8"
+        data-testid="itsm-stage-config-form"
+        @submit.prevent="handleConfigureStages"
+      >
+        <h5 class="bank-section-heading">配置多阶段审批链（管理员）</h5>
+        <div v-if="stageConfigError" class="wf-note is-err" role="alert">{{ stageConfigError }}</div>
+        <div v-if="stageConfigMsg" class="wf-note is-ok" role="status">{{ stageConfigMsg }}</div>
+        <label class="wf-field">
+          <span>审批阶段（每行格式：stage:operator 或 stage:admin）</span>
+          <textarea v-model="stageConfigText" rows="2" class="bank-input bank-mono" data-testid="stage-config-input" />
+        </label>
+        <button type="submit" class="bank-btn is-sm" data-testid="stage-config-submit-btn">保存审批阶段</button>
+      </form>
     </section>
 
     <section v-if="canWrite" class="wf-grid">
@@ -257,7 +387,12 @@ async function handleCreateExemption(): Promise<void> {
         </label>
         <label class="wf-field">
           <span>执行结果</span>
-          <input v-model="execForm.result" class="bank-input" data-testid="exec-result" />
+          <select v-model="execForm.result" class="bank-input" data-testid="exec-result">
+            <option value="succeeded">执行成功 (succeeded)</option>
+            <option value="passed">校验通过 (passed)</option>
+            <option value="failed">执行失败 (failed)</option>
+            <option value="rolled_back">已回滚 (rolled_back)</option>
+          </select>
         </label>
         <label class="wf-field">
           <span>证据摘要 (SHA-256 / ref)</span>
@@ -278,7 +413,12 @@ async function handleCreateExemption(): Promise<void> {
         <div v-if="reviewMsg" class="wf-note is-ok" role="status">{{ reviewMsg }}</div>
         <label class="wf-field">
           <span>复盘结论 *</span>
-          <input v-model="reviewForm.outcome" class="bank-input" data-testid="review-outcome" />
+          <select v-model="reviewForm.outcome" class="bank-input" data-testid="review-outcome">
+            <option value="succeeded">变更成功 (succeeded)</option>
+            <option value="partial">部分达成 / 遗留问题 (partial)</option>
+            <option value="failed">变更失败 (failed)</option>
+            <option value="rolled_back">已回滚 (rolled_back)</option>
+          </select>
         </label>
         <label class="wf-field">
           <span>关联事件单号</span>
@@ -296,7 +436,10 @@ async function handleCreateExemption(): Promise<void> {
       </form>
 
       <form v-if="isAdmin" class="wf-form" data-testid="itsm-exemption-form" @submit.prevent="handleCreateExemption">
-        <h4 class="bank-section-heading">紧急豁免录入（管理员）</h4>
+        <h4 class="bank-section-heading">正式紧急豁免录入（管理员）</h4>
+        <div v-if="exemptionIneligibleNote" class="wf-note is-warn" data-testid="exemption-ineligible-note">
+          {{ exemptionIneligibleNote }}
+        </div>
         <div v-if="exemptionExpiringSoon" class="wf-note is-warn" data-testid="exemption-expiry-hint">
           {{ exemptionExpiringSoon }}
         </div>
@@ -305,8 +448,13 @@ async function handleCreateExemption(): Promise<void> {
         </div>
         <div v-if="exemptionMsg" class="wf-note is-ok" role="status">{{ exemptionMsg }}</div>
         <label class="wf-field">
-          <span>工单号 *</span>
-          <input v-model="exemptionForm.ticket_id" class="bank-input" data-testid="exemption-ticket" />
+          <span>关联变更单（自动绑定数字 ID）</span>
+          <input
+            :value="`${exemptionForm.ticket_id} (${selected.cr_number})`"
+            readonly
+            class="bank-input bank-mono"
+            data-testid="exemption-ticket"
+          />
         </label>
         <label class="wf-field">
           <span>豁免原因 *</span>
@@ -325,7 +473,7 @@ async function handleCreateExemption(): Promise<void> {
           <span>复核人 *</span>
           <input v-model="exemptionForm.reviewer" class="bank-input" data-testid="exemption-reviewer" />
         </label>
-        <button type="submit" class="bank-btn is-sm is-red" data-testid="exemption-submit-btn">录入紧急豁免</button>
+        <button type="submit" class="bank-btn is-sm is-red" data-testid="exemption-submit-btn">录入正式紧急豁免</button>
       </form>
     </section>
   </div>

@@ -24,7 +24,7 @@ from backend.core.database import get_db
 from backend.core.security import hash_password, issue_user_token
 from backend.core.time_utils import utc_now
 from backend.core.token_service import new_session_id
-from backend.models.models import AuditChainHead, AuditLog, User
+from backend.models.models import AlertEvent, AuditChainHead, AuditLog, NotificationOutbox, User
 from backend.secrets_center import service
 from backend.secrets_center.models import SecretsAccessEvent, SecretsAsset
 from backend.secrets_center.router import router as secrets_router
@@ -106,6 +106,8 @@ def api():
         User.__table__,
         AuditChainHead.__table__,
         AuditLog.__table__,
+        AlertEvent.__table__,
+        NotificationOutbox.__table__,
         SecretsAsset.__table__,
         SecretsAccessEvent.__table__,
     ):

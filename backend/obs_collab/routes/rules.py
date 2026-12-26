@@ -38,6 +38,12 @@ from backend.obs_collab.routes.serializers import (
     _serialize_routing,
     _serialize_rule,
 )
+from backend.obs_collab.unified import (
+    legacy_rule_for_obs,
+    normalize_target_group,
+    sync_obs_rule_to_legacy,
+)
+from backend.services.alert_service import close_alert_rule_events, evaluate_alert_rule_value
 
 router = APIRouter()
 
@@ -92,6 +98,8 @@ def create_rule(
         created_by=user.username,
     )
     db.add(row)
+    db.flush()
+    sync_obs_rule_to_legacy(db, row, commit=False)
     db.commit()
     db.refresh(row)
     _audit(
@@ -127,6 +135,9 @@ def update_rule(
         row.channels_json = json.dumps(channels, ensure_ascii=False)
     if not row.enabled:
         row.state = "ok"
+    legacy = sync_obs_rule_to_legacy(db, row, commit=False)
+    if not row.enabled:
+        close_alert_rule_events(db, legacy, reason="规则已停用")
     db.commit()
     db.refresh(row)
     _audit(
@@ -151,6 +162,10 @@ def delete_rule(
     if row is None:
         raise HTTPException(status_code=404, detail="告警规则不存在")
     code = row.code
+    legacy = legacy_rule_for_obs(db, row)
+    if legacy is not None:
+        close_alert_rule_events(db, legacy, reason="规则已删除")
+        db.delete(legacy)
     db.delete(row)
     db.commit()
     _audit(db, user, request, "DELETE_ALERT_RULE", code, "删除告警阈值规则")
@@ -182,15 +197,21 @@ def evaluate_rule(
     value = _check_finite(payload.value, "指标值")
     firing = bool(row.enabled) and _compare(value, row.operator, row.threshold)
     now = utc_now()
+    legacy = legacy_rule_for_obs(db, row)
+    if legacy is None:
+        legacy = sync_obs_rule_to_legacy(db, row, commit=False)
     row.state = "firing" if firing else "ok"
     if firing:
         row.last_fired_at = now
+    evaluate_alert_rule_value(db, legacy, value, hostname=normalize_target_group(row.target), now=now)
     matched_routing = []
     if firing:
         for route in db.query(ObsRoutingRule).filter(ObsRoutingRule.enabled == True).all():  # noqa: E712
             if route.match_severity and route.match_severity != row.severity:
                 continue
-            if route.match_target and route.match_target != row.target:
+            if normalize_target_group(route.match_target) != "ALL" and normalize_target_group(
+                route.match_target
+            ) != normalize_target_group(row.target):
                 continue
             matched_routing.append(_serialize_routing(route))
     db.commit()

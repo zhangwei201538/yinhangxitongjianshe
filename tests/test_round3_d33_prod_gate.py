@@ -12,11 +12,12 @@ from backend.core.config import settings
 from backend.core.database import SessionLocal
 from backend.core.security import hash_password
 from backend.core.time_utils import utc_now
-from backend.itsm_hub.models import ChangeRequest, InboxReadReceipt
+from backend.itsm_hub.models import ChangeRequest, EmergencyExemption, InboxReadReceipt
 from backend.main import app
 from backend.models.models import AlertEvent, AuditLog, ServerAsset, User
 from backend.models.pam import PrivilegeGrant
 from backend.release_audit.freeze import ChangeFreezeWindow
+from backend.release_audit_hub.main import app as release_audit_app
 from backend.services.prod_gate import is_prod_asset, prod_label_match
 
 
@@ -278,6 +279,7 @@ def test_is_prod_asset_matches_tags_group_region_and_hostname_combinations() -> 
         assert is_prod_asset(asset) is expected, name
 
 
+@pytest.mark.shared_database
 def test_prod_batch_gate_requires_approved_itsm_window_exemption_and_jit_grant():
     asset_id = _make_asset(prod=True)
     with TestClient(app) as client:
@@ -329,7 +331,27 @@ def test_prod_batch_gate_requires_approved_itsm_window_exemption_and_jit_grant()
             frozen = client.post("/api/v1/batch/jobs", headers=admin, json=payload)
             assert frozen.status_code == 409
             assert frozen.json()["detail"]["code"] == "CHANGE_FREEZE_EXEMPTION_REQUIRED"
-            emergency = _make_change(change_type="emergency", exemption="银保监紧急批复-2026-001")
+            emergency_no = "EX-D33-2026-001"
+            emergency = _make_change(change_type="emergency", exemption=emergency_no)
+            db = SessionLocal()
+            try:
+                change = db.query(ChangeRequest).filter(ChangeRequest.change_no == emergency).one()
+                db.add(
+                    EmergencyExemption(
+                        exemption_no=emergency_no,
+                        ticket_id=change.id,
+                        reason="D33 formally approved emergency exemption",
+                        expires_at=now + timedelta(minutes=20),
+                        reviewer="admin",
+                        status="active",
+                        created_by="admin",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                db.commit()
+            finally:
+                db.close()
             payload["change_ticket"] = emergency
             thawed = client.post("/api/v1/batch/jobs", headers=admin, json=payload)
             assert thawed.status_code == 200, thawed.text
@@ -596,7 +618,7 @@ def test_inbox_read_receipts_persist_and_unread_counts_drop():
         alert_id = alert.id
     finally:
         db.close()
-    with TestClient(app) as client:
+    with TestClient(release_audit_app) as client:
         headers = _login(client, username, "D33-Inbox-Pass1!")
         before = client.get("/api/v1/itsm/inbox", headers=headers)
         assert before.status_code == 200, before.text

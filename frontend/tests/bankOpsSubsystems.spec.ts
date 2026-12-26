@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import InfraOpsView from '@/views/InfraOpsView.vue'
@@ -7,9 +7,23 @@ import ObservabilityCollabView from '@/views/ObservabilityCollabView.vue'
 import * as infraApi from '@/api/infraOps'
 import * as obsApi from '@/api/obsCollab'
 import * as bankApi from '@/api/bankPlatform'
+import * as itsmApi from '@/api/itsm'
+import * as aiopsApi from '@/api/aiops'
 import { useAppContextStore } from '@/stores/appContext'
 import { useAuthStore } from '@/stores/auth'
 import type { Role, User } from '@/api/types'
+
+const mountedWrappers: Array<{ unmount: () => void }> = []
+function trackMount<T extends { unmount: () => void }>(wrapper: T): T {
+  mountedWrappers.push(wrapper)
+  return wrapper
+}
+
+afterEach(() => {
+  while (mountedWrappers.length > 0) {
+    mountedWrappers.pop()?.unmount()
+  }
+})
 
 const mockPush = vi.fn()
 const mockRouterState = vi.hoisted(() => ({ fullPath: '/subsystems/infra' }))
@@ -485,6 +499,17 @@ async function waitForText(wrapper: { text(): string }, text: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.spyOn(itsmApi, 'fetchInboxUnreadCount').mockResolvedValue({
+    unread_count: 0,
+    p1_unclaimed_count: 0,
+    source: 'live',
+  })
+  vi.spyOn(aiopsApi, 'fetchAiopsContext').mockResolvedValue({
+    related_changes: [],
+    similar_wikis: [],
+    recommended_runbooks: [],
+    source: 'live',
+  })
   vi.mocked(infraApi.fetchInfraClusters).mockResolvedValue(clusters)
   vi.mocked(infraApi.fetchInfraOverview).mockResolvedValue(infraOverview)
   vi.mocked(infraApi.fetchInfraHosts).mockResolvedValue(hosts)
@@ -508,7 +533,7 @@ beforeEach(() => {
 describe('InfraOpsView 基础设施与运维中心', () => {
   it('operator 可见写操作入口，展示红黑壳、主机台账并可切换到中间件参数配置', async () => {
     const pinia = authFor('operator')
-    const wrapper = mount(InfraOpsView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(InfraOpsView, { global: { plugins: [pinia], stubs: { teleport: true } } }))
     await settle()
     expect(wrapper.text()).toContain('基础设施与运维中心')
     expect(wrapper.text()).toContain('INFRASTRUCTURE & OPERATIONS CENTER')
@@ -529,16 +554,17 @@ describe('InfraOpsView 基础设施与运维中心', () => {
     const editBtn = wrapper.findAll('button').find((b) => b.text() === '修改')
     expect(editBtn).toBeTruthy()
     await editBtn!.trigger('click')
-    expect(wrapper.find('.bank-modal').text()).toContain('修改中间件参数')
+    await waitForText(wrapper, '修改中间件参数')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('修改中间件参数')
     const valueInput = wrapper
-      .findAll('.bank-modal input')
+      .findAll('[role="dialog"] input')
       .find((i) => (i.element as HTMLInputElement).value === '8192')
     expect(valueInput).toBeTruthy()
   })
 
   it('viewer 只读：不显示新增 / 修改 / 删除入口并给出只读提示', async () => {
     const pinia = authFor('viewer')
-    const wrapper = mount(InfraOpsView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(InfraOpsView, { global: { plugins: [pinia] } }))
     await settle()
     expect(wrapper.find('[data-testid="infra-readonly-tip"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="add-host-btn"]').exists()).toBe(false)
@@ -557,7 +583,7 @@ describe('InfraOpsView 基础设施与运维中心', () => {
       actual_rpo_seconds: 0,
       started_by: 'ops_zhang',
     })
-    const wrapper = mount(InfraOpsView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(InfraOpsView, { global: { plugins: [pinia] } }))
     await settle()
     const drTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('灾备切换演练'))
     await drTab!.trigger('click')
@@ -626,7 +652,7 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     const appsSpy = vi.spyOn(bankApi, 'listMyApps').mockResolvedValue([])
     const notifSpy = vi.spyOn(bankApi, 'listNotifications').mockResolvedValue({ unread_count: 0, total: 0, items: [] })
     const appContext = useAppContextStore()
-    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(ObservabilityCollabView, { global: { plugins: [pinia] } }))
     await settle()
     expect(appsSpy).toHaveBeenCalledTimes(1)
     expect(notifSpy).toHaveBeenCalledTimes(1)
@@ -638,7 +664,7 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     mockRouterState.fullPath = '/?tab=incident'
     try {
       const pinia = authFor('operator')
-      const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+      const wrapper = trackMount(mount(ObservabilityCollabView, { global: { plugins: [pinia] } }))
       await settle()
       expect(wrapper.find('[data-testid="add-incident-btn"]').exists()).toBe(true)
       expect(wrapper.text()).toContain('INC-DEMO-014')
@@ -655,7 +681,9 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
       wiki_doc: { ...wikiDoc, id: 301, title: '[故障复盘] 核心账务系统交易 P99 延迟突增', category: 'postmortem' },
       created: true,
     })
-    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(
+      mount(ObservabilityCollabView, { global: { plugins: [pinia], stubs: { teleport: true } } }),
+    )
     await settle()
     expect(wrapper.text()).toContain('可观测性与协同中心')
     expect(wrapper.text()).toContain('OBSERVABILITY & COLLABORATION HUB')
@@ -678,16 +706,17 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
       .find((b) => b.text() === '编辑')
     expect(editRule).toBeTruthy()
     await editRule!.trigger('click')
-    expect(wrapper.find('.bank-modal').text()).toContain('编辑告警阈值规则')
-    const ruleNameInput = wrapper.find('.bank-modal input[type="text"]')
+    await waitForText(wrapper, '编辑告警阈值规则')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('编辑告警阈值规则')
+    const ruleNameInput = wrapper.find('[role="dialog"] input[type="text"]')
     expect((ruleNameInput.element as HTMLInputElement).value).toBe('核心账务 P99 延迟')
-    await wrapper.find('.bank-modal-close').trigger('click')
+    await wrapper.find('[role="dialog"] button[aria-label="关闭对话框"]').trigger('click')
 
     const incidentTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('应急协同与排班'))
     await incidentTab!.trigger('click')
-    await waitForText(wrapper, 'INC-DEMO-014')
+    await waitForText(wrapper, '认领事件并担任处置指挥')
+    expect(wrapper.text()).toContain('INC-DEMO-014')
     expect(wrapper.find('[data-testid="add-incident-btn"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('认领事件并担任处置指挥')
     expect(wrapper.text()).toContain('待响应')
     const promoteBtn = wrapper.findAll('button').find((b) => b.text().includes('一键沉淀 Wiki'))
     expect(promoteBtn).toBeTruthy()
@@ -699,14 +728,15 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
 
     const wikiTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('复盘知识库'))
     await wikiTab!.trigger('click')
-    await settle()
-    expect(wrapper.text()).toContain('核心账务系统应急手册（SOP）')
+    await waitForText(wrapper, '核心账务系统应急手册（SOP）')
     expect(wrapper.text()).toContain('cbs_tx_success_rate')
   })
 
   it('日志与链路页签可检索日志并打开 Trace 瀑布详情', async () => {
     const pinia = authFor('viewer')
-    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(
+      mount(ObservabilityCollabView, { global: { plugins: [pinia], stubs: { teleport: true } } }),
+    )
     await settle()
     expect(wrapper.find('[data-testid="obs-readonly-tip"]').exists()).toBe(true)
     const logsTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('实时日志与链路'))
@@ -721,12 +751,12 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
       .find((b) => b.text() === 'tr-cbs-001')
     expect(traceBtn).toBeTruthy()
     await traceBtn!.trigger('click')
-    await settle()
-    expect(wrapper.find('.bank-modal').text()).toContain('链路详情 · tr-cbs-001')
-    expect(wrapper.find('.bank-modal').text()).toContain('调用链耗时瀑布')
-    expect(wrapper.find('.bank-modal').text()).toContain('HikariPool-1')
-    expect(wrapper.find('.bank-modal').text()).toContain('POST /api/v1/transfer')
-    expect(wrapper.find('.bank-modal').findAll('.bank-waterfall-bar').length).toBe(2)
+    await waitForText(wrapper, '链路详情 · tr-cbs-001')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('链路详情 · tr-cbs-001')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('调用链耗时瀑布')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('HikariPool-1')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('POST /api/v1/transfer')
+    expect(wrapper.find('[role="dialog"]').findAll('.bank-waterfall-bar').length).toBe(2)
   })
 
   it('D-1 复盘知识库正文以安全 Markdown 渲染标题、列表与加粗，空正文保留提示', async () => {
@@ -739,11 +769,11 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     }
     vi.mocked(obsApi.fetchObsWiki).mockResolvedValue([markdownDoc])
     const pinia = authFor('operator')
-    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(ObservabilityCollabView, { global: { plugins: [pinia] } }))
     await settle()
     const wikiTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('复盘知识库'))
     await wikiTab!.trigger('click')
-    await settle()
+    await waitForText(wrapper, '一级标题')
     const content = wrapper.find('.bank-wiki-content')
     expect(content.exists()).toBe(true)
     expect(content.find('h1').text()).toBe('一级标题')
@@ -765,11 +795,11 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
     // 空正文：保留明确提示，不渲染 Markdown 容器
     vi.mocked(obsApi.fetchObsWiki).mockResolvedValue([{ ...wikiDoc, id: 211, title: '空正文文档', content_md: '' }])
     const emptyPinia = authFor('viewer')
-    const emptyWrapper = mount(ObservabilityCollabView, { global: { plugins: [emptyPinia] } })
+    const emptyWrapper = trackMount(mount(ObservabilityCollabView, { global: { plugins: [emptyPinia] } }))
     await settle()
     const emptyTab = emptyWrapper.findAll('.bank-tab').find((b) => b.text().includes('复盘知识库'))
     await emptyTab!.trigger('click')
-    await settle()
+    await waitForText(emptyWrapper, '（文档正文为空）')
     expect(emptyWrapper.text()).toContain('（文档正文为空）')
     expect(emptyWrapper.find('.bank-wiki-content').exists()).toBe(false)
   })
@@ -799,7 +829,7 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
       acked_at: null,
     })
     const pinia = authFor('operator')
-    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(ObservabilityCollabView, { global: { plugins: [pinia] } }))
     await settle()
     const incidentTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('应急协同与排班'))
     await incidentTab!.trigger('click')
@@ -847,11 +877,11 @@ describe('ObservabilityCollabView 可观测性与协同中心', () => {
       })
     })
     const pinia = authFor('operator')
-    const wrapper = mount(ObservabilityCollabView, { global: { plugins: [pinia] } })
+    const wrapper = trackMount(mount(ObservabilityCollabView, { global: { plugins: [pinia] } }))
     await settle()
     const wikiTab = wrapper.findAll('.bank-tab').find((b) => b.text().includes('复盘知识库'))
     await wikiTab!.trigger('click')
-    await settle()
+    await waitForText(wrapper, '共 2 篇')
     expect(wrapper.text()).toContain('共 2 篇')
 
     const searchInput = wrapper.find('input[placeholder="搜索标题 / 摘要 / 正文"]')

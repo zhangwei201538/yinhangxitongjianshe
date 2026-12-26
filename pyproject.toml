@@ -6,7 +6,9 @@ requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --durations=25"
+timeout = 120
+timeout_method = "thread"
 
 [tool.ruff]
 target-version = "py311"
@@ -30,25 +32,21 @@ ignore = [
 "backend/api/apps.py" = ["I001"]
 "backend/api/audit.py" = ["B904", "I001", "UP017"]
 "backend/api/auth.py" = ["I001"]
-"backend/api/batch.py" = ["F401"]
 "backend/api/cmdb.py" = ["F401"]
 "backend/api/collaborations.py" = ["I001"]
 "backend/api/dashboard.py" = ["E501", "F401"]
 "backend/api/permissions.py" = ["I001", "UP017"]
 "backend/api/release_audit.py" = ["E501"]
 "backend/api/ssh.py" = ["I001"]
-"backend/core/database.py" = ["I001"]
 "backend/core/state_store.py" = ["E501"]
 "backend/core/time_utils.py" = ["UP017"]
 "backend/main.py" = ["B018", "E501", "I001"]
 "backend/release_audit/auditor.py" = ["E501", "I001"]
 "backend/release_audit/db.py" = ["B018"]
-"backend/release_audit/delivery.py" = ["F841"]
 "backend/release_audit/seed.py" = ["E501", "I001"]
 "backend/services/aam_service.py" = ["B018"]
 "backend/services/alert_service.py" = ["E501"]
 "backend/services/bank_seed_service.py" = ["UP012"]
-"backend/services/batch_service.py" = ["E501"]
 "backend/services/command_guard.py" = ["E501"]
 "backend/services/log_service.py" = ["F401"]
 "backend/services/monitor_service.py" = ["E501", "F401", "I001"]
@@ -73,11 +71,9 @@ ignore = [
 "tests/test_features.py" = ["E501"]
 "tests/test_hardening.py" = ["B017", "E501"]
 "tests/test_local_exec_security.py" = ["F401"]
-"tests/test_migrations.py" = ["E501", "I001"]
 "tests/test_p0_hardening.py" = ["F401", "I001"]
 "tests/test_p1_hardening.py" = ["E501", "F401", "I001"]
 "tests/test_remote_metrics.py" = ["E501", "F401", "F841", "I001"]
-"tests/test_round6_hardening.py" = ["F401"]
 "tests/test_security.py" = ["E501"]
 "tests/test_seed_gating.py" = ["I001"]
 "tests/test_ssh_security.py" = ["E501", "F401"]
@@ -89,8 +85,6 @@ ignore = [
 "backend/aam_portal/service.py" = ["E501"]
 "backend/aam_portal/sso.py" = ["E501"]
 "backend/api/pipelines.py" = ["E501"]
-"backend/core/migrations.py" = ["E501"]
-"backend/services/executors/batch_deploy.py" = ["E501"]
 "backend/services/executors/common.py" = ["E501"]
 "backend/services/executors/simulation.py" = ["E501"]
 "backend/services/paas_integration_service.py" = ["E501"]
@@ -122,6 +116,7 @@ files = [
   "backend/core/redaction.py",
   "backend/core/resilience.py",
   "backend/core/state_store.py",
+  "backend/core/service_tokens.py",
   "backend/core/time_utils.py",
   "backend/core/token_service.py",
   "backend/api/auth.py",
@@ -145,6 +140,10 @@ files = [
   "backend/services/privilege_grants.py",
   "backend/services/session_control.py",
   "backend/services/sftp_service.py",
+  "backend/scripts/backup_db.py",
+  "backend/services/pipeline/support.py",
+  "backend/qa_gate/gate.py",
+  "deploy/prod/backup/backup_lib.py",
 ]
 follow_imports = "silent"
 ignore_missing_imports = true

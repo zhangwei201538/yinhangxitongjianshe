@@ -55,6 +55,7 @@ function patch<K extends keyof ChangeRequestFormState>(key: K, value: ChangeRequ
         <select
           :value="form.change_level"
           class="bank-select"
+          aria-label="变更分级"
           @change="patch('change_level', ($event.target as HTMLSelectElement).value as ChangeLevel)"
         >
           <option value="standard">常规变更</option>
@@ -82,15 +83,16 @@ function patch<K extends keyof ChangeRequestFormState>(key: K, value: ChangeRequ
           <option value="C">C 类（一般）</option>
         </select>
       </label>
-      <label class="bank-field">
-        <span>豁免批复单号（紧急/封网必填）</span>
-        <input
-          :value="form.freeze_exemption_ref"
-          class="bank-input bank-mono"
-          placeholder="EX-2026-..."
-          @input="patch('freeze_exemption_ref', ($event.target as HTMLInputElement).value)"
-        />
-      </label>
+      <div class="bank-field">
+        <span>封网豁免状态（C3 正式流程）</span>
+        <p class="cr-exemption-hint" data-testid="cr-exemption-policy-note">
+          {{
+            form.change_level === 'emergency'
+              ? '封网期紧急变更须先创建草稿，再由管理员在工单详情「正式紧急豁免录入」登记有效豁免（不可凭手工文本放行）。'
+              : '常规/重大变更在封网期一律阻断，仅带正式有效豁免的紧急变更允许提交。'
+          }}
+        </p>
+      </div>
       <label class="bank-field span-2">
         <span>CAB 会签人（逗号分隔，重大/A 级至少 2 名非申请人） *</span>
         <input
@@ -168,5 +170,15 @@ function patch<K extends keyof ChangeRequestFormState>(key: K, value: ChangeRequ
   color: #92400e;
   font-size: 12px;
   font-weight: 600;
+}
+
+.cr-exemption-hint {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #d1d5db;
+  background: #f9fafb;
+  color: #374151;
+  font-size: 12px;
+  line-height: 1.45;
 }
 </style>

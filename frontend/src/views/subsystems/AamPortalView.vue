@@ -14,6 +14,7 @@ import { getSubsystemUrlByClientId } from '@/config/subsystems'
 import { useAuthStore } from '@/stores/auth'
 
 const AamAppsTab = defineAsyncComponent(() => import('@/components/aam/AamAppsTab.vue'))
+const AamIgaTab = defineAsyncComponent(() => import('@/components/aam/AamIgaTab.vue'))
 const AamSecretsTab = defineAsyncComponent(() => import('@/components/aam/AamSecretsTab.vue'))
 const AamSsoTab = defineAsyncComponent(() => import('@/components/aam/AamSsoTab.vue'))
 const GovernanceView = defineAsyncComponent(() => import('@/views/GovernanceView.vue'))
@@ -24,6 +25,7 @@ type AamTab =
   | 'apps'
   | 'access'
   | 'triad'
+  | 'iga'
   | 'sso'
   | 'delegations'
   | 'keys'
@@ -37,6 +39,7 @@ const VALID_TABS = new Set<AamTab>([
   'apps',
   'access',
   'triad',
+  'iga',
   'sso',
   'delegations',
   'keys',
@@ -49,8 +52,8 @@ const VALID_TABS = new Set<AamTab>([
 const route = useRoute()
 const auth = useAuthStore()
 const isAdmin = computed(() => auth.isAdmin)
-const canViewSecrets = computed(() => auth.isAdmin || auth.isSecAdmin || auth.isAuditor)
-const canVerifySecrets = computed(() => auth.isAdmin || auth.isSecAdmin)
+const canViewSecrets = computed(() => auth.canViewSecrets)
+const canVerifySecrets = computed(() => auth.canVerifySecrets)
 const portal = useAamPortal()
 
 function resolveInitialTab(): AamTab {
@@ -77,6 +80,7 @@ const tabs = computed<BankTabItem[]>(() => [
   { id: 'apps', label: 'OIDC 应用接入', badge: portal.clients.value.length },
   { id: 'access', label: 'RBAC 权限矩阵', badge: portal.rbacItems.value.length },
   { id: 'triad', label: '三权分立角色' },
+  { id: 'iga', label: 'IGA 与机器身份' },
   { id: 'sso', label: 'MFA 与会话策略' },
   { id: 'delegations', label: '审批代理设置' },
   { id: 'keys', label: '密钥与证书' },
@@ -177,10 +181,12 @@ onMounted(() => {
       @save="portal.handleSaveRbac"
     />
     <AamTriadRolesTab v-else-if="activeTab === 'triad'" :is-admin="isAdmin" />
+    <AamIgaTab v-else-if="activeTab === 'iga'" :is-admin="isAdmin" />
     <AamSsoTab
       v-else-if="activeTab === 'sso'"
       v-model:mfa-code-input="portal.mfaCodeInput.value"
       v-model:mfa-reset-password="portal.mfaResetPassword.value"
+      v-model:mfa-rotate-otp="portal.mfaRotateOtp.value"
       v-model:policy="portal.policy"
       v-model:test-token-form="portal.testTokenForm"
       :overview="portal.overview.value"
@@ -188,6 +194,7 @@ onMounted(() => {
       :mfa-enroll-data="portal.mfaEnrollData.value"
       :clients="portal.clients.value"
       :sessions="portal.sessions.value"
+      :sessions-restricted="portal.sessionsRestricted.value"
       :rbac-enforcement-note="portal.rbacEnforcementNote.value"
       :is-admin="isAdmin"
       :test-token-result="portal.testTokenResult.value"

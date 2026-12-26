@@ -36,6 +36,7 @@ def _compose_config_text() -> str:
                 "AUDIT_AAM_CLIENT_SECRET": "test-audit-aam-secret",
                 "INFRA_AAM_CLIENT_SECRET": "test-infra-aam-secret",
                 "OBS_AAM_CLIENT_SECRET": "test-obs-aam-secret",
+                "ITSM_AAM_CLIENT_SECRET": "test-itsm-aam-secret",
             },
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
@@ -171,9 +172,12 @@ def test_start_script_documents_modes_without_preemptive_exit():
     assert "OPS_ADMIN_PASS" in text
     assert "OPS_SEED_DEMO" in text
     assert "OPS_DEMO_MODE" not in text
-    # Account safety is enforced by the application with a clear Chinese error;
-    # the launcher must not preemptively exit when the existing admin is already secure.
-    assert "exit 1" not in text
+    # The compatibility launcher is development-only and loopback by default.
+    assert '"${OPS_ENV:-development}" = "production"' in text
+    assert "exit 1" in text
+    assert 'AETHER_DEV_HOST:-127.0.0.1' in text
+    assert "--host 0.0.0.0" not in text
+    assert 'AETHER_DEV_RELOAD:-0' in text
     assert "if [ -z \"${OPS_ADMIN_PASS" not in text
     assert "admin123" not in text
     assert "ops123456" not in text
@@ -187,18 +191,18 @@ def test_env_example_has_no_real_secrets():
         assert required in text
 
 
-def test_all_five_subsystems_share_redis_and_default_aam_issuer():
+def test_all_six_subsystems_share_redis_and_default_aam_issuer():
     compose = _compose()
     services = compose["services"]
     redis_url = "redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/2"
     issuer = "${OPS_AAM_ISSUER:-http://aam.localhost}"
-    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = services[name]["environment"]
         assert env["OPS_REDIS_URL"] == redis_url, name
         assert env["OPS_AAM_ISSUER"] == issuer, name
         assert services[name]["depends_on"]["redis"]["condition"] == "service_healthy", name
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "all five standalone subsystems" in env_example
+    assert "all six standalone subsystems" in env_example
     assert "http://aam.localhost" in env_example
 
 
@@ -210,7 +214,7 @@ def test_relying_parties_forward_dual_control_and_round3_security_env():
             "${OPS_AAM_DUAL_CONTROL_VERIFY_URL:-http://aam-portal:8000/api/v1/aam/dual-control/verify}"
         ),
     }
-    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = services[name]["environment"]
         for key, value in expected.items():
             assert env[key] == value, (name, key)
@@ -227,8 +231,8 @@ def test_shared_runtime_forwards_bundle_password_discovery_and_sftp_env():
         "OPS_MAX_BUNDLE_BYTES": "${OPS_MAX_BUNDLE_BYTES:-536870912}",
         "OPS_PASSWORD_HASH_ITERATIONS": "${OPS_PASSWORD_HASH_ITERATIONS:-600000}",
         "OPS_PASSWORD_HASH_LEGACY_ITERATIONS": "${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}",
-        "OPS_COMPLIANCE_ARCHIVE_DIR": "${OPS_COMPLIANCE_ARCHIVE_DIR:-}",
-        "OPS_SSH_RECORDING_DIR": "${OPS_SSH_RECORDING_DIR:-}",
+        "OPS_COMPLIANCE_ARCHIVE_DIR": "${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}",
+        "OPS_SSH_RECORDING_DIR": "${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}",
         "OPS_K8S_DISCOVERY_URL": "${OPS_K8S_DISCOVERY_URL:-}",
         "OPS_K8S_DISCOVERY_TOKEN": "${OPS_K8S_DISCOVERY_TOKEN:-}",
         "OPS_K8S_DISCOVERY_CA_FILE": "${OPS_K8S_DISCOVERY_CA_FILE:-}",
@@ -239,7 +243,7 @@ def test_shared_runtime_forwards_bundle_password_discovery_and_sftp_env():
     for key, value in expected.items():
         assert shared[key] == value, key
         assert relying[key] == value, key
-    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("aam-portal", "dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = services_env(compose, name)
         for key, value in expected.items():
             assert env[key] == value, (name, key)
@@ -255,8 +259,8 @@ def test_shared_runtime_forwards_bundle_password_discovery_and_sftp_env():
         "OPS_MAX_BUNDLE_BYTES=536870912",
         "OPS_PASSWORD_HASH_ITERATIONS=600000",
         "OPS_PASSWORD_HASH_LEGACY_ITERATIONS=100000",
-        "OPS_COMPLIANCE_ARCHIVE_DIR=",
-        "OPS_SSH_RECORDING_DIR=",
+        "OPS_COMPLIANCE_ARCHIVE_DIR=/app/data/compliance_archives",
+        "OPS_SSH_RECORDING_DIR=/app/data/recordings/ssh",
         "OPS_K8S_DISCOVERY_URL=",
         "OPS_K8S_DISCOVERY_TOKEN=",
         "OPS_K8S_DISCOVERY_CA_FILE=",
@@ -298,7 +302,7 @@ def test_prod_render_keeps_internal_dual_control_verification_url():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     rendered = module.render_compose_dict(_compose(), "example.invalid")
-    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = rendered["services"][name]["environment"]
         assert env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"].endswith(
             "/api/v1/aam/dual-control/verify"
@@ -315,8 +319,8 @@ def test_ha_compose_forwards_runtime_and_internal_dual_control_env():
         "OPS_MAX_BUNDLE_BYTES": "${OPS_MAX_BUNDLE_BYTES:-536870912}",
         "OPS_PASSWORD_HASH_ITERATIONS": "${OPS_PASSWORD_HASH_ITERATIONS:-600000}",
         "OPS_PASSWORD_HASH_LEGACY_ITERATIONS": "${OPS_PASSWORD_HASH_LEGACY_ITERATIONS:-100000}",
-        "OPS_COMPLIANCE_ARCHIVE_DIR": "${OPS_COMPLIANCE_ARCHIVE_DIR:-}",
-        "OPS_SSH_RECORDING_DIR": "${OPS_SSH_RECORDING_DIR:-}",
+        "OPS_COMPLIANCE_ARCHIVE_DIR": "${OPS_COMPLIANCE_ARCHIVE_DIR:-/app/data/compliance_archives}",
+        "OPS_SSH_RECORDING_DIR": "${OPS_SSH_RECORDING_DIR:-/app/data/recordings/ssh}",
         "OPS_K8S_DISCOVERY_URL": "${OPS_K8S_DISCOVERY_URL:-}",
         "OPS_K8S_DISCOVERY_TOKEN": "${OPS_K8S_DISCOVERY_TOKEN:-}",
         "OPS_K8S_DISCOVERY_CA_FILE": "${OPS_K8S_DISCOVERY_CA_FILE:-}",

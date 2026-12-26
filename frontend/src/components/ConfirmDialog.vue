@@ -18,11 +18,18 @@ const ui = useUiStore()
       ui.confirmState.code
     }}</pre>
     <template #footer>
-      <button data-confirm-cancel type="button" class="btn btn-secondary" @click="ui.resolveConfirm(false)">
+      <button
+        data-testid="confirm-dialog-cancel"
+        data-confirm-cancel
+        type="button"
+        class="btn btn-secondary"
+        @click="ui.resolveConfirm(false)"
+      >
         取消
       </button>
       <button
         type="button"
+        data-testid="confirm-dialog-ok"
         class="btn font-medium"
         :class="ui.confirmState.danger ? 'btn-danger' : 'btn-primary'"
         @click="ui.resolveConfirm(true)"

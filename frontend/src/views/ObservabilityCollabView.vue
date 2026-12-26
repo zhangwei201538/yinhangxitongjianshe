@@ -5,7 +5,6 @@ import BankOpsShell from '@/components/BankOpsShell.vue'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
 import ObsDashboardTab from '@/components/observability/ObsDashboardTab.vue'
 import ObsModalsHost from '@/components/observability/ObsModalsHost.vue'
-import ObsWikiTab from '@/components/observability/ObsWikiTab.vue'
 import { useObsData } from '@/composables/useObsData'
 import { useObsIncidentsWiki } from '@/composables/useObsIncidentsWiki'
 import { useObsRules } from '@/composables/useObsRules'
@@ -23,6 +22,7 @@ import {
 const ObsLogsTracesTab = defineAsyncComponent(() => import('@/components/observability/ObsLogsTracesTab.vue'))
 const ObsAlertsTab = defineAsyncComponent(() => import('@/components/observability/ObsAlertsTab.vue'))
 const ObsIncidentTab = defineAsyncComponent(() => import('@/components/observability/ObsIncidentTab.vue'))
+const ObsWikiTab = defineAsyncComponent(() => import('@/components/observability/ObsWikiTab.vue'))
 const DashboardView = defineAsyncComponent(() => import('@/views/DashboardView.vue'))
 const MonitorCollabView = defineAsyncComponent(() => import('@/views/MonitorCollabView.vue'))
 const ServicePortalView = defineAsyncComponent(() => import('@/views/ServicePortalView.vue'))
@@ -147,13 +147,53 @@ function selectApp(id: string | number): void {
   if (activeTab.value === 'logs') data.traceFilters.service = 'all'
 }
 
+const incidentDeepLinkError = ref('')
+
+function getRequestedIncidentId(): string {
+  const q = router?.currentRoute?.value?.query?.incident
+  const raw = Array.isArray(q) ? q[0] : q
+  if (typeof raw === 'string' && raw.trim()) return raw.trim()
+  return ''
+}
+
+async function resolveIncidentDeepLink(fallbackFirstId?: number): Promise<void> {
+  const raw = getRequestedIncidentId()
+  if (!raw) {
+    incidentDeepLinkError.value = ''
+    if (incWiki.selectedIncidentId.value === null && fallbackFirstId !== undefined) {
+      await incWiki.selectIncident(fallbackFirstId)
+    }
+    return
+  }
+  const numId = Number(raw)
+  const matched =
+    Number.isInteger(numId) && numId > 0 ? data.incidents.value.find((item) => item.id === numId) : undefined
+  if (matched) {
+    incidentDeepLinkError.value = ''
+    await incWiki.selectIncident(matched.id)
+  } else {
+    incWiki.selectedIncidentId.value = null
+    incWiki.selectedIncident.value = null
+    incidentDeepLinkError.value = `未找到目标应急事件（incident=${raw}），可能已关闭或编号无效。`
+  }
+}
+
 onMounted(() => {
   void appContext.refreshApps()
   void appContext.refreshNotifications()
   void data.refreshAll(async (firstId) => {
-    if (incWiki.selectedIncidentId.value === null) await incWiki.selectIncident(firstId)
+    await resolveIncidentDeepLink(firstId)
   })
 })
+
+watch(
+  () => router?.currentRoute?.value?.query?.incident,
+  () => {
+    if (data.incidents.value.length > 0 || getRequestedIncidentId()) {
+      void resolveIncidentDeepLink()
+    }
+  },
+)
 </script>
 
 <template>
@@ -233,6 +273,9 @@ onMounted(() => {
     <div v-if="!canWrite" class="bank-readonly-tip" data-testid="obs-readonly-tip">
       当前为只读角色（viewer）：可检索日志、链路、规则、事件与知识库；规则配置、事件处置与 Wiki 编辑需要 operator
       及以上角色。
+    </div>
+    <div v-if="incidentDeepLinkError" class="bank-error-box" role="alert" data-testid="incident-deeplink-error">
+      {{ incidentDeepLinkError }}
     </div>
     <div
       v-if="data.flash.value"

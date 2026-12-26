@@ -184,10 +184,7 @@ def _latest_uat(
     db: Session, application: str, version: str, image_digest: str, gate_id: Optional[int]
 ) -> Optional[UatSignoff]:
     query = db.query(UatSignoff).filter(UatSignoff.application == application, UatSignoff.version == version)
-    if image_digest:
-        query = query.filter((UatSignoff.image_digest == image_digest) | (UatSignoff.image_digest == ""))
-    if gate_id is not None:
-        query = query.filter((UatSignoff.test_gate_id == gate_id) | (UatSignoff.test_gate_id.is_(None)))
+    query = query.filter(UatSignoff.image_digest == image_digest, UatSignoff.test_gate_id == gate_id)
     return query.order_by(UatSignoff.id.desc()).first()
 
 
@@ -209,7 +206,7 @@ def evaluate_quality_gate(
         raise ValueError("应用未在 CMDB 登记，无法应用质量门禁策略")
     classification = application_class(app_obj.tier) if app_obj is not None else "unregistered"
     if app_obj is not None and classification == "general":
-        warnings = ["一般系统不强制 QA 生产准入门禁"]
+        general_warnings = ["一般系统不强制 QA 生产准入门禁"]
         return {
             "application": application,
             "classification": classification,
@@ -219,7 +216,7 @@ def evaluate_quality_gate(
             "allowed": True,
             "gate": None,
             "checks": {},
-            "warnings": warnings,
+            "warnings": general_warnings,
         }
     gate = _latest_gate(db, application, version, image_digest)
     if gate is None:
@@ -261,6 +258,8 @@ def evaluate_quality_gate(
     )
     total_critical = 0
     total_high = 0
+    critical_finding_ids: set[str] = set()
+    finding_evidence_errors: list[str] = []
     for name, raw_status, summary in scanner_specs:
         check_status, detail = _status_check(raw_status, summary)
         checks[name] = {"status": check_status, "detail": detail, "summary": summary}
@@ -271,6 +270,35 @@ def evaluate_quality_gate(
             total_high += max(0, int(summary.get("high") or 0))
         except (TypeError, ValueError):
             checks[name] = {"status": "failed", "detail": "扫描摘要计数格式无效", "summary": summary}
+        candidates: list[tuple[str, Any]] = []
+        for key in ("critical_findings", "findings", "vulnerabilities"):
+            raw_items = summary.get(key)
+            if isinstance(raw_items, list):
+                candidates.extend((key, item) for item in raw_items)
+        for source, item in candidates:
+            if isinstance(item, str):
+                if source == "critical_findings" and item.strip():
+                    critical_finding_ids.add(item.strip())
+                continue
+            if not isinstance(item, dict):
+                continue
+            severity = str(item.get("severity") or item.get("Severity") or "").lower()
+            if source == "critical_findings" or severity == "critical":
+                finding_id = str(
+                    item.get("vulnerability_id")
+                    or item.get("id")
+                    or item.get("rule_id")
+                    or item.get("VulnerabilityID")
+                    or ""
+                ).strip()
+                if finding_id:
+                    critical_finding_ids.add(finding_id)
+        try:
+            declared_critical = max(0, int(summary.get("critical") or 0))
+        except (TypeError, ValueError):
+            declared_critical = 0
+        if declared_critical and not candidates:
+            finding_evidence_errors.append(f"{name} 缺少 critical finding ID 明细")
 
     waivers = db.query(QualityWaiver).filter(QualityWaiver.gate_id == gate.id, QualityWaiver.revoked_at.is_(None)).all()
     active_waivers = [
@@ -278,13 +306,21 @@ def evaluate_quality_gate(
         for waiver in waivers
         if (waiver.expires_at is None or waiver.expires_at > now) and str(waiver.vulnerability_id or "").strip()
     ]
-    unwaived = max(0, total_critical - len(active_waivers))
+    total_critical = max(total_critical, len(critical_finding_ids))
+    waived_ids = {str(waiver.vulnerability_id).strip() for waiver in active_waivers}
+    unwaived_ids = sorted(critical_finding_ids - waived_ids)
+    unwaived = max(total_critical - len(critical_finding_ids & waived_ids), len(unwaived_ids))
+    if finding_evidence_errors:
+        unwaived = max(1, unwaived)
     checks["critical_vulnerabilities"] = {
-        "status": "passed" if unwaived == 0 else "failed",
+        "status": "passed" if unwaived == 0 and not finding_evidence_errors else "failed",
         "total": total_critical,
-        "waived": min(total_critical, len(active_waivers)),
+        "waived": len(critical_finding_ids & waived_ids),
         "unwaived": unwaived,
-        "waiver_ids": [w.vulnerability_id for w in active_waivers],
+        "finding_ids": sorted(critical_finding_ids),
+        "unwaived_finding_ids": unwaived_ids,
+        "waiver_ids": sorted(waived_ids),
+        "detail": "; ".join(finding_evidence_errors),
     }
     checks["high_vulnerabilities"] = {
         "status": "passed" if total_high <= max_high else "failed",
@@ -295,7 +331,7 @@ def evaluate_quality_gate(
     sbom_ok = bool(
         gate.sbom_attachment
         and str(gate.sbom_digest or "").lower().startswith("sha256:")
-        and len(gate.sbom_digest) >= 71
+        and len(gate.sbom_digest or "") >= 71
     )
     checks["sbom"] = {
         "status": "passed" if sbom_ok else "failed",
@@ -355,15 +391,36 @@ def evaluate_quality_gate(
 
 
 def enforce_release_quality_gate(
-    db: Session, *, application: str, requested_version: Optional[str] = None
+    db: Session,
+    *,
+    application: str,
+    requested_version: Optional[str] = None,
+    requested_image_digest: Optional[str] = None,
 ) -> dict[str, Any]:
     """Call before a production deployment of a registered core/important application."""
+    if not str(requested_version or "").strip() or not str(requested_image_digest or "").strip():
+        raise ValueError("生产发布必须显式携带不可变 version 和 image_digest")
     required, classification = gate_required_for_application(db, application)
     if not required:
+        if classification == "unregistered":
+            raise ValueError("生产发布应用未在 CMDB 登记，无法绑定 QA 证据")
         return {"required": False, "classification": classification, "status": "not_required", "allowed": True}
-    # Deployment APIs carry release date/note rather than a build version, so admission
-    # consumes the most recent submitted evidence for the application unless caller pins one.
-    result = evaluate_quality_gate(db, application=application, version=requested_version)
+    result = evaluate_quality_gate(
+        db,
+        application=application,
+        version=str(requested_version).strip(),
+        image_digest=str(requested_image_digest).strip(),
+        require_registered=True,
+    )
+    gate = result.get("gate") or {}
+    if (
+        result.get("application") != application
+        or gate.get("version") != str(requested_version).strip()
+        or gate.get("image_digest") != str(requested_image_digest).strip()
+    ):
+        raise QualityGateBlockedError(
+            {**result, "allowed": False, "status": "failed", "failed_checks": ["release_binding"]}
+        )
     if not result["allowed"]:
         raise QualityGateBlockedError(result)
     return result

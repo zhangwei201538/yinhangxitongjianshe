@@ -12,7 +12,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from backend.aam_portal import sso
-from backend.aam_portal.router import aam_api_router, oidc_router
+from backend.aam_portal.router import aam_api_router, iga_router, oidc_router
 from backend.aam_portal.routes.oidc_authorize import evaluate_login_mfa_policy
 from backend.aam_portal.service import record_aam_audit, seed_aam_defaults, verify_user_totp
 from backend.api import apps, permissions, system, users
@@ -75,6 +75,9 @@ app.include_router(aam_api_router)
 # Secrets & certificate governance ledger (round 5 D-52/A-45): the AAM console's
 # 秘钥与证书 tab consumes /api/v1/secrets/*, so the AAM standalone host owns the mount.
 app.include_router(secrets_router, prefix=settings.API_PREFIX)
+# Stage A A-77: AAM IGA / machine identities are AAM-host-only. The legacy
+# monolith mounts aam_api_router, so IGA must not join that shared aggregate.
+app.include_router(iga_router)
 
 
 class ConsoleLoginRequest(LoginRequest):

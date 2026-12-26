@@ -1,8 +1,8 @@
 import { createApp, type Component } from 'vue'
 import { createPinia } from 'pinia'
-import type { Router } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, type Router } from 'vue-router'
 import { ApiError, setAuthExpiredHandler } from '@/api/client'
-import type { Role } from '@/api/types'
+import type { RoleRequirement } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { safeNextPath } from '@/utils/auth'
@@ -26,7 +26,7 @@ export function installAamGuard(router: Router): void {
     if (!auth.isAuthenticated) {
       return { path: '/login', query: { next: to.fullPath } }
     }
-    const minimum = to.meta.minRole as Role | undefined
+    const minimum = to.meta.minRole as RoleRequirement | undefined
     if (minimum && !auth.can(minimum)) {
       return { path: '/' }
     }
@@ -41,7 +41,7 @@ export function installBusinessSsoGuard(router: Router): void {
       redirectToAamLogin(to.fullPath || '/')
       return false
     }
-    const minimum = to.meta.minRole as Role | undefined
+    const minimum = to.meta.minRole as RoleRequirement | undefined
     if (minimum && !auth.can(minimum)) {
       return { path: '/' }
     }
@@ -172,7 +172,15 @@ export async function mountSubsystemApp(options: MountSubsystemAppOptions): Prom
     ui.notify('登录状态已过期，请重新登录', 'error')
   }
   app.use(options.router)
-  await options.router.isReady()
+  try {
+    await options.router.isReady()
+  } catch (err) {
+    // Expected when installBusinessSsoGuard aborts initial navigation to hand off to AAM OIDC login.
+    if (!isNavigationFailure(err, NavigationFailureType.aborted)) {
+      throw err
+    }
+    return app
+  }
   app.mount(options.mountTarget ?? '#app')
   return app
 }

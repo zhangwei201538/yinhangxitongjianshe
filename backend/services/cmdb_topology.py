@@ -76,15 +76,36 @@ def serialize_dependency(row: CmdbDependency) -> dict[str, Any]:
 
 def query_impact(db: Session, *, node_type: str, node_id: Any) -> dict[str, Any]:
     """Reverse-traverse ``source depends_on target`` edges to find affected upstream apps."""
-    start_type, start_aliases, start_app = resolve_node(db, node_type, node_id)
     edges = db.query(CmdbDependency).order_by(CmdbDependency.id.asc()).all()
     app_aliases: dict[str, list[str]] = {}
     app_objects: dict[str, Application] = {}
+    app_by_alias: dict[str, Application] = {}
     for app_obj in db.query(Application).all():
         key = str(app_obj.id)
         aliases = {key, app_obj.code, app_obj.name}
         app_aliases[key] = list(aliases)
         app_objects[key] = app_obj
+        for alias in aliases:
+            app_by_alias.setdefault(alias, app_obj)
+
+    def resolve_loaded_node(raw_type: str, raw_id: Any) -> tuple[str, list[str], Optional[Application]]:
+        kind = normalize_node_type(raw_type)
+        raw = str(raw_id).strip()
+        if kind != "application":
+            return kind, [raw], None
+        app_obj = app_objects.get(raw) if raw.isdigit() else None
+        if app_obj is None:
+            app_obj = app_by_alias.get(raw)
+        if app_obj is None:
+            return kind, [raw], None
+        return kind, app_aliases[str(app_obj.id)], app_obj
+
+    start_type, start_aliases, start_app = resolve_loaded_node(node_type, node_id)
+    edges_by_target: dict[tuple[str, str], list[CmdbDependency]] = {}
+    for row in edges:
+        for target_alias in {row.target_id, row.target_name}:
+            edges_by_target.setdefault((row.target_type, target_alias), []).append(row)
+
     start_names = {str(node_id).strip()}
     if start_app is not None:
         start_names.update(app_aliases[str(start_app.id)])
@@ -112,16 +133,16 @@ def query_impact(db: Session, *, node_type: str, node_id: Any) -> dict[str, Any]
     while queue:
         current_type, current_id, path, depth = queue.popleft()
         current_aliases = set(start_names) if depth == 0 else ({current_id} | set(app_aliases.get(current_id, [])))
-        for row in edges:
-            if row.target_type != current_type:
-                continue
-            if row.target_id not in current_aliases and row.target_name not in current_aliases:
-                continue
+        candidate_edges: dict[int, CmdbDependency] = {}
+        for current_alias in current_aliases:
+            for row in edges_by_target.get((current_type, current_alias), ()):
+                candidate_edges[int(row.id)] = row
+        for row in sorted(candidate_edges.values(), key=lambda edge: int(edge.id)):
             if depth > 0 and row.target_id != current_id and row.target_name != current_id:
                 # An application may be referenced by code/name; anchor aliases to its canonical id.
                 if row.target_id not in app_aliases.get(current_id, []):
                     continue
-            next_type, next_id, next_app = resolve_node(db, row.source_type, row.source_id)
+            next_type, next_id, next_app = resolve_loaded_node(row.source_type, row.source_id)
             if next_type == "application" and next_app is None:
                 # Fall back to source row metadata for manually registered external apps.
                 canonical = row.source_name or row.source_id

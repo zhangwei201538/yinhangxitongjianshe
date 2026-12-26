@@ -1,188 +1,26 @@
 #!/usr/bin/env python3
-"""Weekly restore drill using the existing ``backend/scripts/backup_db.py --verify-url``.
-
-The host runner first verifies the latest committed backup pair.  It then asks the
-running ``aether-api`` container (which already owns the backend dependencies and
-database URL) to create a uniquely named temporary PostgreSQL database, invoke
-the existing backup module with ``--verify --verify-url``, check row counts plus
-the restored audit chain, and drop only that newly created database in ``finally``.
-
-Passwords stay in the container's ``OPS_DATABASE_URL`` / derived ``PGPASSWORD``
-environment; command arguments and logs contain only sanitized URLs.
-``--dry-run`` is side-effect free and prints a structured JSON plan.
-"""
+"""Restore a selected committed database+volume set into isolated Docker resources."""
 from __future__ import annotations
 
 import argparse
 import contextlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import backup_lib as lib
+import nightly_backup as nightly
 
 DEFAULT_BACKUP_ROOT = "/var/backups/aether-ops"
 DEFAULT_RESTORE_TIMEOUT_SECONDS = 6 * 60 * 60
 TEMP_DB_PREFIX = "aether_restore_verify_"
-
-# Executed by ``python -`` inside the already-running API container.  It must only
-# emit the final JSON object on stdout; the child backup module's stdout is captured.
-_CONTAINER_DRILL_SCRIPT = r'''
-import json
-import os
-import re
-import secrets
-import subprocess
-import sys
-from datetime import datetime, timezone
-
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-
-
-def safe(value):
-    cleaned = str(value)
-    cleaned = re.sub(r"(?i)(postgresql(?:\+\w+)?://[^:/\s@]+:)([^@\s]+)(@)", r"\1[REDACTED]\3", cleaned)
-    cleaned = re.sub(r"(?i)(password\s*[=:]\s*)([^\s,;]+)", r"\1[REDACTED]", cleaned)
-    cleaned = re.sub(r"(?i)(PGPASSWORD\s*[=:]\s*)([^\s,;]+)", r"\1[REDACTED]", cleaned)
-    return " ".join(cleaned.split())[:900]
-
-
-def emit(result, reason, details=None):
-    payload = {"result": result, "reason": reason}
-    if details:
-        payload["details"] = details
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
-    sys.stdout.flush()
-
-
-source = os.environ.get("OPS_DATABASE_URL", "").strip()
-if not source:
-    emit("failed", "容器内未配置 OPS_DATABASE_URL")
-    raise SystemExit(0)
-try:
-    source_url = make_url(source)
-    if source_url.get_backend_name() != "postgresql" or not source_url.database:
-        emit("failed", "OPS_DATABASE_URL 不是带数据库名的 PostgreSQL URL")
-        raise SystemExit(0)
-except Exception as exc:
-    emit("failed", "OPS_DATABASE_URL 解析失败: " + safe(type(exc).__name__))
-    raise SystemExit(0)
-
-password = None if source_url.password is None else str(source_url.password)
-sanitized = source_url.set(password=None)
-env = os.environ.copy()
-if password is not None:
-    env["PGPASSWORD"] = password
-
-stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ").lower()
-database_name = "aether_restore_verify_" + stamp + "_" + secrets.token_hex(4)
-token = secrets.token_hex(8)
-output_path = "/tmp/aether_restore_drill_" + token + ".dump"
-created = False
-details = {}
-dump_removed = False
-cleanup_error = ""
-completed = None
-try:
-    admin_engine = create_engine(
-        sanitized.set(database="postgres"), isolation_level="AUTOCOMMIT", future=True
-    )
-    try:
-        with admin_engine.connect() as connection:
-            connection.execute(text('CREATE DATABASE "' + database_name + '"'))
-        created = True
-    finally:
-        admin_engine.dispose()
-
-    verify_url = sanitized.set(database=database_name).render_as_string(hide_password=False)
-    source_arg = sanitized.render_as_string(hide_password=False)
-    command = [
-        sys.executable,
-        "-m",
-        "backend.scripts.backup_db",
-        "--source-url",
-        source_arg,
-        "--output",
-        output_path,
-        "--verify",
-        "--verify-url",
-        verify_url,
-        "--force",
-    ]
-    completed = subprocess.run(
-        command,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=3000,
-        check=False,
-    )
-    if completed.returncode == 0:
-        try:
-            backup_result = json.loads(completed.stdout)
-        except Exception:
-            backup_result = None
-        verification = backup_result.get("verification", {}) if isinstance(backup_result, dict) else {}
-        audit = verification.get("audit_chain", {}) if isinstance(verification, dict) else {}
-        details.update(
-            {
-                "backup_module_returncode": completed.returncode,
-                "verification_ok": bool(isinstance(backup_result, dict) and backup_result.get("ok") is True),
-                "counts_ok": bool(verification.get("counts_ok") is True),
-                "audit_chain_ok": bool(isinstance(audit, dict) and audit.get("ok") is True),
-                "audit_checked": int(audit.get("checked", 0)) if isinstance(audit, dict) else 0,
-                "row_count_mismatches": len(verification.get("row_count_mismatches", {}))
-                if isinstance(verification, dict)
-                else 0,
-            }
-        )
-        if not isinstance(backup_result, dict) or backup_result.get("ok") is not True:
-            cleanup_error = "backup_db.py 未返回成功的校验结果"
-    else:
-        stderr = safe((completed.stderr or "").strip()[-600:])
-        cleanup_error = "backup_db.py 失败 (exit=" + str(completed.returncode) + ")" + (": " + stderr if stderr else "")
-except subprocess.TimeoutExpired:
-    cleanup_error = "backup_db.py 执行超时"
-except Exception as exc:
-    cleanup_error = "恢复演练异常: " + type(exc).__name__ + ": " + safe(exc)
-finally:
-    if created:
-        try:
-            drop_engine = create_engine(
-                sanitized.set(database="postgres"), isolation_level="AUTOCOMMIT", future=True
-            )
-            try:
-                with drop_engine.connect() as connection:
-                    connection.execute(text('DROP DATABASE "' + database_name + '" WITH (FORCE)'))
-                details["temporary_database_dropped"] = True
-            finally:
-                drop_engine.dispose()
-        except Exception as exc:
-            details["temporary_database_dropped"] = False
-            cleanup_error = (cleanup_error + "; " if cleanup_error else "") + "临时恢复库清理失败: " + safe(exc)
-    try:
-        if os.path.exists(output_path):
-            os.remove(output_path)
-        dump_removed = True
-    except Exception as exc:
-        cleanup_error = (cleanup_error + "; " if cleanup_error else "") + "临时 dump 清理失败: " + safe(exc)
-
-details["temporary_database_created"] = created
-details["temporary_dump_removed"] = dump_removed
-if cleanup_error:
-    emit("failed", cleanup_error, details)
-elif not details.get("verification_ok"):
-    emit("failed", "恢复校验未通过", details)
-else:
-    emit("ok", "临时恢复库表行数一致且审计链校验通过，临时恢复库与临时 dump 已清理", details)
-'''
 
 
 class DrillError(RuntimeError):
@@ -193,9 +31,10 @@ class DrillError(RuntimeError):
 class DrillConfig:
     backup_root: Path
     uploads_root: Path | None
-    api_container: str = "aether-api"
+    api_container: str = "aether-infra-ops"
     docker: str = "docker"
     timeout_seconds: int = DEFAULT_RESTORE_TIMEOUT_SECONDS
+    backup_id: str | None = None
 
 
 def _log(message: str) -> None:
@@ -210,18 +49,20 @@ def build_drill_plan(config: DrillConfig, now: datetime | None = None) -> dict[s
     """Read-only dry-run plan; never contacts Docker or writes the marker."""
     moment = now or lib.utc_now()
     ids = lib.list_backup_ids(config.backup_root)
-    state: dict[str, Any] | None = None
-    if config.uploads_root is not None:
-        state = lib.load_backup_state(config.uploads_root / lib.STATE_FILENAME)
-        state_file = str(config.uploads_root / lib.STATE_FILENAME)
-    else:
-        state_file = "<uploads-root resolved from docker inspect>/" + lib.STATE_FILENAME
+    selected = config.backup_id or (ids[0] if ids else None)
+    state = lib.load_backup_state(config.uploads_root / lib.STATE_FILENAME) if config.uploads_root else None
+    state_file = (
+        str(config.uploads_root / lib.STATE_FILENAME)
+        if config.uploads_root
+        else "<uploads-root resolved from docker inspect>/" + lib.STATE_FILENAME
+    )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "action": "restore_drill",
         "dry_run": True,
         "planned_at": lib.utc_iso_z(moment),
         "backup_root": str(config.backup_root),
+        "selected_backup_id": selected,
         "latest_backup_id": ids[0] if ids else None,
         "complete_backup_count": len(ids),
         "state_file": state_file,
@@ -230,56 +71,31 @@ def build_drill_plan(config: DrillConfig, now: datetime | None = None) -> dict[s
             "last_restore": state.get("last_restore") if state else None,
         },
         "preflight": [
-            "verify latest set manifest.json",
-            "verify database.dump and uploads.tar sizes and SHA-256 against the manifest",
-            "verify manifest pair_sha256 binds both payload checksums",
+            "verify selected set manifest and payload_sha256",
+            "verify database.dump and every persistent-volume tar size and SHA-256",
+            "require source table counts and per-member file hashes recorded by the backup",
         ],
-        "temporary_database": {
-            "server": "same PostgreSQL server as OPS_DATABASE_URL in aether-api",
-            "name_pattern": TEMP_DB_PREFIX + "<utcstamp>_<8 random hex>",
-            "creation": "CREATE DATABASE quoted identifier in aether-api",
-            "cleanup": "DROP DATABASE ... WITH (FORCE) only if this run created it, in finally",
-        },
         "restore_command": {
-            "container": config.api_container,
-            "transport": "docker exec --interactive ... python - (script via stdin)",
-            "child_argv": [
-                "python",
-                "-m",
-                "backend.scripts.backup_db",
-                "--source-url",
-                "postgresql+psycopg://<user>@<host>:<port>/<source-db>?<options>",
-                "--output",
-                "/tmp/aether_restore_drill_<random>.dump",
-                "--verify",
-                "--verify-url",
-                "postgresql+psycopg://<user>@<host>:<port>/" + TEMP_DB_PREFIX + "<utcstamp>_<random>?<options>",
-                "--force",
-            ],
-            "password": "in memory -> child PGPASSWORD environment only; sanitized URLs are argv",
+            "container": "one-off helper based on the rendered application image",
+            "database_dump": str(config.backup_root / "sets" / str(selected) / "database.dump"),
+            "database": TEMP_DB_PREFIX + "<utcstamp>_<random> (created and dropped by this run)",
+            "volumes": {key: f"aether_restore_<random>_{key}" for key in nightly.VOLUME_SPECS},
+            "source_mounts": "selected backup set read-only; production volumes are never mounted read-write",
             "checks": [
-                "pg_dump custom backup + pg_restore to the temporary database",
-                "all table row counts",
-                "restored audit hash chain",
+                "pg_restore selected database.dump into the temporary database",
+                "compare all restored row counts with the selected backup manifest",
+                "verify restored audit hash chain",
+                "restore and compare every file-member SHA-256",
+                "open representative restored files for download-style reads",
             ],
-            "cleanup": ["unlink generated temporary dump in finally", "drop only the database created by this run"],
-        },
-        "state_effect_on_completion": {
-            "preserve": ["last_success_at", "last_attempt_at", "last_status", "size_bytes", "sha256", "backup_id"],
-            "replace": {
-                "result": "ok on verified restore, otherwise failed",
-                "checked_at": "UTC ISO timestamp ending in Z",
-                "reason": "sanitized explanation",
-            },
-            "write": "atomic replace of backup_state.json, mode 0644, under the same exclusive lock as nightly backup",
+            "cleanup": ["drop only the temporary database", "remove only this run's temporary volumes"],
         },
         "steps": [
-            "acquire exclusive host backup lock",
-            "verify latest committed set and pair checksums",
-            "run backup_db.py --verify --verify-url against the temporary recovery database",
-            "validate restored row counts and audit hash chain",
-            "drop the newly created temporary recovery database and remove temporary dump",
-            "merge last_restore into backup_state.json without changing backup freshness fields",
+            "acquire the same exclusive host lock as nightly backup",
+            "verify selected committed set and all checksums",
+            "create isolated temporary database and volumes",
+            "restore and validate the selected database and volume archives",
+            "drop temporary resources and merge last_restore into backup_state.json",
         ],
         "writes_state": False,
     }
@@ -310,7 +126,7 @@ def _resolve_uploads_root(config: DrillConfig) -> Path:
     if config.uploads_root is not None:
         path = config.uploads_root.expanduser().resolve()
     else:
-        completed = subprocess.run(
+        output = nightly._run_capture(
             [
                 config.docker,
                 "inspect",
@@ -318,18 +134,10 @@ def _resolve_uploads_root(config: DrillConfig) -> Path:
                 '{{range .Mounts}}{{if eq .Destination "/app/data/uploads"}}{{.Source}}{{end}}{{end}}',
                 config.api_container,
             ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            check=False,
-        )
-        if completed.returncode != 0:
-            raise DrillError("无法通过 docker inspect 解析 uploads 根目录")
-        output = (completed.stdout or "").strip()
+            label="resolve uploads mount",
+        ).strip()
         if not output or "\n" in output:
-            raise DrillError("无法唯一解析 aether-api 的 /app/data/uploads 挂载")
+            raise DrillError("无法唯一解析 /app/data/uploads 挂载")
         path = Path(output).expanduser().resolve()
     if not path.is_dir():
         raise DrillError("uploads 根目录不存在")
@@ -337,87 +145,121 @@ def _resolve_uploads_root(config: DrillConfig) -> Path:
 
 
 def _read_manifest_and_verify(backup_root: Path, backup_id: str) -> dict[str, Any]:
-    """Independently verify the newest committed set against its own manifest."""
+    """Verify a schema-2 recovery set before any temporary resource is created."""
     set_dir = backup_root / "sets" / backup_id
     if set_dir.is_symlink() or set_dir.resolve().parent != (backup_root / "sets").resolve():
-        raise DrillError("最近备份集路径不安全")
-    manifest_path = set_dir / "manifest.json"
+        raise DrillError("备份集路径不安全")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads((set_dir / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise DrillError("最近备份集 manifest.json 不可读") from exc
-    if not isinstance(manifest, dict) or manifest.get("backup_id") != backup_id:
-        raise DrillError("最近备份集 manifest.backup_id 不匹配")
+        raise DrillError("备份集 manifest.json 不可读") from exc
+    if manifest.get("schema_version") != 2 or manifest.get("backup_id") != backup_id:
+        raise DrillError("所选备份不是含源行数和全卷成员哈希的 schema-2 恢复集")
+    if not isinstance(manifest.get("source_table_counts"), dict):
+        raise DrillError("所选备份缺少 source_table_counts")
     files = manifest.get("files")
     if not isinstance(files, dict):
-        raise DrillError("最近备份集 manifest.files 缺失")
-    checked: dict[str, Any] = {"backup_id": backup_id}
-    for key, filename in (("database", "database.dump"), ("uploads", "uploads.tar")):
+        raise DrillError("备份集 manifest.files 缺失")
+    checked: dict[str, Any] = {"backup_id": backup_id, "size_bytes": 0}
+    for key in ("database", *nightly.VOLUME_SPECS):
         entry = files.get(key)
         if not isinstance(entry, dict):
-            raise DrillError(f"最近备份集 manifest.files.{key} 缺失")
+            raise DrillError(f"备份集 manifest.files.{key} 缺失")
+        filename = entry.get("file")
+        if not isinstance(filename, str) or Path(filename).name != filename:
+            raise DrillError(f"备份集 {key} 文件名不安全")
         path = set_dir / filename
-        try:
-            if path.is_symlink() or not path.is_file():
-                raise DrillError(f"最近备份集缺少 {filename}")
-            actual_size = path.stat().st_size
-            if actual_size != entry.get("size_bytes") or actual_size <= 0:
-                raise DrillError(f"最近备份集 {filename} 大小与 manifest 不一致")
-            actual_sha = lib.sha256_file(path)
-        except OSError as exc:
-            raise DrillError(f"最近备份集 {filename} 不可读") from exc
-        if actual_sha != entry.get("sha256"):
-            raise DrillError(f"最近备份集 {filename} SHA-256 与 manifest 不一致")
-        checked[f"{key}_size_bytes"] = actual_size
-        checked[f"{key}_sha256"] = actual_sha
+        if path.is_symlink() or not path.is_file():
+            raise DrillError(f"备份集缺少 {filename}")
+        size = path.stat().st_size
+        if size <= 0 or size != entry.get("size_bytes"):
+            raise DrillError(f"备份集 {filename} 大小与 manifest 不一致")
+        if lib.sha256_file(path) != entry.get("sha256"):
+            raise DrillError(f"备份集 {filename} SHA-256 与 manifest 不一致")
+        if key != "database" and not isinstance(entry.get("members"), dict):
+            raise DrillError(f"备份集 {filename} 缺少成员 SHA-256 清单")
+        checked[f"{key}_size_bytes"] = size
+        checked[f"{key}_sha256"] = entry["sha256"]
+        checked["size_bytes"] += size
     try:
-        actual_pair = lib.pair_sha256(checked["database_sha256"], checked["uploads_sha256"])
+        payload = lib.payload_sha256(files)
+        pair = lib.pair_sha256(checked["database_sha256"], checked["uploads_sha256"])
     except ValueError as exc:
-        raise DrillError("最近备份集 manifest 校验和格式非法") from exc
-    if actual_pair != manifest.get("pair_sha256"):
-        raise DrillError("最近备份集成对摘要与 manifest 不一致")
-    checked["size_bytes"] = checked["database_size_bytes"] + checked["uploads_size_bytes"]
-    checked["sha256"] = actual_pair
+        raise DrillError("备份集摘要格式非法") from exc
+    if payload != manifest.get("payload_sha256") or pair != manifest.get("pair_sha256"):
+        raise DrillError("备份集联合摘要与 manifest 不一致")
+    checked["sha256"] = payload
     checked["checksums_ok"] = True
     return checked
 
 
-def _run_container_drill(config: DrillConfig) -> dict[str, Any]:
+def _docker_run(args: list[str], *, timeout: int) -> subprocess.CompletedProcess[bytes]:
     try:
-        completed = subprocess.run(
-            [
-                config.docker,
-                "exec",
-                "--interactive",
-                "--workdir",
-                "/app",
-                config.api_container,
-                "python",
-                "-",
-            ],
-            input=_CONTAINER_DRILL_SCRIPT.encode("utf-8"),
-            capture_output=True,
-            timeout=config.timeout_seconds,
-            check=False,
-        )
+        return subprocess.run(args, capture_output=True, timeout=timeout, check=False)
     except FileNotFoundError as exc:
         raise DrillError("找不到 docker 可执行文件") from exc
     except subprocess.TimeoutExpired as exc:
-        raise DrillError("容器内恢复演练超时；请检查并清理遗留的 aether_restore_verify_* 临时库") from exc
-    stderr = (completed.stderr or b"").decode("utf-8", errors="replace").strip()
-    if completed.returncode != 0:
-        detail = lib.redact_state_text(stderr[-500:]) if stderr else ""
-        raise DrillError(f"容器内恢复演练失败 (exit={completed.returncode})" + (f": {detail}" if detail else ""))
-    stdout = (completed.stdout or b"").decode("utf-8", errors="replace").strip()
-    if not stdout:
-        raise DrillError("容器内恢复演练未返回 JSON 结果")
+        raise DrillError("隔离恢复演练超时") from exc
+
+
+def _run_container_drill(config: DrillConfig) -> dict[str, Any]:
+    if not config.backup_id or not lib.is_backup_id(config.backup_id):
+        raise DrillError("未选择合法的备份集")
+    set_dir = config.backup_root / "sets" / config.backup_id
+    image_id = nightly._image_id(config)
+    token = secrets.token_hex(8)
+    volumes = {key: f"aether_restore_{token}_{key}" for key in nightly.VOLUME_SPECS}
+    created: list[str] = []
+    cleanup_errors: list[str] = []
     try:
-        payload = json.loads(stdout.splitlines()[-1])
-    except json.JSONDecodeError as exc:
-        raise DrillError("容器内恢复演练返回了无法解析的结果") from exc
-    if not isinstance(payload, dict) or payload.get("result") not in {"ok", "failed"}:
-        raise DrillError("容器内恢复演练返回了非法结果")
-    return payload
+        for name in volumes.values():
+            completed = _docker_run([config.docker, "volume", "create", name], timeout=60)
+            if completed.returncode:
+                raise DrillError("无法创建隔离恢复卷")
+            created.append(name)
+        with nightly._helper_connection(config, config.backup_root) as (env_file, network):
+            command = [
+                config.docker,
+                "run",
+                "--rm",
+                "--user",
+                "0",
+                "--network",
+                network,
+                "--env-file",
+                str(env_file),
+                "--volume",
+                f"{set_dir}:/backup:ro",
+            ]
+            for key, name in volumes.items():
+                command += ["--volume", f"{name}:/restore/{key}"]
+            command += [
+                "--entrypoint",
+                "python",
+                image_id,
+                "/app/deploy/prod/backup/container_restore.py",
+                "restore",
+            ]
+            completed = _docker_run(command, timeout=config.timeout_seconds)
+        stdout = (completed.stdout or b"").decode("utf-8", errors="replace").strip()
+        stderr = (completed.stderr or b"").decode("utf-8", errors="replace").strip()
+        if completed.returncode:
+            detail = lib.redact_state_text((stdout or stderr)[-900:])
+            raise DrillError(f"隔离恢复演练失败 (exit={completed.returncode}): {detail}")
+        try:
+            payload = json.loads(stdout.splitlines()[-1])
+        except (IndexError, json.JSONDecodeError) as exc:
+            raise DrillError("隔离恢复演练未返回 JSON 结果") from exc
+        if payload.get("result") != "ok":
+            raise DrillError(lib.redact_state_text(str(payload.get("reason") or "恢复校验失败")))
+        return payload
+    finally:
+        for name in created:
+            completed = _docker_run([config.docker, "volume", "rm", name], timeout=60)
+            if completed.returncode:
+                cleanup_errors.append(name)
+        if cleanup_errors:
+            raise DrillError("临时恢复卷清理失败: " + ",".join(cleanup_errors))
 
 
 def _write_state(path: Path, state: dict[str, Any]) -> None:
@@ -425,7 +267,7 @@ def _write_state(path: Path, state: dict[str, Any]) -> None:
 
 
 def execute_drill(config: DrillConfig) -> dict[str, Any]:
-    """Run one real drill and atomically publish its result into the marker."""
+    """Run one isolated restore and atomically publish its result into the marker."""
     os.umask(0o077)
     planned_at = lib.utc_now()
     with _exclusive_lock(config.backup_root):
@@ -433,36 +275,30 @@ def execute_drill(config: DrillConfig) -> dict[str, Any]:
         state_path = uploads_root / lib.STATE_FILENAME
         existing = lib.load_backup_state(state_path)
         ids = lib.list_backup_ids(config.backup_root)
-        backup_id = ids[0] if ids else None
+        backup_id = config.backup_id or (ids[0] if ids else None)
         details: dict[str, Any] = {}
         outcome = "failed"
         reason = ""
         try:
-            if backup_id is None:
-                raise DrillError("没有完整的已提交备份集可供演练")
-            _log(f"verifying latest committed set {backup_id}")
+            if backup_id is None or backup_id not in ids:
+                raise DrillError("选择的已提交备份集不存在")
             details = _read_manifest_and_verify(config.backup_root, backup_id)
-            _log("running backup_db.py --verify --verify-url in aether-api")
-            payload = _run_container_drill(config)
-            outcome = payload["result"]
-            reason = str(payload.get("reason") or "")
-            inner_details = payload.get("details")
-            if isinstance(inner_details, dict):
-                details.update(inner_details)
+            _log(f"restoring selected committed set {backup_id} into isolated resources")
+            payload = _run_container_drill(replace(config, backup_id=backup_id))
+            outcome = "ok"
+            reason = str(payload.get("reason") or "隔离恢复演练通过")
+            if isinstance(payload.get("details"), dict):
+                details.update(payload["details"])
         except DrillError as exc:
-            outcome = "failed"
             reason = lib.redact_state_text(str(exc))
         except Exception as exc:  # noqa: BLE001 - record a sanitized failure
-            outcome = "failed"
             reason = lib.redact_state_text(f"恢复演练异常: {type(exc).__name__}")
         checked_at = lib.utc_now()
         checked_stamp = lib.utc_iso_z(checked_at)
-        if not reason:
-            reason = "恢复演练通过" if outcome == "ok" else "恢复演练失败"
         restore_payload: dict[str, Any] = {
             "result": outcome,
             "checked_at": checked_stamp,
-            "reason": lib.redact_state_text(reason),
+            "reason": reason or ("恢复演练通过" if outcome == "ok" else "恢复演练失败"),
             "details": details,
         }
         if backup_id is not None:
@@ -470,7 +306,7 @@ def execute_drill(config: DrillConfig) -> dict[str, Any]:
         state = lib.merge_restore_result(existing, restore_payload, observed_at=checked_at)
         _write_state(state_path, state)
         result = {
-            "schema_version": 1,
+            "schema_version": 2,
             "action": "restore_drill",
             "ok": outcome == "ok",
             "dry_run": False,
@@ -478,7 +314,7 @@ def execute_drill(config: DrillConfig) -> dict[str, Any]:
             "started_at": lib.utc_iso_z(planned_at),
             "checked_at": checked_stamp,
             "result": outcome,
-            "reason": lib.redact_state_text(reason),
+            "reason": restore_payload["reason"],
             "details": details,
             "state_file": str(state_path),
             "last_success_at_preserved": state.get("last_success_at"),
@@ -488,11 +324,12 @@ def execute_drill(config: DrillConfig) -> dict[str, Any]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="每周恢复演练：校验最新备份并恢复到临时 PostgreSQL 库后清理")
+    parser = argparse.ArgumentParser(description="恢复所选已提交备份到隔离数据库与卷并清理")
     parser.add_argument("--dry-run", action="store_true", help="只打印结构化 JSON 计划，不执行任何变更")
     parser.add_argument("--backup-root", default=os.environ.get("BACKUP_ROOT", DEFAULT_BACKUP_ROOT))
+    parser.add_argument("--backup-id", default=os.environ.get("BACKUP_RESTORE_ID") or None)
     parser.add_argument("--uploads-root", default=os.environ.get("BACKUP_UPLOADS_ROOT") or None)
-    parser.add_argument("--api-container", default=os.environ.get("BACKUP_API_CONTAINER", "aether-api"))
+    parser.add_argument("--api-container", default=os.environ.get("BACKUP_API_CONTAINER", "aether-infra-ops"))
     parser.add_argument("--docker", default=os.environ.get("BACKUP_DOCKER", "docker"))
     parser.add_argument(
         "--timeout-seconds",
@@ -513,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         api_container=args.api_container,
         docker=args.docker,
         timeout_seconds=args.timeout_seconds,
+        backup_id=args.backup_id,
     )
     if args.dry_run:
         print(json.dumps(build_drill_plan(config), ensure_ascii=False, indent=2, sort_keys=True))
@@ -526,8 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(exc, KeyboardInterrupt):
             _log("interrupted")
             return 130
-        detail = lib.redact_state_text(f"{type(exc).__name__}: {exc}")
-        _log(f"FAILED: {detail}")
+        _log(f"FAILED: {lib.redact_state_text(f'{type(exc).__name__}: {exc}')}")
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return 0 if result["ok"] else 1

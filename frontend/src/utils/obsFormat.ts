@@ -27,7 +27,13 @@ export const OBS_TABS: ReadonlyArray<ObsTabId> = [
 
 export function obsTabFromQuery(fullPath: string): ObsTabId | null {
   const query = fullPath.includes('?') ? fullPath.split('?', 2)[1] : ''
-  const requested = new URLSearchParams(query).get('tab')
+  const params = new URLSearchParams(query)
+  const requested = params.get('tab')
+  // Deep-links targeting a specific AlertEvent (e.g. ?alert=77 or ?tab=alerts&alert=77)
+  // belong to the Monitor/AlertEvent claim workbench rather than static rule settings.
+  if (params.get('alert') && (!requested || requested === 'alerts' || requested === 'monitor-collab')) {
+    return 'monitor-collab'
+  }
   if (requested && (OBS_TABS as ReadonlyArray<string>).includes(requested)) return requested as ObsTabId
   return null
 }
@@ -43,23 +49,23 @@ export function resolveObsTab(fullPath: string): ObsTabId {
 }
 
 export const OBS_PAGE_META: Record<ObsTabId, { title: string; desc: string }> = {
-  dashboard: { title: '指标监控大盘', desc: '全行核心系统运行态势 · 告警规则健康度 · 生效路由与当日值班' },
+  dashboard: { title: '指标监控大盘', desc: '系统运行状态、告警规则健康度、生效路由与当日值班' },
   executive: {
     title: '管理层度量与合规大盘',
-    desc: 'DORA 效能趋势、A/B/C 系统分级 SLA 错误预算消耗、银行合规健康基线与发布全景',
+    desc: 'DORA 指标趋势、分级 SLA 错误预算、合规基线与发布全景',
   },
-  logs: { title: '实时日志与链路追踪', desc: '按服务、级别与关键字检索日志 · 通过 Trace 串联分布式调用链与耗时瀑布' },
-  alerts: { title: '告警阈值与路由规则', desc: '阈值比较条件、持续窗口、告警分级、通知渠道与去重路由集中配置' },
+  logs: { title: '实时日志与链路追踪', desc: '按服务、级别与关键字检索日志并关联 Trace 调用链' },
+  alerts: { title: '告警阈值与路由规则', desc: '阈值条件、持续窗口、级别、通知渠道与去重路由配置' },
   incident: {
     title: '应急协同与值班排班',
-    desc: '事件处置指挥、响应人确认、时间线记录、恢复关闭与一键沉淀复盘 Wiki',
+    desc: '事件处置、响应确认、时间线记录、关闭及复盘文档沉淀',
   },
-  handover: { title: '一线值班交接班', desc: '汇总上一班未闭环告警、进行中变更单与重点关注事项，支持一键签收' },
-  topology: { title: '业务-应用-主机依赖拓扑', desc: '金融渠道 → 微服务应用 → 中间件 → 主机影响面分析' },
-  portal: { title: '业务服务门户与状态页', desc: '按金融产品线展示健康状态板、30 天 SLA、维护窗口与自助服务申请' },
-  wiki: { title: '复盘知识库', desc: '应急手册、处置预案与告警沉淀的 Postmortem 文档统一检索' },
-  'ops-overview': { title: '运营总览与待办看板', desc: '全局业务健康度、发布审批待办、拓扑与热力图下钻' },
-  'monitor-collab': { title: '监控与协同工作台', desc: '可观测指标、告警事件与应急协同联动视图' },
+  handover: { title: '一线值班交接班', desc: '汇总未闭环告警、进行中变更与交接备注，由指定接班人签收' },
+  topology: { title: '业务-应用-主机依赖拓扑', desc: '应用、中间件、主机与集群依赖影响面分析' },
+  portal: { title: '业务服务门户与状态页', desc: '按产品线展示健康状态、SLA、维护窗口与自助服务申请' },
+  wiki: { title: '复盘知识库', desc: '应急手册、处置预案与故障复盘文档检索' },
+  'ops-overview': { title: '运营总览与待办看板', desc: '业务健康度、发布审批待办、拓扑与热力图下钻' },
+  'monitor-collab': { title: '监控与协同工作台', desc: '可观测指标、告警事件认领与应急协同联动' },
 }
 
 export function obsTargetName(code: string): string {

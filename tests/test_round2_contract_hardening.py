@@ -18,6 +18,7 @@ from backend.itsm_hub.router import (
     PvtIn,
     RollbackIn,
 )
+from backend.itsm_hub.router import authoritative_write_router as itsm_write_router
 from backend.itsm_hub.router import (
     router as itsm_router,
 )
@@ -58,7 +59,7 @@ def test_all_itsm_and_qa_request_models_forbid_extra_fields(model):
 
 
 def _isolated_client(isolated_api_factory) -> TestClient:
-    app_obj, session_local = isolated_api_factory(itsm_router, qa_router)
+    app_obj, session_local = isolated_api_factory(itsm_router, itsm_write_router, qa_router)
     db = session_local()
     try:
         db.add(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.database import Base
@@ -73,6 +73,15 @@ class UatSignoff(Base):
 
 class TestEnvReservation(Base):
     __tablename__ = "qa_test_env_reservations"
+    __table_args__ = (
+        Index(
+            "uq_qa_active_environment",
+            "environment",
+            unique=True,
+            sqlite_where=text("status = 'active'"),
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     environment: Mapped[str] = mapped_column(String(64), nullable=False, index=True)

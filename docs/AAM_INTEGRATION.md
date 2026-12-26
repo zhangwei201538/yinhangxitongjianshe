@@ -95,8 +95,9 @@ OPS_AAM_DEFAULT_ROLE=viewer
 - **RBAC 权限矩阵**：`/api/v1/aam/rbac` 返回 `enforced: false`，仅作为参考模型展示，**不参与运行时鉴权**（运行时鉴权使用 `users.role`：`viewer` / `operator` / `admin`）。
 - **审计链校验**：`GET /api/v1/aam/audit/verify` 与 `python -m backend.scripts.verify_aam_audit_chain` 按既有 canonical 格式逐行校验 `prev_hash` 与 `entry_hash`（历史局限：`ip_address` 不参与哈希计算）。
 - **生产种子门控与演示数据清理**：生产模式（`OPS_ENV=production`）绝不写入演示 OIDC 客户端、演示会话或演示审计；仅在非生产且 `OPS_SEED_DEMO=true` 时生成，且演示客户端密钥为随机生成的一次性密钥。管理员可通过控制台或 `POST /api/v1/aam/maintenance/purge-demo`（`{"confirm": true}`）清理 `seeded_demo=true` 的演示会话与审计（不会删除已登记的 OIDC 客户端）。
+- **`OPS_AAM_DEV_AUTO_APPROVE` 测试钩子隔离**：默认关闭且生产启动硬拒绝；即便在非生产环境显式开启，也**仅允许本机直连 loopback（`127.0.0.1` / `::1`，且无非 loopback 代理头）并使用专用测试客户端 `aam-dev-test-client`**。**严禁在共享开发、联调或演示监听环境中开启该开关。**
 
-## OIDC Introspection、Revocation 与 JWKS 轮换运维（A-47）
+## OIDC Introspection、Revocation 与 JWKS 轮换运维
 
 ### 端点契约
 

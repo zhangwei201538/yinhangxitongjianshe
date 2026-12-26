@@ -23,6 +23,8 @@ const fullscreen = ref(false)
 
 const renderId = `mmd-${Math.random().toString(36).slice(2, 10)}`
 const hasCode = computed(() => Boolean((props.code || '').trim()))
+let disposed = false
+let renderSeq = 0
 
 function readCssToken(name: string, fallback: string): string {
   if (typeof window === 'undefined' || typeof getComputedStyle === 'undefined') return fallback
@@ -59,6 +61,7 @@ function clearHost(): void {
 
 async function renderDiagram(): Promise<void> {
   const src = (props.code || '').trim()
+  const seq = ++renderSeq
   renderError.value = ''
   rendered.value = false
   if (!src) {
@@ -70,6 +73,7 @@ async function renderDiagram(): Promise<void> {
   try {
     // Lazy-load bundled offline Mermaid with strict security mode (zero CDN).
     const { default: mermaid } = await import('mermaid')
+    if (disposed || seq !== renderSeq) return
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
@@ -78,6 +82,7 @@ async function renderDiagram(): Promise<void> {
       fontFamily: readCssToken('--font-sans', 'sans-serif'),
     })
     const { svg } = await mermaid.render(`${renderId}-${Date.now()}`, src)
+    if (disposed || seq !== renderSeq) return
     const host = containerRef.value
     if (!host) return
 
@@ -96,10 +101,13 @@ async function renderDiagram(): Promise<void> {
       clearHost()
     }
   } catch (err) {
+    if (disposed || seq !== renderSeq) return
     renderError.value = (err as Error).message || 'Mermaid 语法解析失败'
     clearHost()
   } finally {
-    loading.value = false
+    if (!disposed && seq === renderSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -131,6 +139,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   window.removeEventListener('keydown', handleEscapeKey)
 })
 

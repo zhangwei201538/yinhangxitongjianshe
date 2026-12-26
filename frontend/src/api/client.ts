@@ -237,6 +237,12 @@ export const api = {
   text(path: string): Promise<string> {
     return request<string>(path, { method: 'GET' }, true)
   },
+  /** Authenticated binary fetch with automatic 401 token refresh (for protected images/blobs). */
+  async fetchBlob(path: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Blob> {
+    const absolute = path.startsWith('/api/')
+    const response = await requestResponse(path, { method: 'GET', timeoutMs }, absolute)
+    return response.blob()
+  },
   async download(path: string, filename: string): Promise<void> {
     // Prefer a short-lived one-time download ticket so the browser streams directly to disk
     // without buffering hundreds of MBs in the JS heap.

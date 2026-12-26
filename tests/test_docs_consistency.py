@@ -40,7 +40,7 @@ def test_changelog_and_releasing_docs_exist_with_required_topics():
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     for version in ("3.0.0", "2026-12-18"):
         assert version in changelog
-    for topic in ("五子系统", "AAM", "加固", "审计", "种子"):
+    for topic in ("五个独立宿主", "AAM", "安全", "审计", "演示数据"):
         assert topic in changelog
     releasing = (ROOT / "docs" / "RELEASING.md").read_text(encoding="utf-8")
     for token in (
@@ -55,9 +55,9 @@ def test_changelog_and_releasing_docs_exist_with_required_topics():
         "用户确认",
     ):
         assert token in releasing, token
-    assert (
-        not (ROOT / "LICENSE").exists() or (ROOT / "LICENSE").stat().st_size >= 0
-    )  # no LICENSE was added by this task
+    # No license has been selected by the user.  An empty placeholder is also a
+    # failure: it would make the release documentation claim an artifact exists.
+    assert not (ROOT / "LICENSE").exists(), "LICENSE must remain absent until the user selects one"
 
 
 def test_round6_docs_and_start_scripts_no_longer_carry_stale_statements():

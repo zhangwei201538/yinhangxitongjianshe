@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from backend.aam_portal.models import AamPasswordPolicyState
 from backend.aam_portal.services.crypto_audit import record_aam_audit
-from backend.aam_portal.services.mfa_sessions import get_default_policy
+from backend.aam_portal.services.mfa_sessions import get_default_policy, revoke_user_aam_sessions
 from backend.core.security import hash_password, verify_password
 from backend.core.time_utils import utc_now
 
@@ -97,6 +97,14 @@ def change_user_password(
     state.history_hashes = updated_history
     state.password_changed_at = utc_now()
     state.must_change_password = False
+
+    revoke_user_aam_sessions(
+        db,
+        user.username,
+        reason="password_changed",
+        actor=actor or user.username,
+        ip_address=ip_address,
+    )
 
     record_aam_audit(
         db,

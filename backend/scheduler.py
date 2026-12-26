@@ -10,6 +10,7 @@ standby takes over. Without ``OPS_REDIS_URL`` a process-local lease is used and 
 logged: that degraded mode is safe for a single scheduler process only.
 """
 import asyncio
+import json
 import logging
 import os
 import secrets
@@ -190,7 +191,9 @@ def build_scheduler_leader_elector() -> SchedulerLeaderElector:
 
 async def _run() -> None:
     loop = asyncio.get_running_loop()
-    heartbeat_file = os.getenv("OPS_SCHEDULER_HEARTBEAT_FILE", "/tmp/aether-scheduler-heartbeat")
+    heartbeat_file = os.getenv(
+        "OPS_SCHEDULER_HEARTBEAT_FILE", str(settings.UPLOAD_DIR / "scheduler_health.json")
+    )
     leader = build_scheduler_leader_elector()
     last_ldap_sync = 0.0
     # Run the new maintenance jobs shortly after startup (at most 60s, or one full
@@ -201,12 +204,24 @@ async def _run() -> None:
     _expiry_interval = max(1, int(settings.SECRET_EXPIRY_SCAN_INTERVAL_SECONDS))
     last_platform_selfcheck = _startup - _selfcheck_interval + min(_selfcheck_interval, 60)
     last_secret_expiry_scan = _startup - _expiry_interval + min(_expiry_interval, 60)
+    heartbeat_state = {"last_attempt_at": None, "last_success_at": None, "consecutive_failures": 0}
 
-    def _touch_heartbeat() -> None:
+    def _touch_heartbeat(*, success: bool = True) -> None:
         try:
             from pathlib import Path
 
-            Path(heartbeat_file).write_text(str(int(time.time())), encoding="utf-8")
+            now = int(time.time())
+            heartbeat_state["last_attempt_at"] = now
+            if success:
+                heartbeat_state["last_success_at"] = now
+                heartbeat_state["consecutive_failures"] = 0
+            else:
+                heartbeat_state["consecutive_failures"] += 1
+            target = Path(heartbeat_file)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+            temporary.write_text(json.dumps(heartbeat_state), encoding="utf-8")
+            os.replace(temporary, target)
         except OSError:
             logger.exception("scheduler heartbeat write failed")
 
@@ -254,7 +269,7 @@ async def _run() -> None:
                 escalations = await asyncio.to_thread(evaluate_alert_escalations)
                 if escalations.get("new"):
                     logger.info("告警超时自动升级通知 %s 条", escalations["new"])
-                # D-51: platform self-monitoring is leader-only like every other
+                # Platform self-monitoring is leader-only like every other
                 # maintenance job. The JSON snapshot it writes is what /metrics and
                 # platform_alerts channels consume across processes.
                 selfcheck_interval = max(1, int(settings.PLATFORM_SELFCHECK_INTERVAL_SECONDS))
@@ -275,7 +290,7 @@ async def _run() -> None:
                         logger.warning("[SELFCHECK] 平台自检异常 probes=%s", ",".join(failed) or "unknown")
                     else:
                         logger.info("[SELFCHECK] 平台自检通过 checked_at=%s", report.get("checked_at"))
-                # D-52: expiry ledger scan runs only under the same valid leader lease.
+                # Expiry ledger scan runs only under the same valid leader lease.
                 expiry_interval = max(1, int(settings.SECRET_EXPIRY_SCAN_INTERVAL_SECONDS))
                 if (
                     leader.is_leader
@@ -314,10 +329,39 @@ async def _run() -> None:
                 if payload is not None and leader.is_leader:
                     await broadcast_log_events([payload])
                 _touch_heartbeat()
+                # D-88/D-89: notification retries/digests and workflow timeout/outbox
+                # maintenance run after the original monitor heartbeat is written.
+                # They stay strictly inside the valid leader lease; a maintenance
+                # failure is caught below and marks a failed attempt without letting
+                # a standby execute. Keeping the heartbeat before these hooks also
+                # preserves the original scheduler cancellation contract.
+                if leader.is_leader:
+                    from backend.notification_center.runtime import run_notification_cycle
+
+                    notification_stats = await asyncio.to_thread(run_notification_cycle)
+                    if any(
+                        notification_stats.get(key)
+                        for key in (
+                            "digests_generated",
+                            "digests_attempted",
+                            "deliveries_attempted",
+                        )
+                    ):
+                        logger.info(
+                            "[NOTIFICATIONS] 摘要生成 %s 条、摘要尝试 %s 条、投递尝试 %s 条、失败 %s 条",
+                            notification_stats.get("digests_generated", 0),
+                            notification_stats.get("digests_attempted", 0),
+                            notification_stats.get("deliveries_attempted", 0),
+                            notification_stats.get("digest_failures", 0)
+                            + notification_stats.get("deliveries_failed", 0),
+                        )
+                    from backend.workflow.maintenance import run_workflow_maintenance
+
+                    await asyncio.to_thread(run_workflow_maintenance)
             except asyncio.CancelledError:
                 break
             except Exception:
-                _touch_heartbeat()
+                _touch_heartbeat(success=False)
                 logger.exception("monitor loop iteration failed")
             await asyncio.sleep(settings.COLLECT_INTERVAL_SECONDS)
 

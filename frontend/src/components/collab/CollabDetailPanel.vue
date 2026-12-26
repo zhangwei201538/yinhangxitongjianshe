@@ -144,7 +144,7 @@ function appendMentionToken(handle: string): void {
             @click="emit('promoteToWiki')"
           >
             <CheckCircle2 class="h-3.5 w-3.5" />
-            <span>{{ promotingWiki ? '沉淀中...' : '一键沉淀到业务 Wiki' }}</span>
+            <span>{{ promotingWiki ? '沉淀中...' : '沉淀至业务 Wiki' }}</span>
           </button>
         </div>
       </div>

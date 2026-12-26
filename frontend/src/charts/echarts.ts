@@ -1,5 +1,5 @@
 /**
- * On-demand ECharts 5 registration.
+ * On-demand ECharts 6 registration.
  *
  * Importing the full `echarts` entry pulls every chart type into the lazy
  * dashboard chunk (~1.04 MB pre-gzip). Register only what `@/charts/options`

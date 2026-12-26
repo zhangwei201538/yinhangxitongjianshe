@@ -43,6 +43,10 @@ const sampleApp: bankApi.BankApplication = {
 describe('EnvSwitch reactive data reloading across consuming views', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.spyOn(bankApi, 'getCapabilities').mockResolvedValue({
+      registry_mode: 'simulation',
+      pipeline_live_enabled: false,
+    })
   })
 
   afterEach(() => {

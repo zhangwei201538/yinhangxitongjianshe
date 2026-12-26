@@ -7,6 +7,12 @@ import BankSubsystemShell from '@/components/BankSubsystemShell.vue'
 import AamPortalView from '@/views/subsystems/AamPortalView.vue'
 import { useAuthStore } from '@/stores/auth'
 
+vi.mock('@/api/itsm', () => ({
+  fetchInboxUnreadCount: vi.fn().mockResolvedValue({ unread_count: 0, p1_unclaimed_count: 0, source: 'live' }),
+  listInboxItems: vi.fn().mockResolvedValue({ items: [], source: 'live' }),
+  markInboxItemRead: vi.fn().mockResolvedValue({ ok: true }),
+}))
+
 vi.mock('@/api/aamPortal', () => ({
   getAamMfaStatus: vi.fn().mockResolvedValue({
     username: 'admin',
@@ -159,6 +165,7 @@ describe('BankSubsystemShell and AamPortalView', () => {
     expect(wrapper.text()).toContain('AAM-CORE-01')
     await wrapper.findAll('.bank-topnav-tab')[1].trigger('click')
     expect(wrapper.emitted('update:activeTab')?.[0]).toEqual(['apps'])
+    wrapper.unmount()
   })
 
   it('mounts AamPortalView and displays overview KPIs', async () => {
@@ -173,6 +180,7 @@ describe('BankSubsystemShell and AamPortalView', () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(wrapper.text()).toContain('安全总览与 OIDC 协议端点')
     expect(wrapper.text()).toContain('aam-rsa-20261217-test')
+    wrapper.unmount()
   })
 
   it('hides AAM write controls for non-admin operators', async () => {
@@ -219,6 +227,7 @@ describe('BankSubsystemShell and AamPortalView', () => {
     await wrapper.findAll('.bank-topnav-tab')[4].trigger('click')
     await flushPromises()
     expect(wrapper.findAll('button').some((b) => b.text().includes('轮换 RS256 签名密钥'))).toBe(false)
+    wrapper.unmount()
   })
 
   it('navigates to subsystem routes on sidebar click outside apps tab and edits client in apps tab', async () => {
@@ -272,5 +281,6 @@ describe('BankSubsystemShell and AamPortalView', () => {
     })
 
     expect(assignSpy).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

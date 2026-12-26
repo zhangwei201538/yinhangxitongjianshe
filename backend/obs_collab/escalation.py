@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.core.database import SessionLocal
@@ -120,6 +121,30 @@ def evaluate_alert_escalations(db: Optional[Session] = None, *, now: Optional[da
             .order_by(ObsIncident.id.asc())
             .all()
         )
+        source_filters = []
+        if alerts:
+            source_filters.append(
+                (ObsAlertEscalationEvent.source_type == "alert")
+                & ObsAlertEscalationEvent.source_id.in_([int(alert.id) for alert in alerts])
+            )
+        if incidents:
+            source_filters.append(
+                (ObsAlertEscalationEvent.source_type == "incident")
+                & ObsAlertEscalationEvent.source_id.in_([int(incident.id) for incident in incidents])
+            )
+        existing_event_keys: set[tuple[str, int, int, str]] = set()
+        if source_filters:
+            existing_events = (
+                session.query(ObsAlertEscalationEvent)
+                .filter(
+                    ObsAlertEscalationEvent.policy_id.in_([int(policy.id) for policy in policies]),
+                    or_(*source_filters),
+                )
+                .all()
+            )
+            existing_event_keys = {
+                (row.source_type, int(row.source_id), int(row.policy_id), row.stage) for row in existing_events
+            }
         for policy in policies:
             timeout = max(1, int(policy.ack_timeout_seconds or 300))
             secondary = (policy.secondary_target or (roster.secondary_name if roster else "") or "").strip()
@@ -140,17 +165,8 @@ def evaluate_alert_escalations(db: Optional[Session] = None, *, now: Optional[da
                 if fired_at is None or (current - fired_at).total_seconds() < timeout:
                     continue
                 for stage, target in targets:
-                    exists = (
-                        session.query(ObsAlertEscalationEvent.id)
-                        .filter(
-                            ObsAlertEscalationEvent.source_type == "alert",
-                            ObsAlertEscalationEvent.source_id == alert.id,
-                            ObsAlertEscalationEvent.policy_id == policy.id,
-                            ObsAlertEscalationEvent.stage == stage,
-                        )
-                        .first()
-                    )
-                    if exists is not None:
+                    event_key = ("alert", int(alert.id), int(policy.id), stage)
+                    if event_key in existing_event_keys:
                         continue
                     title = f"告警超时未确认升级[{stage}]: {alert.rule_name}"
                     content = f"{alert.message}；主机={alert.hostname or '全局'}；主值班未在 {timeout}s 内 ACK"
@@ -171,6 +187,7 @@ def evaluate_alert_escalations(db: Optional[Session] = None, *, now: Optional[da
                         created_at=current,
                     )
                     session.add(row)
+                    existing_event_keys.add(event_key)
                     created_rows.append(row)
 
             for incident in incidents:
@@ -188,17 +205,8 @@ def evaluate_alert_escalations(db: Optional[Session] = None, *, now: Optional[da
                 if pending is None:
                     continue
                 for stage, target in targets:
-                    exists = (
-                        session.query(ObsAlertEscalationEvent.id)
-                        .filter(
-                            ObsAlertEscalationEvent.source_type == "incident",
-                            ObsAlertEscalationEvent.source_id == incident.id,
-                            ObsAlertEscalationEvent.policy_id == policy.id,
-                            ObsAlertEscalationEvent.stage == stage,
-                        )
-                        .first()
-                    )
-                    if exists is not None:
+                    event_key = ("incident", int(incident.id), int(policy.id), stage)
+                    if event_key in existing_event_keys:
                         continue
                     title = f"故障响应超时升级[{stage}]: {incident.title}"
                     content = f"{incident.code} 的待确认处置人 {pending.name} 超过 {timeout}s 未 ACK"
@@ -226,6 +234,7 @@ def evaluate_alert_escalations(db: Optional[Session] = None, *, now: Optional[da
                         )
                     )
                     created_rows.append(row)
+                    existing_event_keys.add(event_key)
         session.flush()
         session.commit()
         for row in created_rows:

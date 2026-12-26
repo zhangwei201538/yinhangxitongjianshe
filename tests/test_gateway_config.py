@@ -1,4 +1,4 @@
-"""独立五子系统 + AAM SSO：Compose / Traefik / Dockerfile / 本地运行器 / 冒烟脚本离线契约测试。"""
+"""独立六子系统 + AAM SSO：Compose / Traefik / Dockerfile / 本地运行器 / 冒烟脚本离线契约测试。"""
 
 import importlib.util
 from pathlib import Path
@@ -52,14 +52,23 @@ SUBSYSTEMS = {
         "dist": "obs",
         "module": "backend.obs_collab.main:app",
     },
+    "itsm": {
+        "host": "itsm.localhost",
+        "port": 8186,
+        "service": "bank-itsm-service-hub",
+        "compose": "itsm-hub",
+        "dist": "itsm",
+        "module": "backend.itsm_hub.main:app",
+    },
 }
-BUSINESS = ("dev", "audit", "infra", "obs")
+BUSINESS = ("dev", "audit", "infra", "obs", "itsm")
 VITE_ARGS = {
     "VITE_AAM_URL": "aam",
     "VITE_DEV_RELEASE_URL": "dev",
     "VITE_AUDIT_URL": "audit",
     "VITE_INFRA_URL": "infra",
     "VITE_OBS_URL": "obs",
+    "VITE_ITSM_URL": "itsm",
 }
 
 
@@ -79,7 +88,7 @@ def _load_script(rel: str):
     return module
 
 
-def test_compose_defines_five_independent_subsystems_and_traefik():
+def test_compose_defines_six_independent_subsystems_and_traefik():
     compose = _compose()
     services = compose["services"]
     for name in (
@@ -119,6 +128,7 @@ def test_subsystems_have_independent_aam_clients_frontend_dists_and_build_args()
         "release-audit": ("bank-release-audit", "audit.localhost", "AUDIT_AAM_CLIENT_SECRET"),
         "infra-ops": ("bank-infra-ops", "infra.localhost", "INFRA_AAM_CLIENT_SECRET"),
         "obs-collab": ("bank-observability-collab", "obs.localhost", "OBS_AAM_CLIENT_SECRET"),
+        "itsm-hub": ("bank-itsm-service-hub", "itsm.localhost", "ITSM_AAM_CLIENT_SECRET"),
     }
     for service, (client_id, host, secret_env) in expected_clients.items():
         env = services[service]["environment"]
@@ -135,7 +145,7 @@ def test_subsystems_have_independent_aam_clients_frontend_dists_and_build_args()
         assert '"admin":"admin"' in env["OPS_AAM_ROLE_MAP"] and '"operator":"operator"' in env["OPS_AAM_ROLE_MAP"]
         assert env["OPS_AAM_DEFAULT_ROLE"] == "viewer"
         assert env["OPS_AAM_PKCE"] == "true"
-        assert env["OPS_FORWARDED_ALLOW_IPS"] == "${OPS_GATEWAY_FORWARDED_ALLOW_IPS:-172.30.0.0/16}"
+        assert env["OPS_FORWARDED_ALLOW_IPS"] == "${OPS_GATEWAY_FORWARDED_ALLOW_IPS:-172.30.0.1}"
     for _key, info in SUBSYSTEMS.items():
         service = services[info["compose"]]
         env = service["environment"]
@@ -149,11 +159,18 @@ def test_subsystems_have_independent_aam_clients_frontend_dists_and_build_args()
     assert aam_env["OPS_FRONTEND_DIST"] == "/app/frontend/aam"
     assert aam_env["OPS_AAM_DEV_AUTO_APPROVE"] == "${OPS_AAM_DEV_AUTO_APPROVE:-false}"
     post_logout = aam_env["OPS_AAM_POST_LOGOUT_REDIRECTS"]
-    for host in ("aam.localhost", "dev.localhost", "audit.localhost", "infra.localhost", "obs.localhost"):
+    for host in (
+        "aam.localhost",
+        "dev.localhost",
+        "audit.localhost",
+        "infra.localhost",
+        "obs.localhost",
+        "itsm.localhost",
+    ):
         assert f"http://{host}," in post_logout or post_logout.endswith(f"http://{host}}}")
-    for port in (8181, 8182, 8183, 8184, 8185):
+    for port in (8181, 8182, 8183, 8184, 8185, 8186):
         assert f":{port}," in post_logout or f":{port}}}" in post_logout
-    # Sync task client credentials match the 4 business service envs.
+    # Sync task client credentials match the 5 business service envs.
     sync_env = services["aam-clients-sync"]["environment"]
     for service, (_client_id, _host, secret_env) in expected_clients.items():
         assert sync_env[secret_env] == services[service]["environment"]["OPS_AAM_CLIENT_SECRET"]
@@ -169,7 +186,7 @@ def test_traefik_routes_each_host_to_its_own_subsystem_without_shared_frontend()
     routers, services = dynamic["routers"], dynamic["services"]
     assert "frontend" not in services
     assert not dynamic.get("middlewares")
-    assert len(routers) == 5
+    assert len(routers) == 6
     for key, info in SUBSYSTEMS.items():
         router = routers[key]
         assert router["rule"] == f"Host(`{info['host']}`)"
@@ -181,7 +198,7 @@ def test_traefik_routes_each_host_to_its_own_subsystem_without_shared_frontend()
     assert "/subsystems/" not in raw and "aether-api:8000" not in raw and "redirectRegex" not in raw
 
 
-def test_dockerfile_builds_five_frontends_with_vite_args_and_copies_per_app_dists():
+def test_dockerfile_builds_six_frontends_with_vite_args_and_copies_per_app_dists():
     text = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert text.count("FROM ") >= 3
     for arg in (*VITE_ARGS,):
@@ -205,12 +222,15 @@ def test_env_example_documents_new_sso_gateway_and_removes_shared_spa_wording():
         "VITE_AUDIT_URL=http://audit.localhost",
         "VITE_INFRA_URL=http://infra.localhost",
         "VITE_OBS_URL=http://obs.localhost",
+        "VITE_ITSM_URL=http://itsm.localhost",
         "DEV_AAM_CLIENT_SECRET=",
         "AUDIT_AAM_CLIENT_SECRET=",
         "INFRA_AAM_CLIENT_SECRET=",
         "OBS_AAM_CLIENT_SECRET=",
+        "ITSM_AAM_CLIENT_SECRET=",
         "http://infra.localhost:8184",
         "http://obs.localhost:8185",
+        "http://itsm.localhost:8186",
     ):
         assert key in text, key
     assert "OPS_SUBSYSTEM_AAM_REQUIRED" not in text
@@ -223,6 +243,7 @@ def test_sync_aam_clients_builds_specs_and_reconciles_through_management_api():
         "AUDIT_AAM_CLIENT_SECRET": "audit-secret-test",
         "INFRA_AAM_CLIENT_SECRET": "infra-secret-test",
         "OBS_AAM_CLIENT_SECRET": "obs-secret-test",
+        "ITSM_AAM_CLIENT_SECRET": "itsm-secret-test",
     }
     with pytest.raises(RuntimeError):
         sync_aam_clients.build_client_specs({})
@@ -232,12 +253,14 @@ def test_sync_aam_clients_builds_specs_and_reconciles_through_management_api():
         "bank-release-audit",
         "bank-infra-ops",
         "bank-observability-collab",
+        "bank-itsm-service-hub",
     ]
     assert [s["redirect_uri"] for s in specs] == [
         "http://dev.localhost/api/v1/auth/aam/callback",
         "http://audit.localhost/api/v1/auth/aam/callback",
         "http://infra.localhost/api/v1/auth/aam/callback",
         "http://obs.localhost/api/v1/auth/aam/callback",
+        "http://itsm.localhost/api/v1/auth/aam/callback",
     ]
     custom = sync_aam_clients.build_client_specs(
         {
@@ -280,10 +303,10 @@ def test_sync_aam_clients_builds_specs_and_reconciles_through_management_api():
     messages = sync_aam_clients.sync_clients(
         "http://aam-portal:8000", "admin", "secret-pass", specs, transport=httpx.MockTransport(handler)
     )
-    assert len(messages) == 4
+    assert len(messages) == 5
     assert ("DELETE", "/api/v1/aam/clients/bank-infra-ops") in seen
     assert ("DELETE", "/api/v1/aam/clients/unrelated") not in seen
-    assert sum(1 for method, path in seen if method == "POST" and path == "/api/v1/aam/clients") == 4
+    assert sum(1 for method, path in seen if method == "POST" and path == "/api/v1/aam/clients") == 5
 
 
 def test_local_runner_launch_plan_matches_contract(tmp_path):
@@ -307,14 +330,15 @@ def test_local_runner_launch_plan_matches_contract(tmp_path):
         client_secrets=secrets,
         parent_env=dummy_env,
     )
-    assert [p["key"] for p in plan] == ["aam", "dev", "audit", "infra", "obs"]
-    assert [p["port"] for p in plan] == [8181, 8182, 8183, 8184, 8185]
+    assert [p["key"] for p in plan] == ["aam", "dev", "audit", "infra", "obs", "itsm"]
+    assert [p["port"] for p in plan] == [8181, 8182, 8183, 8184, 8185, 8186]
     assert [p["origin"] for p in plan] == [
         "http://aam.localhost:8181",
         "http://dev.localhost:8182",
         "http://audit.localhost:8183",
         "http://infra.localhost:8184",
         "http://obs.localhost:8185",
+        "http://itsm.localhost:8186",
     ]
     shared_secrets = set()
     for entry in plan:
@@ -326,7 +350,7 @@ def test_local_runner_launch_plan_matches_contract(tmp_path):
         assert env["OPS_DATABASE_URL"] == db_url and "data/ops_center.db" not in env["OPS_DATABASE_URL"]
         assert env["OPS_ENV"] == "development"
         assert env["OPS_ADMIN_PASS"] == "LocalDemo!2026"
-        assert env["OPS_SEED_DEMO"] == "true" and env["OPS_RUN_COLLECTOR"] == "true"
+        assert env["OPS_SEED_DEMO"] == "true" and env["OPS_RUN_COLLECTOR"] == "false"
         assert env["OPS_REMOTE_METRICS_ENABLED"] == "false"
         assert env["OPS_REGISTRY_MODE"] == "simulation"
         assert env["OPS_FRONTEND_DIST"] == str(ROOT / "frontend" / "dist" / info["dist"])
@@ -350,17 +374,18 @@ def test_local_runner_launch_plan_matches_contract(tmp_path):
             assert env["OPS_AAM_DEFAULT_ROLE"] == "viewer"
     assert len(shared_secrets) == 1
     specs = local.local_client_specs(8181, secrets)
-    assert len(specs) == 4
+    assert len(specs) == 5
     assert [s["redirect_uri"] for s in specs] == [
         "http://dev.localhost:8182/api/v1/auth/aam/callback",
         "http://audit.localhost:8183/api/v1/auth/aam/callback",
         "http://infra.localhost:8184/api/v1/auth/aam/callback",
         "http://obs.localhost:8185/api/v1/auth/aam/callback",
+        "http://itsm.localhost:8186/api/v1/auth/aam/callback",
     ]
     # --no-seed / --no-collector toggle the corresponding env flags.
     no_seed = local.build_launch_plan(port_base=8281, seed_demo=False, run_collector=False, client_secrets=secrets)
     assert all(p["env"]["OPS_SEED_DEMO"] == "false" and p["env"]["OPS_RUN_COLLECTOR"] == "false" for p in no_seed)
-    assert [p["port"] for p in no_seed] == [8281, 8282, 8283, 8284, 8285]
+    assert [p["port"] for p in no_seed] == [8281, 8282, 8283, 8284, 8285, 8286]
 
 
 def test_smoke_script_defines_new_topology_and_cookie_helpers():
@@ -372,7 +397,7 @@ def test_smoke_script_defines_new_topology_and_cookie_helpers():
         assert by_key[key]["port"] == info["port"]
         assert by_key[key]["compose"] == info["compose"]
         assert by_key[key]["service"] == info["service"]
-    assert smoke.BUSINESS_KEYS == ("dev", "audit", "infra", "obs")
+    assert smoke.BUSINESS_KEYS == ("dev", "audit", "infra", "obs", "itsm")
     jar = smoke.OriginCookieJar()
     jar.update(
         httpx.Response(
@@ -389,6 +414,7 @@ def test_smoke_script_defines_new_topology_and_cookie_helpers():
     client = smoke.SubsystemClient(None, True, 8181)
     try:
         assert client.origin(by_key["infra"]) == "http://infra.localhost:8184"
+        assert client.origin(by_key["itsm"]) == "http://itsm.localhost:8186"
         assert (
             client.absolute("http://dev.localhost:8182", "/api/v1/auth/aam/callback?code=x")
             == "http://dev.localhost:8182/api/v1/auth/aam/callback?code=x"

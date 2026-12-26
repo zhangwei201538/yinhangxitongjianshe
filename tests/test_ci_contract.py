@@ -1,4 +1,4 @@
-"""D-4/D-8: CI pipeline and compose default-safety static contracts."""
+"""CI pipeline and compose default-safety static contracts."""
 
 import json
 from pathlib import Path
@@ -6,17 +6,17 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-# A-44 (aam_portal Bandit cleanup) merged with round 5 (feat/standalone-antigravity):
-# the CI exclusion was removed by the round-5 integration commit, so the merged state
-# is now authoritative.
-A44_BANDIT_CLEANUP_MERGED = True
 
 
 def test_ci_contract_jobs_steps_and_removed_env_name():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(text)
     jobs = workflow["jobs"]
-    for name in ("backend", "postgresql", "docker-build", "frontend", "redis", "dependency-audit", "smoke"):
+    required_jobs = (
+        "backend", "postgresql", "docker-build", "rendered-compose-integration",
+        "frontend", "redis", "dependency-audit", "smoke",
+    )
+    for name in required_jobs:
         assert name in jobs, name
     assert "OPS_DEMO_MODE" not in text
     assert 'OPS_SEED_DEMO: "false"' in text
@@ -42,9 +42,15 @@ def test_ci_contract_jobs_steps_and_removed_env_name():
     assert "tests/test_state_store_redis.py tests/test_celery_config.py" in redis_steps
     assert "redis" in jobs["redis"]["services"] and "OPS_REDIS_URL" in jobs["redis"]["env"]
     audit_runs = "\n".join(str(step.get("run", "")) for step in jobs["dependency-audit"]["steps"])
-    assert "pip-audit -r requirements.txt" in audit_runs and "npm audit --omit=dev --audit-level=high" in audit_runs
+    assert "pip-audit -r requirements.txt" in audit_runs
+    assert "npm audit --omit=dev --audit-level=moderate" in audit_runs
     smoke_runs = "\n".join(str(step.get("run", "")) for step in jobs["smoke"]["steps"])
     assert "deploy/local_subsystems.py" in smoke_runs and "deploy/smoke_subsystems.py --local" in smoke_runs
+    assert "for host in aam dev audit infra obs itsm" in smoke_runs
+    assert "curl -fsS http://127.0.0.1:8186/health/ready" in smoke_runs
+    assert "Build all six standalone frontends" in "\n".join(
+        str(step.get("name", "")) for step in jobs["smoke"]["steps"]
+    )
     assert "/etc/hosts" in smoke_runs and "actions/upload-artifact" in text
     assert "continue-on-error" not in text
     assert "--no-save" not in text
@@ -53,25 +59,31 @@ def test_ci_contract_jobs_steps_and_removed_env_name():
     assert "npm ci" in e2e_runs
     assert "npx playwright install --with-deps chromium" in e2e_runs
     assert "npm run test:e2e" in e2e_runs
+    assert "for host in aam dev audit infra obs itsm" in e2e_runs
+    assert "curl -fsS http://127.0.0.1:8186/health/ready" in e2e_runs
+    assert jobs["e2e-smoke"]["env"]["ITSM_URL"] == "http://itsm.localhost:8186"
+    assert "check_playwright_results.py" in e2e_runs
+    assert "--reporter=json" in e2e_runs
     frontend_pkg = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     assert "@playwright/test" in frontend_pkg.get("devDependencies", {})
     docker_runs = "\n".join(str(step.get("run", "")) for step in jobs["docker-build"]["steps"])
     assert "docker build --file deploy/Dockerfile" in docker_runs
     assert "docker image inspect aether-ops:ci" in docker_runs
     assert "docker push" not in docker_runs and "--push" not in docker_runs
+    rendered_runs = "\n".join(str(step.get("run", "")) for step in jobs["rendered-compose-integration"]["steps"])
+    assert "ITSM_AAM_CLIENT_SECRET=ci-itsm-client-secret-0123456789" in rendered_runs
 
 
-def test_bandit_exclusion_matches_a44_merge_state():
+def test_bandit_scans_medium_severity_without_confidence_or_merge_filters():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    commands = [line.strip() for line in text.splitlines() if "bandit -q -r backend" in line]
+    commands = [line.strip() for line in text.splitlines() if "run_bandit_gate" in line]
     assert len(commands) == 1
     command = commands[0]
-    if A44_BANDIT_CLEANUP_MERGED:
-        assert "-x backend/aam_portal" not in command
-        assert command.endswith("-ll -iii")
-    else:
-        # A-44 is absent from main: keep legacy portal out of scope until it is clean & merged.
-        assert command == "run: bandit -q -r backend -x backend/aam_portal -ll -iii"
+    assert "-x backend/aam_portal" not in command
+    assert command.endswith("python -m backend.scripts.run_bandit_gate")
+    assert "-iii" not in command
+    assert "A44_BANDIT_CLEANUP_MERGED" not in text
+    assert "check_quality_ratchet" in text
 
 
 def test_gitea_deploy_workflow_is_offline_render_acceptance_without_coolify():
@@ -195,12 +207,18 @@ def test_compose_loopback_port_and_rotating_logs_for_all_long_running_services()
         assert svc["logging"]["options"]["max-size"] == "10m"
         assert svc["logging"]["options"]["max-file"] == "3"
         assert "deploy" not in svc or "resources" not in svc.get("deploy", {})
-    # D-1: all four relying parties carry the internal JWKS URL.
-    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab"):
+    # D-1/D-89: all five relying parties carry the internal JWKS URL.
+    for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         assert services[name]["environment"]["OPS_AAM_JWKS_URL"] == "http://aam-portal:8000/.well-known/jwks.json"
     # D-3: no literal AAM client secret defaults remain in compose.
     text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     for old in ("dev-hub-secret-2026", "release-audit-secret-2026", "infra-ops-secret-2026", "obs-collab-secret-2026"):
         assert old not in text
-    for var in ("DEV_AAM_CLIENT_SECRET", "AUDIT_AAM_CLIENT_SECRET", "INFRA_AAM_CLIENT_SECRET", "OBS_AAM_CLIENT_SECRET"):
+    for var in (
+        "DEV_AAM_CLIENT_SECRET",
+        "AUDIT_AAM_CLIENT_SECRET",
+        "INFRA_AAM_CLIENT_SECRET",
+        "OBS_AAM_CLIENT_SECRET",
+        "ITSM_AAM_CLIENT_SECRET",
+    ):
         assert f"{var}:?set {var} in .env" in text

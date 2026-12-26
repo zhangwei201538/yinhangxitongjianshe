@@ -1,4 +1,4 @@
-"""D-36 on-call shift handover: model, aggregation, tamper-evident audit chain, REST API.
+"""On-call shift handover: model, aggregation, tamper-evident audit chain, REST API.
 
 Model import path for ``init_db``: ``backend.obs_collab.handover.ShiftHandover``
 (companion audit model: ``backend.obs_collab.handover.ShiftHandoverAuditEvent``).
@@ -28,7 +28,7 @@ from backend.models.models import AlertEvent, User
 from backend.models.obs_collab import ObsIncident
 from backend.services.audit_service import GENESIS_HASH, record_audit
 
-router = APIRouter(prefix="/obs-collab", tags=["值班交接班 (D-36)"])
+router = APIRouter(prefix="/obs-collab", tags=["值班交接班"])
 
 SHIFT_HANDOVER_STATUSES = ("pending_ack", "acknowledged")
 UNRESOLVED_ALERT_STATUSES = ("firing", "acknowledged")

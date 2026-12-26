@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test'
 
 /**
- * Minimal E2E smoke suite config for the 5 standalone AETHER-OPS subsystems.
+ * Deterministic E2E smoke & Round 7 regression suite for the 6 standalone AETHER-OPS subsystems.
  *
  * Environment variables (with local defaults matching deploy/local_subsystems.py):
  *   AAM_URL            default http://aam.localhost:8181
@@ -9,16 +9,21 @@ import { defineConfig } from '@playwright/test'
  *   RELEASE_AUDIT_URL  default http://audit.localhost:8183
  *   INFRA_OPS_URL      default http://infra.localhost:8184
  *   OBS_COLLAB_URL     default http://obs.localhost:8185
+ *   ITSM_URL           default http://itsm.localhost:8186
  */
 export default defineConfig({
   testDir: '.',
-  timeout: 30_000,
+  globalSetup: './global-setup.ts',
+  timeout: 45_000,
   retries: 0,
   reporter: 'list',
   use: {
     headless: true,
     ignoreHTTPSErrors: true,
-    trace: 'retain-on-failure',
+    trace: process.platform === 'win32' ? 'off' : 'retain-on-failure',
+    launchOptions: {
+      args: ['--host-resolver-rules=MAP *.localhost 127.0.0.1'],
+    },
   },
   projects: [
     {

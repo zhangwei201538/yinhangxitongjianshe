@@ -88,7 +88,7 @@ erDiagram
   SERVER_ASSET ||--o{ BATCH_JOB_RESULT : target
 ```
 
-上图是核心运维关系示意而非完整清单。当前 SQLAlchemy metadata 共 **101 张表**（14 个模型模块，含 AAM、五子系统、ITSM、QA、PAM、DR/BCM、服务门户与凭据台账），逐表用途、保留策略、敏感级别、D-54 冻结窗口决策及字段索引见自动校验的 [数据模型](DATA_MODEL.md)。10 张基础运维表位于 `backend/models/models.py`，其余按域位于 `backend/models/` 与各业务包。时间列统一存 naive UTC；JSON 字段以 `Text` 存储，迁移与 DDL 均可在 SQLite/PostgreSQL 上编译。
+上图是核心运维关系示意而非完整清单。SQLAlchemy metadata 覆盖 AAM、五个其他独立宿主（含 ITSM）、QA、PAM、DR/BCM、服务门户与凭据台账，逐表用途、保留策略、敏感级别、冻结窗口决策及字段索引见自动校验的 [数据模型](DATA_MODEL.md)。基础运维表位于 `backend/models/models.py`，其余按域位于 `backend/models/` 与各业务包。时间列统一存 naive UTC；JSON 字段以 `Text` 存储，迁移与 DDL 均可在 SQLite/PostgreSQL 上编译。
 
 **中性默认值**：`ServerAsset` 的 `group_name` 默认 `未分组`，`region`/`os_info` 默认空字符串，`cpu_cores`/`memory_gb`/`disk_gb` 默认 0；`User` 的 `full_name`/`email` 默认空字符串。未填写的硬件信息在前端显示为 “—”，不再携带演示语义。**已有数据不做迁移、不改写**：该变更仅影响之后新插入的行（数据库列级默认值未修改，历史行保持原值）。password/key 资产 SSH 采集成功时，仅在对应字段为空/0 的情况下回填 `os_info`（`/etc/os-release` 的 `PRETTY_NAME` + `uname -m`）、`cpu_cores`（nproc）、`memory_gb`（MemTotal）、`disk_gb`（根分区总量），不覆盖人工填写的值。演示模式的资产种子数据显式传入原有分组/地域/操作系统/硬件数值，展示效果不变。
 
@@ -116,7 +116,6 @@ erDiagram
 ### 5.3 账号启动加固（非演示默认）
 `bootstrap_account_security` 在每次启动时执行且幂等：
 - 账号启动安全：生产不创建固定口令演示账号；管理员口令必须来自强随机 OPS_ADMIN_PASS，弱口令/缺失拒绝启动。
-- 账号启动安全：生产不创建固定口令演示账号；管理员口令必须来自强随机 OPS_ADMIN_PASS，弱口令/缺失拒绝启动。
 - 轮换/禁用写 `SECURITY_ROTATE_DEFAULT_ADMIN_PASSWORD` / `SECURITY_DISABLE_DEMO_OPERATOR` 审计；重复启动不重复写审计。
 - **业务数据种子**：`seed_initial_data` 在非演示模式立即返回（不因表为空补种）；已有演示资产/渠道/规则按精确名单统计并告警，绝不删除/修改，日志与审计不做识别。演示模式保持原有 10 资产+快照、4 渠道、5 规则、3 事件、8 日志、4 审计样例。
 - **合成日志流**：监控循环中的样例实时日志仅在演示模式写入；非演示零资产采集只执行真实探测/告警评估，不产生虚构日志。
@@ -132,10 +131,10 @@ erDiagram
 ### 5.5 共享状态
 `core/state_store.py` 提供统一接口：
 - 配置 `OPS_REDIS_URL` 时使用 Redis（`SET NX EX`、sorted-set 滑动窗口、DELETE 原子消费）；WS 票据防重放、登录限流、access 吊销、refresh 记录跨 Worker 共享。
-- 未配置或连接失败时降级进程内内存，并在启动输出 `[SECURITY]` 告警；仅适用于单进程。
+- 未配置 Redis 的显式单进程开发/测试可使用进程内状态；多进程与 live 执行必须共享 Redis，故障时停止副作用并等待恢复。
 
 ### 5.6 批量任务
-`POST /batch/jobs` → RBAC/本机限制 → 命令安全评估 → 队列上限检查（异步池的排队+运行任务达到 `OPS_BATCH_MAX_QUEUED_JOBS` 时返回 503 并写 `BATCH_REJECTED` 审计，不创建 Job）→ 写 Job + 审计 → Celery 或线程池执行。线程池拆分为两个独立池：任务池（`OPS_BATCH_MAX_CONCURRENT_JOBS`，默认 4）只运行 `execute_batch_job_sync`；主机池（`OPS_BATCH_MAX_CONCURRENT_HOSTS`，默认 16）只运行单机执行，慢主机不会占满任务池。任务执行采用短会话：读取 Job/资产快照、置 `running` 并提交后立即归还数据库连接，等待主机期间不持有连接；全部结束后再用新会话写 `BatchJobResult`、终态计数与审计。单台主机异常记为 `failed` 结果（`stderr` 写异常摘要）并继续其余主机；任务级异常兜底把 Job 置为 `failed` 并写 `BATCH_EXECUTE_FAILED` 审计。状态集合固定为 `pending / running / completed / partial_failed / failed`；前端持续轮询至终态。每主机有独立执行超时（本机子进程 20s、SSH `exec_command` 20s），`scheduler` 每轮采集后还会执行 `reap_stale_batch_jobs`（`OPS_BATCH_JOB_TIMEOUT_SECONDS`，默认 600s，0 关闭），将超时的 `pending`/`running` 任务自动回收为 `failed` 并写 `BATCH_JOB_TIMEOUT` 审计。
+`POST /batch/jobs` → RBAC/本机限制 → 命令安全评估 → 全路径队列上限检查 → 写 Job + 审计 → Celery 或显式单进程线程池执行。Celery broker 投递失败会持久化 `failed` 并返回 503，不静默本地执行。任务池与主机池分离；任务采用短 DB session、claim token fencing 和逐 host 结果落库，恢复只处理首个未完成目标。看门狗以条件 UPDATE 回收仍超时的非终态行，不覆盖已完成结果。每主机有独立执行超时，缺失资产产生明确失败并计入全部请求目标。
 
 ### 5.7 Web SSH
 `/ws/ssh/{asset_id}?ticket=`：一次性票据（`jti` 原子消费）→ 数据库复核角色 → 审计 OPEN → 按 `auth_type` 分派：
@@ -147,7 +146,7 @@ erDiagram
 `/audit/logs`、`/cmdb/assets`、`/alerts/events` 在未传 `page`/`page_size` 时保持原有扁平列表；传入后返回 `{items, page, page_size, total}`。排序字段使用白名单映射，未知字段回退默认，杜绝注入。审计 CSV 导出忽略分页参数并流式输出当前筛选的全部记录。
 
 ### 5.9 上传存储数据流与旧路径兼容
-- **运行时根目录**：`settings.UPLOAD_DIR`（`OPS_UPLOAD_DIR`）是上传卷根，本地默认 `data/uploads`；Compose 默认 `/app/data/uploads`，命名卷 `uploads` 同时挂载到 `aether-api`、`celery-worker`、`scheduler`。`upload_storage.upload_root(subdir)` 在每次调用时派生 `<UPLOAD_DIR>/packages`（软件包/升级包直传）与 `<UPLOAD_DIR>/architecture`（应用架构图），不在导入时固化根路径，因而运维改挂载前缀、测试 monkeypatch 都能即时生效。
+- **运行时根目录**：`settings.UPLOAD_DIR`（`OPS_UPLOAD_DIR`）是上传卷根，本地默认 `data/uploads`；Compose 默认 `/app/data/uploads`，五宿主、`celery-worker`、`scheduler` 与备份 helper 共享 `uploads`、`ssh_recordings`、`compliance_archives`。`upload_storage.upload_root(subdir)` 派生 `<UPLOAD_DIR>/packages` 与 `<UPLOAD_DIR>/architecture`，不在导入时固化根路径。
 - **软件包写入**：`POST /api/v1/packages/upload` 仅接受管理员直传，最大 500MB。API 以 `uuid4().hex + "_" + sanitize(filename)` 生成新文件名，新数据库记录的 `file_path` 只保存该相对文件名。`UploadFile.file` 的 `seek/read`、分块 SHA-256、写盘由 Starlette `run_in_threadpool` 交给工作线程（不阻塞 asyncio 事件循环）；`stream_file_to_storage` 先写同目录的隐藏 `.part` 临时文件（`atomic_temp_path` 为 `.<dest>.<uuid>.part`），边读边算 SHA-256，任何一块使总字节超过 500MB 立即抛 `UploadTooLargeError`，读到 EOF 为零字节抛 `UploadEmptyError`；只有非空且不超限才 `flush` 后 `os.replace(temp, dest)` 原子发布。异常路径清理 `.part`，目标文件不会半成品出现。API 将超限映射为 HTTP 413、空文件为 HTTP 400。数据库 `commit` 失败时回滚并删除刚 `os.replace` 的新文件；提交成功后才写上传审计。大文件仍走既有 NAS/内网 URL 登记模式。
 - **架构图写入**：`POST /api/v1/apps/{id}/architecture/image` 校验 PNG/SVG/JPG 扩展名、非空、≤10MB 后生成 `app_<app_id>_<uuid><ext>`；同步写盘 `write_bytes_atomic` 同样经 `run_in_threadpool` 执行，使用独立 `.part` 文件与 `os.replace`。新记录的 `architecture_image_path` 只保存相对文件名；数据库提交失败时回滚并删除新文件。下载响应沿用存储名，SVG 响应附加 `Content-Security-Policy: sandbox`。
 - **读取与安全解析**：`resolve_stored_file(file_ref, root)` 只返回当前根内存在的普通文件；空值、NUL、路径穿越、带盘符或以 `/`/`\` 开头的根外绝对引用均不直接打开。对旧绝对路径分两步：① 记录路径 `resolve()` 后仍位于当前 root 内且文件存在，则直接服务（兼容通过符号链接/原挂载路径仍有效的部署）；② 否则如果路径分段仍符合旧布局 `.../<root 名即 packages 或 architecture>/<basename>`，只取经过 `_is_safe_basename` 校验的 basename，到 `<当前 root>/<basename>` 解析，且再次确认解析结果未逃逸 root。典型旧绝对路径（无论 POSIX 还是 Windows 形式）在整体搬迁上传卷后无需改库即可命中同名文件；其它根外绝对路径或缺失文件由下载端点返回 404。
@@ -214,19 +213,19 @@ erDiagram
 | 模式 | 组件 | 适用 |
 |---|---|---|
 | 单机 | uvicorn（`OPS_RUN_COLLECTOR=true`）+ SQLite + 线程池 | 开发/演示 |
-| Compose | 13 个服务：五子系统 + Traefik + PostgreSQL + Redis + 旧单体 API/Worker/Scheduler（兼容）+ Prometheus + 一次性 OIDC 客户端同步；生产渲染默认不含旧单体 | 测试/小规模生产 |
+| Compose | 六子系统 + Traefik + PostgreSQL + Redis + 旧单体 API/Worker/Scheduler（兼容）+ Prometheus + 一次性 OIDC 客户端同步；生产渲染默认不含旧单体 | 测试/小规模生产 |
 | 生产 | 统一入口反代 + API/Worker（有状态约束）+ Redis + PostgreSQL + 独立 Scheduler + 持久上传卷 + Prometheus | 按 §6 设置密钥、CORS、Metrics Token；多副本需外部共享上传卷 |
 
-Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 PostgreSQL URL、`OPS_SECRET_KEY`、`OPS_DATA_KEY`；Scheduler 是唯一采集者；Prometheus 从 `OPS_METRICS_TOKEN` 生成 `/tmp/metrics_token` 后抓取。`uploads` 命名卷挂到 API/Worker/Scheduler 的 `/app/data/uploads`。API/Worker/Scheduler 三个服务接收相同的 `OPS_UPLOAD_DIR`、`OPS_PIPELINE_LIVE_ENABLED`、`OPS_REGISTRY_MODE`、三库独立 `OPS_REGISTRY_<ENV>_USER|PASSWORD`、`OPS_REGISTRY_ALLOWED_HOSTS` 与 `OPS_REGISTRY_CA_FILE`（CA 文件本身需由部署额外只读挂载到三容器的同一路径）。
+Compose 中 Redis 不发布宿主机端口且强制密码并持久化 `/data`；六宿主与 worker/scheduler 接收一致的 Celery、registry、认证、QA/LDAP、连接池及持久目录配置。默认连接池按六 web、四个 prefork worker、scheduler、兼容单体和管理连接编制预算，PostgreSQL 连接预算与 HA 容量按阶段 A 运维口径重算（见 `docs/OPERATIONS.md` §19）。
 
-**多副本限制**：v3 使用本地磁盘上传（API/服务后台线程按 `UPLOAD_DIR` 落盘）和进程内状态/线程池执行，API 已不再是无限横向扩展的无状态服务。多副本部署必须把同一持久化 `uploads` 卷挂到每个 API/Worker/Scheduler 实例，确保请求路由到可见该卷的实例；单实例本地目录不能满足跨实例上传/下载。线程池后台任务（`batch_service` 与视觉流水线后台任务）在进程内运行，实例重启/多副本时由任务状态或调度器恢复边界管理，不能依赖单机线程池跨主机共享。Redis 负责共享票据、限流、吊销和实时日志；Redis 不可用会降级内存状态。
+**多副本限制**：多副本部署必须把 uploads、录像和合规归档卷挂到每个实际读写实例，并由同一备份/恢复集覆盖。显式单进程开发可使用线程池和内存状态；多进程与 live 执行使用 Redis lease、Celery 和持久恢复协议，Redis 故障不降级为可重复执行的内存 lease。
 
-镜像由 `deploy/Dockerfile` 三阶段构建：Node 22 构建前端产物（`npm run build` 含 vue-tsc），Python 3.11 slim 构建 wheels 并安装运行时依赖，最终以非 root `aether`（uid 10001）运行，内置 `HEALTHCHECK` 每 30s 用 Python 标准库 GET `http://127.0.0.1:8000/health/ready`（超时 5s，start-period 20s，3 次重试），启动 uvicorn 默认端口 8000 并只信任 `OPS_FORWARDED_ALLOW_IPS` 代理头。Compose 健康检查：API 同为上述就绪探针（Compose 显式声明间隔 30s/超时 5s/start 20s/重试 3）；PostgreSQL `pg_isready`；Redis 密码 `ping` 返回 PONG；Celery Worker 在容器内用 `celery inspect --timeout 5 --destination celery@$HOSTNAME ping` 检查控制通道应答（5s 超时、不依赖 HTTP）；Scheduler 由 `deploy/schedule_healthcheck.py` 同时检查 `/proc/1` 仍是运行 `python -m backend.scheduler` 且非僵尸的进程，以及 `/tmp/aether-scheduler-heartbeat` 心跳文件新鲜度（每轮采集/广播后由 scheduler 写入），可捕捉进程存活但事件循环卡死；Prometheus 以 `wget` 访问 `/-/ready`。
+镜像由 `deploy/Dockerfile` 三阶段构建：Node 22 构建前端，Python 3.11 slim 构建 wheels，非 root `aether`（uid 10001）运行并内置 PostgreSQL 16 客户端与备份 helper。Compose 健康检查统一使用 `/health/ready`；`/health` 仅作 liveness。Scheduler 心跳区分 last attempt、last success 和 consecutive failures，连续失败或心跳 stale/absent 均使健康检查失败；Prometheus 以 `wget` 检查 `/-/ready`。
 
-工程门禁由 `pyproject.toml`、`requirements-dev.txt` 与 `.github/workflows/ci.yml` 固化：Ruff 选择 `E/F/I/B/UP`，line-length 120（少量框架/迁移规则及精确 per-file ignores 处理历史遗留）；无参数 `mypy` 校验 `pyproject.toml` 的 **32 个模块**清单（核心配置/服务、已迁移 ORM、领域服务与路由），当前 0 错误；pytest 默认 `tests`。CI 实测 **8 个作业**：`backend`（Python 3.11/3.12，Ruff、Bandit、mypy、SQLite pytest 覆盖率）、`postgresql`（PG16 迁移/认证+登录冒烟）、`docker-build`、`frontend`（Node 22 type-check/Vitest/覆盖率/lint/format/build）、`e2e-smoke`（五子系统 Playwright）、`redis`、`dependency-audit`（pip-audit/npm audit）、`smoke`（本地五进程 SSO 冒烟）。PyYAML 只在开发依赖中供 compose/工作流测试使用。完整事实与命令见 [README](../README.md)。
+工程门禁由 `pyproject.toml`、`requirements-dev.txt` 与 `.github/workflows/ci.yml` 固化：Ruff 选择 `E/F/I/B/UP`，无参数 `mypy` 校验 **37 个模块**；pytest 有单用例超时和慢用例报告。CI 定义 **9 个作业**，包括真实 rendered Compose integration、PostgreSQL/Redis、前端、Playwright、依赖审计和本地 SSO 冒烟。完整事实与命令见 [README](../README.md)。
 
 ## 8. 可观测性自身
-- `/health` 存活；`/health/ready` 校验数据库，失败 503。
+- `/health` 仅表示存活；`/health/ready` 独立校验数据库与已配置 Redis，任一依赖失败返回 503。
 - `/metrics`：默认关闭；配置 `OPS_METRICS_TOKEN` 后接受 Prometheus Bearer 或已登录用户 access token。
 - 前端不再通过新标签打开 `/metrics`，改为弹窗内带 `Authorization` 拉取。
 
@@ -238,7 +237,7 @@ Compose 中 Redis 不发布宿主机端口且强制密码；API/Worker 共享 Po
 
 ## 9. 配置项
 
-`.env.example` 是全部变量的权威清单；下表为关键项摘要，默认值以 `backend/core/config.py` 与模板为准。
+`.env.example` 是全部变量的完整清单；下表为关键项摘要，默认值以 `backend/core/config.py` 与模板为准。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
@@ -310,7 +309,7 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 | P1 | 迁移工具 | 自研轻量迁移无自动生成/回滚；复杂协作可迁 Alembic |
 | P2 | 命令防护范围 | 批量任务与 Web SSH 交互终端均接入基于正则的高危命令拦截；正则不是沙箱，RBAC、审计与最小权限仍是主控制 |
 | P2 | 告警降采样 | 规则已支持 `for_seconds` 持续时长防抖；仍可按需补充长窗口降采样聚合 |
-| P2 | CSS 内联 | A-9 已清除业务视图模板中的静态内联样式，服务端渲染的登录/改密页改为外链样式表；但 Mermaid（应用中心架构图、Wiki 图）渲染时仍注入内联 `<style>`/`style=`，需改为隔离渲染或非内联方案后才能把 `OPS_CSP_STRICT_STYLE` 设为 true（默认 false）；`/docs` 仍单独允许 Swagger 所需资源 |
+| P2 | CSS 内联 | Mermaid（应用中心架构图、Wiki 图）渲染时仍注入内联 `<style>`/`style=`，需改为隔离渲染或非内联方案后才能把 `OPS_CSP_STRICT_STYLE` 设为 true（默认 false）；`/docs` 仍单独允许 Swagger 所需资源 |
 | P1 | Harbor 无跨库事务 | 失败时目标可能残留已复制 blobs、子 manifest 或未定稿上传会话；无成功流水、无目标 `ImageRecord`，重试利用 Registry 幂等并人工清理残留 |
 | P1 | Harbor 校验与网络边界 | 推 manifest 后不回读目标，只信 2xx 与可选 `Docker-Content-Digest`；未做 DNS 固定，安全边界依赖主机白名单、每次 URL 复验、禁用代理、不跟随重定向与强 TLS 校验。临时目录（`SpooledTemporaryFile` >8MB 落盘）需能容纳最大单层 blob |
 | P1 | 上传卷与数据库一致性 | 文件与 DB 非同一事务；卷丢失/回退或 DB 回退不同步会导致 404 或孤儿文件，必须成对备份恢复并保留文件名；旧绝对路径回退仅支持 `.../<root 名>/<basename>` 且 basename 安全唯一 |
@@ -319,13 +318,13 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 已完成：前端 Vite/TS/Router/Pinia/Tailwind/xterm 工程化、tooltip XSS 修复、演示模式开关、共享状态、独立 scheduler、PostgreSQL/Redis 部署、/metrics 鉴权、CSP/HSTS、刷新令牌与吊销、分页排序、弹窗可访问性、时区本地化、固定口令账号消除（启动时轮换/禁用且幂等）、WebSocket 会话级主动断开与跨 Worker 撤销；v3.0 完成上传根可配置与线程池原子写入/旧绝对路径兼容、live 流水线默认门禁、Harbor/OCI v2 真实适配与安全前置、失败晋级流水脱敏落库，以及 Ruff/mypy/pytest/CI PostgreSQL 工程门禁。
 
 
-## 五套独立子系统与安全语义（2026-12-18）
-- 拓扑：`aam.localhost`、`dev.localhost`、`audit.localhost`、`infra.localhost`、`obs.localhost` 各自独立后端与前端 dist；本地五进程入口 `http://<host>:8181..8185`（aam=8181, dev=8182, audit=8183, infra=8184, obs=8185）。
-- AAM：4 个业务子系统强制 OIDC/PKCE，`OPS_AAM_CLIENT_ID`、`OPS_AAM_CLIENT_SECRET`、`OPS_AAM_REDIRECT_URI`、授权/令牌/userinfo 端点为必填；生产缺失客户端密钥拒绝启动；`OPS_AAM_JWKS_URL` 用于 RS256 id_token/access_token 验签。
+## 六套独立子系统与安全语义（2026-12-18 拆分；2026-12-26 阶段 A 增第六宿主）
+- 拓扑：`aam.localhost`、`dev.localhost`、`audit.localhost`、`infra.localhost`、`obs.localhost`、`itsm.localhost` 各自独立后端与前端 dist；本地六进程入口 `http://<host>:8181..8186`（aam=8181, dev=8182, audit=8183, infra=8184, obs=8185, itsm=8186）。
+- AAM：5 个业务子系统强制 OIDC/PKCE，`OPS_AAM_CLIENT_ID`、`OPS_AAM_CLIENT_SECRET`、`OPS_AAM_REDIRECT_URI`、授权/令牌/userinfo 端点为必填；生产缺失客户端密钥拒绝启动；`OPS_AAM_JWKS_URL` 用于 RS256 id_token/access_token 验签；ITSM client 为 `bank-itsm-service-hub`。
 - 单点退出最终一致：AAM 登出/强制下线结束后，其他业务系统在下一次 refresh 时返回 401，最大延迟等于 access token 寿命（默认 30 分钟）。
 - 生产环境（`OPS_ENV=production`）关闭 `/docs`、`/redoc`、`/openapi.json`；`OPS_SEED_DEMO` 默认 false，注册镜像库默认 `simulation`，仅显式配置才启用真实 harbor。
 
-## 11. 双套数据模型收敛方案（D-17）
+## 11. 数据模型所有权与兼容投影
 
 当前共享库确有四组重叠表。收敛原则：**每个业务域只有一个可写主表**，其余表先降级为兼容只读投影/缓存，经两个次版本或一个季度的弃用期后再删除重复列/表；任何阶段都不做静默丢数据迁移。
 
@@ -336,25 +335,25 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 | Wiki 文档 | `wiki_pages` + `wiki_page_versions`（应用权限、版本历史、附件与协作复盘沉淀的完整能力） | `obs_wiki_docs`（`ObsWikiDoc`）为观测域只读投影；目标视图 `v_obs_wiki_docs_compat` 按应用/标题映射 `WikiPage`，旧 `source_incident_id` 保留在映射表 | `obs/wiki` 写入口逐步收敛为调用 `api/wiki` 服务；兼容表只做回读与一次性迁移；连续两个次版本无外部写入并完成内容校验后删除 `obs_wiki_docs` |
 | 告警协同/事件 | `alert_collaborations` + `collaboration_comments`（`AlertCollaboration`，关联应用权限、告警事件、评论与升级 Wiki） | `obs_incidents` 及其 timeline/responder 保留为观测处置扩展兼容层；目标视图 `v_obs_incidents_compat` 将 code/title/severity/status/owner/alert_rule_id 映射到主协同单 | 新建事件写主协同单并通过 `incident_links` 保存时间线；旧 `obs_incidents` 停止新增独立 incident，至少两个次版本且历史结案数据回填核对后删除，timeline/responder 若保留则改为引用主协同单外键 |
 
-**子系统边界**：CMDB/`ServerAsset` 是主机身份与主机密钥事实源；infra-ops 只拥有基础设施编排扩展并同步镜像；告警引擎是规则/事件事实源，obs-collab 提供面向观测域的视图与交互；Wiki/协同能力属于应用治理域，obs-collab 不直接持久化第二套主数据。跨线预留：`users` 表暂不新增 `password_changed_at`/`must_change_password`；A-8 已由 AAM 侧 `AamPasswordPolicyState` 承载，未来若统一到主表须通过新的追加式迁移编号协调，本轮不改 `users`。
+**子系统边界**：CMDB/`ServerAsset` 是主机身份与主机密钥事实源；infra-ops 只拥有基础设施编排扩展并同步镜像；告警引擎是规则/事件事实源，obs-collab 提供面向观测域的视图与交互；Wiki/协同能力属于应用治理域，obs-collab 不直接持久化第二套主数据。`users` 表不新增 `password_changed_at`/`must_change_password`，口令策略状态由 AAM 的 `AamPasswordPolicyState` 承载；未来若统一存储须通过新的追加式迁移协调。
 
-## 12. 二轮底座落点（D-20..D-26）
+## 12. 领域服务与执行边界
 
 - 新业务域隔离：`backend/itsm_hub`（变更状态机/CAB/P1 报告/统一待办）、`backend/qa_gate`（门禁证据/UAT/环境锁/离线解析）、`backend/models/pam.py`（JIT 授权）；应用档案 `tier` 扩展 A/B/C 并保留 legacy 别名。
-- 权威边界已收口：dev-release 只读镜像 wiki/collaborations/release-audit；release-audit 的 users 只读；AAM 继续唯一负责账号写。旧/新告警规则与协同单/事件增加统一只读视图及幂等投影服务，不删除历史表。
+- 边界：dev-release 只读镜像 wiki/collaborations/release-audit；release-audit 的 users 只读；AAM 继续唯一负责账号写。旧/新告警规则与协同单/事件增加统一只读视图及幂等投影服务，不删除历史表。
 - 执行面：流水线后台任务持有带 fencing token 的 Redis/本地心跳租约，失活可接管；scheduler 额外负责 JIT 到期回收、失活流水线接管、告警超时升级。所有后台/请求审计共享 `X-Correlation-ID` 并进入防篡改哈希链。
 - 企业边界：Vault/KMS/国密/ LDAP 都是显式契约与可注入适配器，未配置或缺少可选库保持 `unconfigured`/显式错误，不回退伪成功；WORM 归档采用只读 zip + manifest SHA-256 签名与离线校验器。
 
-## 13. 三轮底座落点（D-32..D-37）
+## 13. 合规、持久执行与业务连续性
 
 - **安全与审计隔离**：`users.role` 新增独立 `auditor`（兼容 `sec_admin` / `sys_admin` / 存量 `admin`）；`viewer` 与审计只读角色不再能读取 PAM 录像，拒绝写入 `RECORDING_ACCESS_DENIED` 审计。审计日志、WORM 归档列表/导出与监管快报使用审计角色边界。PBKDF2-SHA256 新建口令 600,000 次，登录成功后透明升级旧 100k 哈希；非 SQLite 引擎使用有界连接池、回收/等待超时与连接级 statement timeout。
 - **合规归档**：导出同步写 `.meta.json` 侧车（bundle_id、archive_sha256、size_bytes、range、valid），列表只读侧车不再全量重哈希；下载走 `FileResponse` 流式，兼容一次性、60 秒、绑定用户与精确路径的原生下载票据；上传校验分块落盘并强制大小上限（413），zip 成员逐块校验，避免整包读入内存。
 - **生产变更硬门禁**：`backend/services/prod_gate.py` 对生产环境资产或 `OPS_REQUIRE_CHANGE_TICKET=true` 下的 Web SSH、批量任务、Live 流水线统一校验 ITSM 已批准且在窗口内的变更单、封网期紧急豁免批复号、逐目标 PAM JIT 有效授权；放行/拦截均入审计链。SSH 双人复核令牌可绑定一次性 WS 票据或首帧 `auth` 握手，查询串令牌仅过渡告警；在线 SSH 会话可被 `admin/sec_admin` 强踢并关闭码 4410。堡垒机新增 base64 管道执行、下载管道执行、解释器内联与子 shell 绕过规则及审计标记。
-- **高可用与持久执行**：`OPS_USE_CELERY=true` 时流水线由 Celery Worker 执行，租约随任务原子兑换 fencing token，步骤状态持久化并可从已完成步骤续跑；Broker 不可用明确日志并降级线程池。Scheduler 以 Redis 租约选主，仅 leader 采集/告警/回收；`deploy/prod/docker-compose.ha.yml` 提供 PostgreSQL 流复制、Redis 主从 + 3 Sentinel、HAProxy 主路由及 API/Worker/Scheduler 多副本参考拓扑。
+- **高可用与持久执行**：`OPS_USE_CELERY=true` 时流水线由 Celery Worker 执行，租约随任务原子兑换 fencing token，步骤与批次/host 结果持久化并续跑；Broker 不可用持久化失败并等待恢复，只有显式单进程开发才使用线程池。Scheduler 以 Redis 租约选主，仅 leader 采集/告警/回收；HA 模板仅作 legacy-monolith 参考。
 - **业务连续性与服务门户**：新增 `backend/dr_bcm`（目标/Runbook/演练状态机、RTO/RPO 达标、故障注入、归档证据并进入 WORM 包 `data/dr_bcm_drills.json`）；`backend/service_portal`（状态页、维护窗口、自助目录进度与哈希链）；CMDB 递归业务影响面与可插拔 K8s/Prometheus 发现（未配置明确 `unconfigured`、人工资产不覆盖）；`obs_collab` 值班交接快照/签收、AIOps 两小时前变更/发布关联 + Wiki/Runbook 本地检索。
 - **FinOps 与监管快报**：`backend/finops` 基于资产与历史指标做离线趋势/高水位预测、峰值扩容评估、低负载资产复核清单与按部门/应用成本估算；缺样本/缺费率显式 `insufficient_*`，不伪造账单。监管快报由 `MajorIncidentReport` + 可选证据生成 30 分钟快报 JSON/Markdown 与等保自评证据清单，缺失项 `pending`、自评结论保持待人工复核。
 
-## 14. 四轮收尾：后端拆层、类型门禁与投产治理（D-45..D-49）
+## 14. 模块拆层、类型门禁与投产治理
 
 ### 14.1 巨型模块按职责拆层
 
@@ -367,21 +366,30 @@ Compose 对 `aether-api`、`celery-worker`、`scheduler` 同时透传上传、�
 ### 14.2 ORM 与静态类型门禁
 
 - 核心 ORM 模型采用 SQLAlchemy 2.0 声明式类型：`Mapped[...]` + `mapped_column(...)`，保留原有表名、列名、默认值、索引与外键/级联语义；已由迁移 v32 等版本管理的 DDL 不因类型写法变化而漂移。
-- `pyproject.toml` `[tool.mypy] files` 从最初 6 个纯工具模块扩面到 **32 个**模型、核心服务与路由模块并保持 0 错误。未迁移的 AAM 内部模块仍归 AAM 治理线；不得用伪造 `pass` 或删除门禁换取通过。
+- `pyproject.toml` `[tool.mypy] files` 覆盖 **36 个**模型、核心服务与路由模块并保持 0 错误。未迁移的 AAM 内部模块仍归 AAM 治理线；不得用伪造 `pass` 或删除门禁换取通过。
 
-### 14.3 旧单体下线与五子系统权威路由
+### 14.3 旧单体兼容与六子系统标准路由
 
-| 能力 | 权威子系统入口 | 旧单体兼容入口（弃用） | 备注 |
+| 能力 | 标准子系统入口 | 旧单体兼容入口（弃用） | 备注 |
 |---|---|---|---|
 | 身份、MFA、角色、组织/治理与 OIDC | AAM `aether-portal` `/oauth/*`、`/api/v1/aam/*` | 旧 `aether-api` AAM 路由 | AAM 是账号与策略唯一写源 |
 | 应用档案、变量、流水线、制品与镜像晋级 | `dev-release-hub` `/api/v1/apps/*`、`/variables/*`、`/pipelines/*`、`/packages/*`、`/registries/*` | 旧 `aether-api` 同名路由 | 发布评审/审核只读镜像归 audit |
-| 发布审核、变更/故障快报、WORM、监管报告、PAM 记录审计 | `release-audit` `/api/v1/release-audit/*`、`/audit/*`、`/compliance/*`、`/itsm/*`、`/pam/*` | 旧 `aether-api` 同名路由 | 审计角色独立边界 |
+| 发布审核、WORM、监管报告、PAM 记录审计 | `release-audit` `/api/v1/release-audit/*`、`/compliance/*`、`/pam/*`、只读 `/itsm/*` 深链与个人回执 | 旧 `aether-api` 同名路由 | 审计角色独立边界；ITSM 权威写已迁到 `itsm-hub` |
+| ITSM 变更/事件、Problem/KnownError/SLA/Knowledge/ImprovementAction、工作流/领域事件/通知/主数据 | `itsm-hub` `/api/v1/itsm/*`、`/workflow/*`、`/domain-events/*`、`/notifications/*`、`/master-data/*` | 旧 `aether-api` 合并视图 | 第六独立宿主，8186；无生产命令执行能力 |
 | CMDB、批量、Web SSH/SFTP、JIT、DR/BCM、服务门户、FinOps | `infra-ops` `/api/v1/cmdb/*`、`/batch/*`、`/api/v1/ssh/{id}/sftp/*`、`/dr-bcm/*`、`/portal/*`、`/finops/*` | 旧 `aether-api` 合并视图 | WebSocket `/ws/ssh/{id}` 无 `/api/v1` 前缀 |
 | 总览/告警、统一日志、值班交接、AIOps、Wiki 协同 | `obs-collab` `/api/v1/obs/*`、`/obs-collab/handovers*`、`/obs-collab/incidents/{id}/aiops-context`、`/alerts/*`、`/wiki/*` | 旧 `aether-api` 合并视图 | 只读镜像不回写主数据 |
 
-旧单体 `backend/main.py:app` 启动时记录 `[DEPRECATION]` 告警，引导迁移至五子系统；显式设置 `OPS_LEGACY_MONOLITH=true` 时不输出该告警，仅用于回滚/本地兼容。下线路径：先确认五子系统域名/健康检查/SSO 与冒烟通过，再切走旧单体流量与采集循环，撤销旧单体调度副本，最后归档其回滚镜像；共享数据库与上传卷仍按维护窗口成对备份，不能直接删除共享数据卷。
+旧单体 `backend/main.py:app` 启动时记录 `[DEPRECATION]` 告警，引导迁移至六子系统；显式设置 `OPS_LEGACY_MONOLITH=true` 时不输出该告警，仅用于回滚/本地兼容。下线路径：先确认六子系统域名/健康检查/SSO 与冒烟通过，再切走旧单体流量与采集循环，撤销旧单体调度副本，最后归档其回滚镜像；共享数据库与上传卷仍按维护窗口成对备份，不能直接删除共享数据卷。
 
 ### 14.4 投产前治理工具
 
-- `backend/scripts/verify_compose_stack.py`：`--mode standalone|ha --dry-run` 为离线静态验收；实时模式按五子系统 health/ready → OIDC 发现 → `/metrics` 令牌门禁 → Scheduler Redis 选主 → Celery broker/worker 顺序检查，输出 PASS/FAIL/WARN/UNCONFIGURED，退出码 0/1/2，不打印凭据。
+- `backend/scripts/verify_compose_stack.py`：`--mode standalone|ha --dry-run` 为离线静态验收；实时模式按六子系统 health/ready → OIDC 发现 → `/metrics` 令牌门禁 → Scheduler Redis 选主 → Celery broker/worker 顺序检查，输出 PASS/FAIL/WARN/UNCONFIGURED，退出码 0/1/2，不打印凭据。
 - `backend/scripts/prod_readiness_check.py`：`--format json|markdown`、`--strict`；核验生产密钥强度/独立性、合规门禁、外部 KMS/Vault/国密/LDAP/Harbor/SIEM、连接池、业务审计链与最近 WORM 归档。外部基础设施未接入一律 `unconfigured`/`warn`，绝不以模拟成功替代真实配置。
+
+## 15. 阶段 A 共享底座与 ITSM 第六宿主（v38 / v39）
+
+- **独立宿主**：新增 `backend/itsm_hub/main.py`（`itsm.localhost:8186`，AAM client `bank-itsm-service-hub`），并完成本地 runner、Compose、生产 render、Caddy、Traefik、Prometheus、CI、`.env.example`、CORS、readiness 与契约测试的六宿主注册。`release-audit` 计划内摘除 ITSM 权威写路由，仅保留只读深链、个人收件箱回执及自身发布合规域；其余宿主既有 ITSM 只读挂载不动。
+- **v38 共享底座**：版本化工作流（`workflow_definitions/instances/instance_stages/decisions/delegations/events`）、通用领域事件 outbox/consumer offsets/deliveries/dead letters（`domain_events_*`）、通知中心（`notification_*`，兼容接入既有 `alert_notification_outbox`，保留恢复/升级语义，scheduler leader 执行摘要维护）和主数据登记表（`master_organizations/vendors/service_catalog`）。Stage A API 只挂 ITSM 宿主；新代码使用稳定 ID/FK，不使用名称模糊匹配授权。
+- **v39 ITSM MVP**：`itsm_problems`、`itsm_problem_incident_links`、`itsm_known_errors`、`itsm_sla_policies`、`itsm_business_calendars`、`itsm_sla_trackers`、`itsm_knowledge_articles`、`itsm_improvement_actions`。Problem/KnownError/Knowledge 状态机固定并通过服务层/条件更新约束；SLA 计算基于 IANA 时区+每周营业时段+节假日累计工作分钟，支持暂停与升级；知识审核/发布/退役由版本化工作流适配器消费并本地重验证据。跨域只保存稳定 ID 与摘要，不新建平行 incident/change 表。
+- **服务凭证**：`backend/core/service_tokens.py` 在 core 消费 AAM JWKS 与 `/oauth/introspect`，每请求验证 RS256、显式目标 aud、scope、iss/exp/nbf 与撤销/epoch；未知或依赖不可达 fail-closed。AAM v37 服务账号签发由反重力线交付，消费侧契约测试以本地密钥/fixture 固定接口。
+- **安全与验收**：条件原子更新＋唯一约束保证重复审批/通知/事件只产生一次有效副作用；超时/歧义结果可查 `unknown` 且不盲目重试；演示数据仅 `OPS_SEED_DEMO=true` 种子，默认零数据，`prod_readiness`/purge 覆盖新表。目标架构、威胁模型、保留、RPO/RTO 与回滚纪律见 [阶段 A 架构说明](STAGE_A_ARCHITECTURE.md)，逐卡实测与未实测披露见 [阶段 A 交付报告](STAGE_A_DELIVERY.md)。

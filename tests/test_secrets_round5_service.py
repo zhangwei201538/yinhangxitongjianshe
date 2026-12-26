@@ -187,10 +187,10 @@ def test_certificate_without_san_or_cn_is_still_parsed():
     assert parsed.labels()["cert_san"] == ""
 
 
-# --------------------------------------------------------------------------- migration v34
+# --------------------------------------------------------------------------- schema migrations
 
 
-def test_migration_v34_creates_tables_unique_constraint_and_is_idempotent():
+def test_migration_v36_creates_tables_unique_constraint_and_is_idempotent():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     # Simulate an existing installation upgraded from before v34: full schema minus the two new tables.
     Base.metadata.create_all(bind=engine)
@@ -199,7 +199,7 @@ def test_migration_v34_creates_tables_unique_constraint_and_is_idempotent():
         conn.execute(text("DROP TABLE secrets_assets"))
     applied = run_migrations(engine)
     assert applied == [v for v, _, _ in MIGRATIONS]
-    assert 34 in applied and applied[-1] == 34
+    assert 36 in applied and applied[-1] == 39
     assert run_migrations(engine) == []
     inspector = inspect(engine)
     assert {"secrets_assets", "secrets_access_events"} <= set(inspector.get_table_names())

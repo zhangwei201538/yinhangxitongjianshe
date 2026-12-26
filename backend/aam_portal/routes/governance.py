@@ -129,12 +129,16 @@ def save_rbac_matrix(
     current_user: User = Depends(require_role("admin")),
 ):
     ensure_seeded(db)
+    role_codes = {item.role_code for item in body.items}
+    existing_rows = (
+        db.query(AamRbacMatrix).filter(AamRbacMatrix.role_code.in_(role_codes)).all()
+        if role_codes
+        else []
+    )
+    existing_by_key = {(row.role_code, row.app_code): row for row in existing_rows}
     for item in body.items:
-        row = (
-            db.query(AamRbacMatrix)
-            .filter(AamRbacMatrix.role_code == item.role_code, AamRbacMatrix.app_code == item.app_code)
-            .first()
-        )
+        key = (item.role_code, item.app_code)
+        row = existing_by_key.get(key)
         if row is None:
             row = AamRbacMatrix(
                 role_code=item.role_code,
@@ -146,6 +150,7 @@ def save_rbac_matrix(
                 updated_by=current_user.username,
             )
             db.add(row)
+            existing_by_key[key] = row
         else:
             row.role_name = item.role_name
             row.permissions = item.permissions

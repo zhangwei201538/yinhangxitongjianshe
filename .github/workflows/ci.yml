@@ -15,7 +15,9 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # Per-test fresh schemas made the full suite materially slower; the measured
+    # four-worker run still took 47m54s on Windows, so 35m would truncate valid runs.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -38,9 +40,10 @@ jobs:
         run: npm ci --no-audit --no-fund && npm run build
       - name: Run Ruff
         run: ruff check backend tests
-      - name: Run Bandit SAST (medium+ severity, high confidence)
-        # backend/aam_portal is Bandit-clean since round 5 (A-44); the -x exemption is removed.
-        run: bandit -q -r backend -ll -iii
+      - name: Run Bandit SAST (medium+ severity, triaged confidence)
+        run: python -m backend.scripts.run_bandit_gate
+      - name: Enforce quality ratchets
+        run: python -m backend.scripts.check_quality_ratchet
       - name: Run mypy (configured module list in pyproject.toml)
         # Full-tree `mypy backend` is blocked by legacy Column(...) ORM typing in
         # backend/models/**. The gate expands as models migrate to Mapped[...].
@@ -101,6 +104,71 @@ jobs:
           docker build --file deploy/Dockerfile --tag aether-ops:ci .
           docker image inspect aether-ops:ci >/dev/null
 
+  rendered-compose-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      AETHER_CI_EPHEMERAL: "1"
+      AETHER_CI_ENV_FILE: .env.ci
+      AETHER_CI_COMPOSE_FILE: deploy/prod/docker-compose.prod.ci.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install renderer and contract dependencies
+        run: python -m pip install "PyYAML>=6,<7" httpx
+      - name: Render the real standalone topology
+        run: |
+          set -euo pipefail
+          python deploy/prod/render_standalone_prod.py --domain ci.example.invalid --sha ci --out deploy/prod
+          cat > .env.ci <<'ENV'
+          POSTGRES_PASSWORD=ci-postgres-password-2026
+          REDIS_PASSWORD=ci-redis-password-2026
+          OPS_SECRET_KEY=ci-only-signing-key-0123456789abcdef0123456789
+          OPS_DATA_KEY=ci-only-data-key-abcdef0123456789abcdef0123456789
+          OPS_ADMIN_PASS=CiOnly-Strong-Passw0rd-2026
+          OPS_METRICS_TOKEN=ci-only-metrics-token-0123456789abcdef
+          DEV_AAM_CLIENT_SECRET=ci-dev-client-secret-0123456789
+          AUDIT_AAM_CLIENT_SECRET=ci-audit-client-secret-0123456789
+          INFRA_AAM_CLIENT_SECRET=ci-infra-client-secret-0123456789
+          OBS_AAM_CLIENT_SECRET=ci-obs-client-secret-0123456789
+          ITSM_AAM_CLIENT_SECRET=ci-itsm-client-secret-0123456789
+          OPS_AAM_ALLOWED_EMAIL_DOMAINS=ci.example.invalid
+          OPS_FORWARDED_ALLOW_IPS=127.0.0.1,172.30.0.1
+          OPS_DB_POOL_SIZE=3
+          OPS_BATCH_MAX_QUEUED_JOBS=7
+          OPS_REGISTRY_MODE=harbor
+          OPS_PIPELINE_LIVE_ENABLED=false
+          ENV
+      - name: Build and start rendered Compose
+        run: docker compose --env-file .env.ci -f "$AETHER_CI_COMPOSE_FILE" up -d --build
+      - name: Verify transport, persistence, Celery and dependency failures
+        run: python deploy/ci_verify_rendered.py
+      - name: Run no-monolith nightly backup and selected-set restore drill
+        run: |
+          set -euo pipefail
+          python deploy/prod/backup/nightly_backup.py \
+            --backup-root /tmp/aether-ci-backups \
+            --compose-file "$AETHER_CI_COMPOSE_FILE"
+          python deploy/prod/backup/restore_drill.py \
+            --backup-root /tmp/aether-ci-backups
+      - name: Collect and destroy only the ephemeral Compose project
+        if: always()
+        run: |
+          set -uo pipefail
+          docker compose --env-file .env.ci -f "$AETHER_CI_COMPOSE_FILE" ps > rendered-compose.log 2>&1
+          docker compose --env-file .env.ci -f "$AETHER_CI_COMPOSE_FILE" logs --no-color >> rendered-compose.log 2>&1
+          docker compose --env-file .env.ci -f "$AETHER_CI_COMPOSE_FILE" down -v --remove-orphans
+      - name: Upload rendered Compose evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-compose-integration
+          path: |
+            rendered-compose.log
+            /tmp/aether-ci-backups
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -136,6 +204,7 @@ jobs:
       RELEASE_AUDIT_URL: http://audit.localhost:8183
       INFRA_OPS_URL: http://infra.localhost:8184
       OBS_COLLAB_URL: http://obs.localhost:8185
+      ITSM_URL: http://itsm.localhost:8186
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -148,42 +217,46 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install backend dependencies
         run: python -m pip install -r requirements-dev.txt
-      - name: Build the five standalone frontends
+      - name: Build the six standalone frontends
         working-directory: frontend
         run: npm ci --no-audit --no-fund && npm run build
       - name: Add *.localhost hostnames
         run: |
-          for host in aam dev audit infra obs; do
+          for host in aam dev audit infra obs itsm; do
             echo "127.0.0.1 ${host}.localhost" | sudo tee -a /etc/hosts
           done
       - name: Install Playwright runner and Chromium
         working-directory: frontend
         run: |
           npx playwright install --with-deps chromium
-      - name: Start five subsystems and run Playwright smoke
+      - name: Start six subsystems and run Playwright smoke
         run: |
+          set -euo pipefail
           python deploy/local_subsystems.py --admin-pass "$SMOKE_ADMIN_PASS" > local_subsystems.log 2>&1 &
           echo $! > local_subsystems.pid
           for i in $(seq 1 90); do
-            if curl -fsS http://127.0.0.1:8181/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8182/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8183/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8184/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8185/health >/dev/null 2>&1; then
+             if curl -fsS http://127.0.0.1:8181/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8182/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8183/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8184/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8185/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8186/health/ready >/dev/null 2>&1; then
               break
             fi
             sleep 2
           done
           cd frontend
-          npm run test:e2e
-      - name: Upload subsystem and Playwright logs on failure
-        if: failure()
+          npm run test:e2e -- --reporter=json | tee ../playwright-results.json
+          python ../backend/scripts/check_playwright_results.py ../playwright-results.json
+      - name: Upload subsystem and Playwright logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-smoke-logs
           path: |
             local_subsystems.log
             frontend/test-results
+            playwright-results.json
 
   redis:
     runs-on: ubuntu-latest
@@ -230,7 +303,7 @@ jobs:
         run: python -m pip install pip-audit && pip-audit -r requirements.txt
       - name: Audit production npm dependencies
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev --audit-level=moderate
 
   smoke:
     runs-on: ubuntu-latest
@@ -249,24 +322,26 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install backend dependencies
         run: python -m pip install -r requirements-dev.txt
-      - name: Build all five standalone frontends
+      - name: Build all six standalone frontends
         working-directory: frontend
         run: npm ci --no-audit --no-fund && npm run build
       - name: Add *.localhost hostnames
         run: |
-          for host in aam dev audit infra obs; do
+          for host in aam dev audit infra obs itsm; do
             echo "127.0.0.1 ${host}.localhost" | sudo tee -a /etc/hosts
           done
-      - name: Start five local subsystem processes and run SSO smoke
+      - name: Start six local subsystem processes and run SSO smoke
         run: |
+          set -euo pipefail
           python deploy/local_subsystems.py --admin-pass "$SMOKE_ADMIN_PASS" > local_subsystems.log 2>&1 &
           echo $! > local_subsystems.pid
           for i in $(seq 1 90); do
-            if curl -fsS http://127.0.0.1:8181/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8182/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8183/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8184/health >/dev/null 2>&1 && \
-               curl -fsS http://127.0.0.1:8185/health >/dev/null 2>&1; then
+             if curl -fsS http://127.0.0.1:8181/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8182/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8183/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8184/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8185/health/ready >/dev/null 2>&1 && \
+                curl -fsS http://127.0.0.1:8186/health/ready >/dev/null 2>&1; then
               break
             fi
             sleep 2

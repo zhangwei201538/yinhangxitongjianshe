@@ -209,7 +209,7 @@ export async function fetchReleaseJourneys(appCode?: string): Promise<{
     return {
       items: [],
       source: 'unconfigured',
-      message: errorText(err, '未接入：/api/v1/metrics/release-journey 暂不可用，以下展示标准 6 阶段发布全景占位'),
+      message: errorText(err, '未接入：/api/v1/metrics/release-journey 暂不可用，当前无版本发布全景数据'),
     }
   }
 }

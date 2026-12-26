@@ -14,7 +14,7 @@ from backend.core.security import get_current_user, require_admin, require_opera
 from backend.core.time_utils import utc_now
 from backend.infra_ops.ledger_sync import sync_infra_host_fingerprint
 from backend.models.infra_ops import CmdbDependency
-from backend.models.models import ServerAsset, User
+from backend.models.models import MetricSnapshot, ServerAsset, User
 from backend.schemas.schemas import ServerAssetCreate, ServerAssetOut, ServerAssetUpdate
 from backend.service_portal.service import (
     build_topology_impact_graph,
@@ -446,6 +446,7 @@ def delete_asset(
 
     target = f"{asset.hostname} ({asset.ip})"
     hostname = asset.hostname
+    db.query(MetricSnapshot).filter(MetricSnapshot.asset_id == asset_id).delete(synchronize_session=False)
     db.delete(asset)
     sync_infra_host_fingerprint(db, hostname=hostname, fingerprint="", deleted=True)
     db.commit()
@@ -660,7 +661,7 @@ def get_cmdb_impact_path(
 
 
 # ---------------------------------------------------------------------------
-# D-36: enriched recursive topology impact and pluggable asset discovery
+# Enriched recursive topology impact and pluggable asset discovery
 # ---------------------------------------------------------------------------
 
 

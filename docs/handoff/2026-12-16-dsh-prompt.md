@@ -11,7 +11,7 @@
 ## 背景
 
 - 设计规范：`docs/superpowers/specs/2026-12-16-bank-unified-ops-platform-design.md`
-- 审查报告：`docs/handoff/2026-12-16-project-review.md`（若你的 worktree 里没有这个文件，以本提示词为准）
+- 审查报告：`docs/handoff/archive/2026-12-16-project-review.md`（若你的 worktree 里没有这个文件，以本提示词为准）
 - 所有行号基于提交 `56efbf2`。动手前先打开文件复核，行号对不上时以符号名为准。
 - 基线：`56efbf2` 上 `pytest tests -q` 为 **483 passed**（约 4 分钟）。
 

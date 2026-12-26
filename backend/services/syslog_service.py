@@ -23,7 +23,8 @@ from backend.core.config import settings
 from backend.core.database import SessionLocal
 from backend.core.time_utils import utc_now
 from backend.models.models import ServerAsset, SystemLog
-from backend.services.log_service import broadcast_log_events, prune_logs_if_needed, serialize_log
+from backend.services.log_federation import project_system_log
+from backend.services.log_service import broadcast_log_events, prune_logs_if_needed
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -547,7 +548,7 @@ class SyslogReceiver:
             db.commit()
             # 先序列化再修剪：批量删除会让本会话中已删除的 ORM 实例失效，
             # 之后访问属性会触发 ObjectDeletedError。
-            payloads = [serialize_log(entry) for entry in entries]
+            payloads = [project_system_log(entry) for entry in entries]
             prune_logs_if_needed(db)
             return payloads
         finally:

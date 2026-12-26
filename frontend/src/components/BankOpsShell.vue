@@ -83,12 +83,7 @@ const subsystems = computed(() =>
 
 const displayName = computed(() => auth.user?.full_name || auth.user?.username || '行员')
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
-const roleLabel = computed(() => {
-  const role = auth.user?.role
-  if (role === 'admin') return '安全管理员'
-  if (role === 'operator') return '运维操作员'
-  return '只读观察员'
-})
+const roleLabel = computed(() => auth.roleLabel)
 const aamHref = computed(() => {
   const next = router.currentRoute.value.fullPath || '/'
   return `/api/v1/auth/aam/login?next=${encodeURIComponent(next)}`

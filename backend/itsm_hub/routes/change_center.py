@@ -290,11 +290,14 @@ def _claim_legacy_decision(
 @router.post("/changes/{change_id}/approvals")
 def configure_approval_stages(
     change_id: int,
-    payload: ApprovalStagesIn,
+    payload: ApprovalStagesIn | list[ApprovalStageIn],
     request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
+    stages = payload.stages if isinstance(payload, ApprovalStagesIn) else payload
+    if not stages or len(stages) > 20:
+        raise HTTPException(status_code=422, detail="审批阶段数量必须为 1..20")
     row = _get_change(db, change_id)
     if row.status not in {"draft", "pending_cab"}:
         _audit_failure(
@@ -312,7 +315,7 @@ def configure_approval_stages(
     now = utc_now()
     row.approvals.clear()
     db.flush()
-    for index, stage in enumerate(payload.stages, start=1):
+    for index, stage in enumerate(stages, start=1):
         row.approvals.append(
             ChangeApproval(
                 change_id=row.id,
@@ -324,7 +327,7 @@ def configure_approval_stages(
             )
         )
     row.approval_mode = "staged"
-    row.required_approvals = len(payload.stages)
+    row.required_approvals = len(stages)
     row.updated_at = now
     _commit_audit(
         db,
@@ -333,7 +336,7 @@ def configure_approval_stages(
         action="ITSM_APPROVAL_STAGES_CONFIGURED",
         target=row.change_no,
         detail="配置多阶段审批: " + json.dumps(
-            [{"stage": item.stage, "required_role": item.required_role} for item in payload.stages],
+            [{"stage": item.stage, "required_role": item.required_role} for item in stages],
             ensure_ascii=False,
         ),
         app_id=row.application_id,

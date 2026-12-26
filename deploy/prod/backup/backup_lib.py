@@ -210,6 +210,22 @@ def pair_sha256(database_sha256: str, uploads_sha256: str) -> str:
     return hashlib.sha256(f"{database_sha256}\n{uploads_sha256}\n".encode("ascii")).hexdigest()
 
 
+def payload_sha256(files: Mapping[str, Any]) -> str:
+    """Bind every named payload in a multi-volume recovery set."""
+    digest = hashlib.sha256()
+    if not files:
+        raise ValueError("recovery set must contain payload files")
+    for name in sorted(files):
+        entry = files[name]
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"{name} file entry must be an object")
+        sha = entry.get("sha256")
+        if not isinstance(sha, str) or _SHA256_RE.fullmatch(sha) is None:
+            raise ValueError(f"{name} sha256 must be lowercase hexadecimal")
+        digest.update(name.encode("utf-8") + b"\0" + sha.encode("ascii") + b"\n")
+    return digest.hexdigest()
+
+
 def sha256_file(path: Path | str, *, chunk_size: int = 1024 * 1024) -> str:
     """Stream a file through SHA-256 without loading it into memory."""
     digest = hashlib.sha256()
@@ -243,6 +259,7 @@ def default_backup_state(now: datetime | str | None = None) -> dict[str, Any]:
         "backup_id": None,
         "database": None,
         "uploads": None,
+        "files": None,
         "last_restore": _default_restore(stamp),
         "last_error": None,
         "updated_at": stamp,
@@ -299,6 +316,12 @@ def _validate_marker_fields(state: dict[str, Any]) -> dict[str, Any]:
                 or value["size_bytes"] < 0
             ):
                 raise BackupStateError(f"{field}.size_bytes must be a non-negative integer")
+    files = state.get("files")
+    if files is not None:
+        if not isinstance(files, dict) or not files:
+            raise BackupStateError("files must be a non-empty object or null")
+        for name, entry in files.items():
+            _normalize_file_entry(entry, field=f"files.{name}")
     restore = state.get("last_restore")
     if not isinstance(restore, dict):
         raise BackupStateError("last_restore must be an object")
@@ -420,8 +443,17 @@ def merge_backup_record(
         raise ValueError("successful backup needs a canonical backup_id")
     database = _normalize_file_entry(record.get("database"), field="database")
     uploads = _normalize_file_entry(record.get("uploads"), field="uploads")
-    total_size = database["size_bytes"] + uploads["size_bytes"]
-    digest = pair_sha256(database["sha256"], uploads["sha256"])
+    raw_files = record.get("files")
+    if raw_files is not None:
+        if not isinstance(raw_files, Mapping):
+            raise ValueError("successful backup files must be an object")
+        files = {name: _normalize_file_entry(entry, field=f"files.{name}") for name, entry in raw_files.items()}
+        total_size = sum(entry["size_bytes"] for entry in files.values())
+        digest = payload_sha256(files)
+    else:
+        files = None
+        total_size = database["size_bytes"] + uploads["size_bytes"]
+        digest = pair_sha256(database["sha256"], uploads["sha256"])
     state.update(
         {
             "last_success_at": completed_at,
@@ -431,6 +463,7 @@ def merge_backup_record(
             "backup_id": backup_id,
             "database": database,
             "uploads": uploads,
+            "files": files,
             "last_error": None,
         }
     )

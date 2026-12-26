@@ -239,6 +239,7 @@ def test_paas_api_rbac_app_permission_and_audit(monkeypatch):
 
 def test_live_pipeline_paas_deploy_triggers_coolify_and_simulation_skips(monkeypatch):
     import json
+    from types import SimpleNamespace
 
     from backend.models.bank_platform import Application, PipelineRun, PipelineStepRun
     from backend.models.models import User
@@ -252,6 +253,15 @@ def test_live_pipeline_paas_deploy_triggers_coolify_and_simulation_skips(monkeyp
         return {"ok": True, "app_uuid": uuid, "deployment_uuid": "live-dep-42", "message": "queued"}
 
     monkeypatch.setattr(svc, "trigger_coolify_deploy", _fake_deploy)
+    monkeypatch.setattr(
+        svc,
+        "get_coolify_deployment",
+        lambda db, app_uuid, deployment_uuid: {
+            "deployment_uuid": deployment_uuid,
+            "status": "succeeded",
+        },
+    )
+    guard = SimpleNamespace(is_valid=True, lease=SimpleNamespace(backend="redis"))
 
     db = SessionLocal()
     try:
@@ -286,12 +296,16 @@ def test_live_pipeline_paas_deploy_triggers_coolify_and_simulation_skips(monkeyp
         step_cfg = {"deploy_mode": "paas_rolling", "target_env": "prod"}
 
         # Simulation mode must NOT call Coolify
-        _execute_single_step(db, run=run, step=step, step_config=step_cfg, app_obj=app_obj, actor=actor, ctx={})
+        _execute_single_step(
+            db, run=run, step=step, step_config=step_cfg, app_obj=app_obj, actor=actor, ctx={}, lease_guard=guard
+        )
         assert called == []
 
         # Live mode MUST call Coolify and record deployment_uuid
         run.execution_mode = "live"
-        _execute_single_step(db, run=run, step=step, step_config=step_cfg, app_obj=app_obj, actor=actor, ctx={})
+        _execute_single_step(
+            db, run=run, step=step, step_config=step_cfg, app_obj=app_obj, actor=actor, ctx={}, lease_guard=guard
+        )
         assert called == ["coolify-uuid-pipe"]
         out = json.loads(step.output_json)
         assert out["deployment_uuid"] == "live-dep-42"

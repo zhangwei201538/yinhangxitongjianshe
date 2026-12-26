@@ -12,14 +12,14 @@ import {
   verifyWormArchive,
   type ActiveSshSessionItem,
   type SshRecordingItem,
-} from '@/api/round3Subsystems'
+} from '@/api/pamCompliance'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
 const auth = useAuthStore()
 const ui = useUiStore()
 const authorized = computed(() => auth.canAccessAuditWorkbench)
-const canKickSessions = computed(() => auth.isAdmin || auth.isSecAdmin)
+const canKickSessions = computed(() => auth.canManageActiveSessions)
 
 const recQuery = ref('')
 const recordings = ref<SshRecordingItem[]>([])
@@ -74,7 +74,7 @@ function togglePlayback(): void {
 async function openRecording(item: SshRecordingItem): Promise<void> {
   stopPlayback()
   try {
-    const cast = await fetchRecordingCast(item.id)
+    const cast = await fetchRecordingCast(item.session_id)
     playerEvents.value = Array.isArray(cast.events) ? cast.events : []
     playerIndex.value = Math.min(playerEvents.value.length, 5)
   } catch (err) {
@@ -106,7 +106,7 @@ async function loadAll(): Promise<void> {
   if (!authorized.value) return
   const [recRes, sessRes, incRes] = await Promise.all([
     listSshRecordings(recQuery.value),
-    listActiveSshSessions(),
+    canKickSessions.value ? listActiveSshSessions() : Promise.resolve({ items: [], source: 'live' as const }),
     listMajorIncidents(),
   ])
   recordings.value = recRes.items
@@ -174,15 +174,26 @@ async function handleExportWorm(): Promise<void> {
 
 async function handleVerifyWorm(): Promise<void> {
   if (!wormArchiveId.value.trim()) {
-    ui.notify('请输入归档编号', 'warning')
+    ui.notify('请输入归档文件名', 'warning')
     return
   }
   try {
     const res = await verifyWormArchive(wormArchiveId.value.trim())
-    wormResult.value = res.ok ? `校验通过 · SHA256=${res.digest || '已核验'}` : `校验异常 · ${res.detail || ''}`
+    if (res.ok) {
+      const filesPart = typeof res.files_checked === 'number' ? ` · 已核验 ${res.files_checked} 个文件` : ''
+      wormResult.value = `校验通过 · SHA256=${res.archive_sha256 || '未返回摘要'}${filesPart}`
+    } else {
+      wormResult.value = `校验失败 · ${res.error || '归档完整性异常'}`
+    }
   } catch (err) {
-    wormResult.value = (err as Error).message || '校验接口暂未接入'
+    wormResult.value = `校验请求失败 · ${(err as Error).message || '校验接口暂不可用'}`
   }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${bytes} B`
 }
 
 onMounted(() => {
@@ -226,9 +237,21 @@ onBeforeUnmount(() => stopPlayback())
           </div>
           <div v-if="recNotice" class="audit-notice">{{ recNotice }}</div>
           <ul v-else-if="recordings.length" class="audit-list">
-            <li v-for="rec in recordings" :key="rec.id" class="audit-list-item">
-              <span>{{ rec.username }} @ {{ rec.hostname }} · {{ rec.duration_seconds }}s</span>
-              <button type="button" class="bank-btn" @click="openRecording(rec)">回放</button>
+            <li v-for="rec in recordings" :key="rec.session_id" class="audit-list-item">
+              <span>
+                {{ rec.username }} @ {{ rec.asset_name }}
+                <span v-if="rec.client_ip"> ({{ rec.client_ip }})</span>
+                · {{ formatBytes(rec.size_bytes) }}
+                <span v-if="rec.started_at" class="mono"> · {{ rec.started_at }}</span>
+              </span>
+              <button
+                type="button"
+                class="bank-btn"
+                :data-testid="`ssh-replay-btn-${rec.session_id}`"
+                @click="openRecording(rec)"
+              >
+                回放
+              </button>
             </li>
           </ul>
           <div v-else class="audit-empty">暂无录像记录。</div>
@@ -246,11 +269,16 @@ onBeforeUnmount(() => stopPlayback())
 
         <div class="audit-panel">
           <h2>在线会话监控与强踢</h2>
-          <p v-if="!canKickSessions" class="audit-meta">仅系统管理员/安全保密员可强制下线在线会话</p>
+          <p v-if="!canKickSessions" class="audit-meta">仅系统管理员/安全保密员可查看与强制下线在线会话</p>
           <div v-if="sessionNotice" class="audit-notice">{{ sessionNotice }}</div>
           <ul v-else-if="activeSessions.length" class="audit-list">
             <li v-for="sess in activeSessions" :key="sess.session_id" class="audit-list-item">
-              <span class="mono">{{ sess.username }} @ {{ sess.hostname }} ({{ sess.client_ip }})</span>
+              <span class="mono">
+                {{ sess.username }} [{{ sess.role || 'unknown' }}] ·
+                {{ sess.asset_id !== null ? `资产 #${sess.asset_id}` : '未绑定资产' }}
+                <span v-if="sess.asset_auth_type"> · {{ sess.asset_auth_type }}</span>
+                <span v-if="sess.connected_at"> · {{ sess.connected_at }}</span>
+              </span>
               <button
                 v-if="canKickSessions"
                 type="button"
@@ -261,14 +289,21 @@ onBeforeUnmount(() => stopPlayback())
               </button>
             </li>
           </ul>
-          <div v-else class="audit-empty">当前无在线会话。</div>
+          <div v-else-if="canKickSessions" class="audit-empty">当前无在线会话。</div>
 
           <h2 class="audit-subhead">WORM 归档校验</h2>
           <div class="audit-row">
-            <input v-model="wormArchiveId" placeholder="归档编号..." class="audit-input" />
-            <button type="button" class="bank-btn" @click="handleVerifyWorm">校验完整性</button>
+            <input
+              v-model="wormArchiveId"
+              placeholder="归档文件名（如 compliance-bundle-....zip）"
+              class="audit-input"
+              data-testid="worm-archive-input"
+            />
+            <button type="button" class="bank-btn" data-testid="worm-verify-btn" @click="handleVerifyWorm">
+              校验完整性
+            </button>
           </div>
-          <div v-if="wormResult" class="audit-meta">{{ wormResult }}</div>
+          <div v-if="wormResult" class="audit-meta" data-testid="worm-verify-result">{{ wormResult }}</div>
         </div>
       </div>
 

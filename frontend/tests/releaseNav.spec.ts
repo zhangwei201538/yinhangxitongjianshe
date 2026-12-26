@@ -22,10 +22,10 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 
 describe('unified standalone subsystem registry & legacy redirects', () => {
-  it('defines all 5 standalone subsystems with unique keys and client IDs', () => {
+  it('defines all 6 standalone subsystems with unique keys and client IDs', () => {
     const keys = SUBSYSTEM_DEFINITIONS.map((d) => d.key)
-    expect(keys).toEqual(['aam', 'dev-release', 'release-audit', 'infra', 'obs'])
-    expect(new Set(SUBSYSTEM_DEFINITIONS.map((d) => d.clientId)).size).toBe(5)
+    expect(keys).toEqual(['aam', 'dev-release', 'release-audit', 'infra', 'obs', 'itsm'])
+    expect(new Set(SUBSYSTEM_DEFINITIONS.map((d) => d.clientId)).size).toBe(6)
     expect(SUBSYSTEM_DEFINITIONS.every((d) => d.defaultUrl.startsWith('http'))).toBe(true)
   })
 
@@ -90,6 +90,10 @@ describe('unified standalone subsystem registry & legacy redirects', () => {
     expect(appContext.selectedEnv).toBe('prod')
     envSwitch.unmount()
 
+    vi.spyOn(bankApi, 'getCapabilities').mockResolvedValue({
+      registry_mode: 'simulation',
+      pipeline_live_enabled: false,
+    })
     vi.spyOn(bankApi, 'listRegistryImages').mockResolvedValue([])
     vi.spyOn(bankApi, 'listReleaseBundles').mockResolvedValue([])
     vi.spyOn(bankApi, 'listPipelineRuns').mockResolvedValue([])

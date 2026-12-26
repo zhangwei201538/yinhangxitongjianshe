@@ -29,10 +29,12 @@ import {
   type AamSigningKeyItem,
 } from '@/api/aamPortal'
 import { useAamClients } from '@/composables/useAamClients'
+import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
 export function useAamPortal() {
   const ui = useUiStore()
+  const auth = useAuthStore()
   const loading = ref(false)
   const selectedClientId = ref('')
   const overview = ref<AamOverviewResponse | null>(null)
@@ -53,12 +55,14 @@ export function useAamPortal() {
   })
   const mfaStatus = ref<AamMfaStatus | null>(null)
   const mfaWizardOpen = ref(false)
-  const mfaEnrollData = ref<{ secret: string; otpauth_uri: string } | null>(null)
+  const mfaEnrollData = ref<{ secret: string; otpauth_uri: string; rotation_pending?: boolean } | null>(null)
   const mfaCodeInput = ref('')
   const mfaResetPassword = ref('')
+  const mfaRotateOtp = ref('')
   const auditVerifyResult = ref<AamAuditVerifyResult | null>(null)
   const keys = ref<AamSigningKeyItem[]>([])
   const sessions = ref<AamSessionItem[]>([])
+  const sessionsRestricted = ref(false)
   const audits = ref<AamAuditItem[]>([])
   const auditFilter = ref('')
   const rotateConfirmOpen = ref(false)
@@ -68,10 +72,14 @@ export function useAamPortal() {
     role: 'operator',
     ttl_minutes: 15,
   })
-  const testTokenResult = ref<{ access_token: string; session_id: string; expires_in: number } | null>(null)
+  const testTokenResult = ref<{ access_token: string; id: number; session_ref: string; expires_in: number } | null>(
+    null,
+  )
 
   async function loadAll(): Promise<void> {
     loading.value = true
+    sessionsRestricted.value = false
+    const canInspectSessions = !auth.user || auth.isAdmin || auth.isAuditor || auth.isSecAdmin
     try {
       const [ov, cl, rb, po, ks, ss, au, mfa] = await Promise.all([
         fetchAamOverview(),
@@ -79,7 +87,15 @@ export function useAamPortal() {
         listAamRbac(),
         getAamPolicies(),
         listAamKeys(),
-        listAamSessions(),
+        canInspectSessions
+          ? listAamSessions().catch(() => {
+              sessionsRestricted.value = true
+              return { items: [] }
+            })
+          : Promise.resolve().then(() => {
+              sessionsRestricted.value = true
+              return { items: [] }
+            }),
         listAamAudit(auditFilter.value || undefined),
         typeof getAamMfaStatus === 'function' ? getAamMfaStatus().catch(() => null) : Promise.resolve(null),
       ])
@@ -122,21 +138,33 @@ export function useAamPortal() {
 
   async function handleEnrollMfa(): Promise<void> {
     try {
-      mfaEnrollData.value = await enrollAamMfa()
+      const payload = mfaStatus.value?.confirmed
+        ? { current_password: mfaResetPassword.value, current_otp: mfaRotateOtp.value.trim() }
+        : undefined
+      mfaEnrollData.value = await enrollAamMfa(payload)
       mfaCodeInput.value = ''
-      ui.notify('已生成 TOTP 密钥，请在认证器录入后输入 6 位验证码确认', 'info')
+      ui.notify(
+        mfaEnrollData.value.rotation_pending
+          ? '已生成待轮换新 TOTP 密钥（旧因子在新验证码通过前保持有效）'
+          : '已生成 TOTP 密钥，请在认证器录入后输入 6 位验证码确认',
+        'info',
+      )
     } catch (err) {
-      ui.notify((err as Error).message || '发起 MFA 绑定失败', 'error')
+      ui.notify((err as Error).message || '发起 MFA 绑定/轮换失败', 'error')
     }
   }
 
   async function handleVerifyMfa(): Promise<void> {
     try {
-      await verifyAamMfa(mfaCodeInput.value.trim())
+      const res = await verifyAamMfa(mfaCodeInput.value.trim())
       mfaEnrollData.value = null
       mfaCodeInput.value = ''
-      ui.notify('TOTP MFA 绑定已生效', 'success')
-      await loadAll()
+      mfaResetPassword.value = ''
+      mfaRotateOtp.value = ''
+      ui.notify(res.rotated ? 'TOTP MFA 轮换已生效，既有会话已吊销，请重新登录' : 'TOTP MFA 绑定已生效', 'success')
+      if (!res.rotated) {
+        await loadAll()
+      }
     } catch (err) {
       ui.notify((err as Error).message || 'MFA 验证码无效', 'error')
     }
@@ -194,10 +222,10 @@ export function useAamPortal() {
     }
   }
 
-  async function handleRevokeSession(sessionId: string): Promise<void> {
+  async function handleRevokeSession(sessionPk: number): Promise<void> {
     try {
-      await revokeAamSession(sessionId)
-      ui.notify(`会话 ${sessionId} 已强制下线`, 'success')
+      const res = await revokeAamSession(sessionPk)
+      ui.notify(`会话 ${res.session_ref || `SESS-${sessionPk}`} 已强制下线`, 'success')
       await loadAll()
     } catch (err) {
       ui.notify((err as Error).message || '强制下线失败', 'error')
@@ -231,9 +259,11 @@ export function useAamPortal() {
     mfaEnrollData,
     mfaCodeInput,
     mfaResetPassword,
+    mfaRotateOtp,
     auditVerifyResult,
     keys,
     sessions,
+    sessionsRestricted,
     audits,
     auditFilter,
     rotateConfirmOpen,

@@ -1,18 +1,12 @@
-"""REST API for change requests, CAB approvals, PVT closure and major incidents.
-
-Compatibility facade: the route and request/response contracts stay importable
-from this module while implementations live in responsibility-focused modules
-under :mod:`backend.itsm_hub.routes`.
-"""
+"""ITSM facade: shared GET mounts and the release-audit authoritative write mount."""
 from __future__ import annotations
-
-from fastapi import APIRouter
 
 from backend.aam_portal.models import AamDualControlChallenge
 from backend.core.database import get_db
 from backend.core.security import get_current_user, require_admin, require_operator, role_at_least
 from backend.core.time_utils import utc_iso_z, utc_now
 from backend.itsm_hub.models import ChangeApproval, ChangeRequest, InboxReadReceipt, MajorIncidentReport
+from backend.itsm_hub.mounts import authoritative_write_mount, readonly_mount
 from backend.itsm_hub.routes import change_center, changes, inbox, incidents
 from backend.itsm_hub.routes.change_center import (
     ApprovalStageIn,
@@ -100,11 +94,14 @@ from backend.release_audit.freeze import ChangeFreezeWindow
 from backend.services.audit_service import record_audit
 from backend.services.dual_control import DualControlError, verify_dual_control
 
-router = APIRouter(prefix="/itsm", tags=["ITSM 变更与重大故障"])
-router.include_router(changes.router)
-router.include_router(incidents.router)
-router.include_router(inbox.router)
-router.include_router(change_center.router)
+_route_modules = (changes.router, incidents.router, inbox.router, change_center.router)
+_mount_tags = ["ITSM 变更与重大故障"]
+
+# Other hosts mount shared GETs plus personal inbox receipts; release-audit also mounts authoritative writes.
+router = readonly_mount(_route_modules, prefix="/itsm", tags=_mount_tags)
+authoritative_write_router = authoritative_write_mount(
+    _route_modules, prefix="/itsm", tags=_mount_tags
+)
 
 __all__ = [
     "AamDualControlChallenge",
@@ -160,6 +157,7 @@ __all__ = [
     "_transition",
     "_validate_change_fields",
     "approve_change",
+    "authoritative_write_router",
     "configure_approval_stages",
     "close_incident_action",
     "close_incident_report",

@@ -1,4 +1,4 @@
-# AETHER-OPS production Caddyfile template for the 5 standalone subsystems.
+# AETHER-OPS production Caddyfile template for the 6 standalone subsystems.
 # Set SUBDOMAIN (apex domain) via render_standalone_prod.py; Caddy handles ACME HTTPS.
 
 {{SUBDOMAIN}} {
@@ -43,4 +43,12 @@ obs.{{SUBDOMAIN}} {
 		-Server
 	}
 	reverse_proxy 127.0.0.1:8185
+}
+
+itsm.{{SUBDOMAIN}} {
+	encode zstd gzip
+	header {
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8186
 }

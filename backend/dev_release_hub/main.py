@@ -1,6 +1,7 @@
 """Standalone FastAPI entrypoint for Application & R&D Delivery Hub (bank-dev-release-hub)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -10,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.api import (
     apps,
     auth,
+    cmdb,
     collaborations,
     metrics,
     paas,
@@ -60,7 +62,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        shutdown_pipeline_executor(wait=True)
+        await asyncio.to_thread(shutdown_pipeline_executor, wait=True)
 
 
 app = FastAPI(
@@ -95,6 +97,8 @@ for router in (
     metrics.router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
+
+app.include_router(readonly_router(cmdb.router), prefix=settings.API_PREFIX)
 
 # Cross-domain views are read-only mirrors. The authoritative writers remain in
 # release-audit (approvals) and obs (wiki/collaborations).

@@ -36,6 +36,8 @@ export interface TestGateRecord {
   uat_signoff: UatSignoffRecord
   release_allowed: boolean
   blockers: string[]
+  unwaived_findings?: string[]
+  waiver_ids?: string[]
   updated_at?: string | null
 }
 
@@ -85,6 +87,11 @@ interface BackendGateRecord {
 interface BackendEvaluateCheck {
   status?: string
   detail?: string
+  waiver_ids?: unknown[]
+  unwaived_findings?: unknown[]
+  unwaived_finding_ids?: unknown[]
+  finding_ids?: unknown[]
+  unwaived?: number
 }
 
 interface BackendEvaluateResult {
@@ -101,6 +108,7 @@ interface BackendUatSignoff {
   test_gate_id?: number | null
   application?: string
   version?: string
+  image_digest?: string
   business_owner?: string
   qa_owner?: string
   conclusion?: string
@@ -210,7 +218,62 @@ export function mapBackendUatSignoff(raw?: BackendUatSignoff | null): UatSignoff
   }
 }
 
-function buildBlockers(evalResult: BackendEvaluateResult): string[] {
+function extractStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((entry) => {
+      if (typeof entry === 'string') return entry.trim()
+      if (entry && typeof entry === 'object') {
+        const obj = entry as Record<string, unknown>
+        const id = obj.id ?? obj.vulnerability_id ?? obj.finding_id ?? obj.cve
+        return typeof id === 'string' ? id.trim() : ''
+      }
+      return ''
+    })
+    .filter(Boolean)
+}
+
+function collectCriticalFindings(
+  raw: BackendGateRecord,
+  evalResult?: BackendEvaluateResult | null,
+): {
+  unwaivedFindings: string[]
+  waiverIds: string[]
+} {
+  const critCheck = evalResult?.checks?.critical_vulnerabilities
+  const waiverIds = extractStringList(critCheck?.waiver_ids)
+  const fromEval = [
+    ...extractStringList(critCheck?.unwaived_findings),
+    ...extractStringList(critCheck?.unwaived_finding_ids),
+  ]
+  if (fromEval.length > 0) {
+    return { unwaivedFindings: Array.from(new Set(fromEval)), waiverIds }
+  }
+  const waiverSet = new Set(waiverIds)
+  const fromSummaries: string[] = []
+  for (const summary of [raw.sast_summary, raw.sca_summary, raw.image_scan_summary]) {
+    if (!summary || typeof summary !== 'object') continue
+    const findings = summary.findings
+    if (!Array.isArray(findings)) continue
+    for (const item of findings) {
+      if (typeof item === 'string' && item.trim() && !waiverSet.has(item.trim())) {
+        fromSummaries.push(item.trim())
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>
+        const sev = String(obj.severity || '')
+          .trim()
+          .toUpperCase()
+        const id = String(obj.id ?? obj.vulnerability_id ?? obj.finding_id ?? '').trim()
+        if (id && (!sev || sev === 'CRITICAL') && !waiverSet.has(id)) {
+          fromSummaries.push(id)
+        }
+      }
+    }
+  }
+  return { unwaivedFindings: Array.from(new Set(fromSummaries)), waiverIds }
+}
+
+function buildBlockers(evalResult: BackendEvaluateResult, unwaivedFindings: string[]): string[] {
   const checks = evalResult.checks || {}
   const failed = Array.isArray(evalResult.failed_checks)
     ? evalResult.failed_checks
@@ -226,6 +289,10 @@ function buildBlockers(evalResult: BackendEvaluateResult): string[] {
   return ordered.map((key) => {
     const label = CHECK_LABELS[key] || key
     const detail = (checks[key]?.detail || '').trim()
+    if (key === 'critical_vulnerabilities' && unwaivedFindings.length > 0 && !detail.includes(unwaivedFindings[0])) {
+      const suffix = `未豁免 finding：${unwaivedFindings.join(', ')}`
+      return detail ? `${label}：${detail}（${suffix}）` : `${label}：${suffix}`
+    }
     return detail ? `${label}：${detail}` : `${label}未通过或未配置`
   })
 }
@@ -239,8 +306,9 @@ export function mapBackendGate(
   const sastSummary = raw.sast_summary && typeof raw.sast_summary === 'object' ? raw.sast_summary : {}
   const sastTool = typeof sastSummary.tool === 'string' && sastSummary.tool.trim() ? sastSummary.tool.trim() : undefined
   const allowed = evalResult ? Boolean(evalResult.allowed) : false
+  const { unwaivedFindings, waiverIds } = collectCriticalFindings(raw, evalResult)
   const blockers = evalResult
-    ? buildBlockers(evalResult)
+    ? buildBlockers(evalResult, unwaivedFindings)
     : [evalFailedMessage || '未获取后端门禁评估结果，禁止放行生产']
   return {
     id: Number(raw.id),
@@ -259,6 +327,8 @@ export function mapBackendGate(
     uat_signoff: mapBackendUatSignoff(uatRow),
     release_allowed: allowed,
     blockers,
+    unwaived_findings: unwaivedFindings,
+    waiver_ids: waiverIds,
     updated_at: raw.updated_at ?? null,
   }
 }
@@ -284,14 +354,31 @@ export function mapBackendEnvReservation(raw: BackendEnvReservation): TestEnvRes
   }
 }
 
+function matchesExactGateUat(raw: BackendGateRecord, item: BackendUatSignoff): boolean {
+  if (item.valid === false) return false
+  const app = (raw.application || '').trim()
+  const ver = (raw.version || '').trim()
+  const digest = (raw.image_digest || '').trim()
+  if ((item.application || '').trim() !== app) return false
+  if (ver && (item.version || '').trim() !== ver) return false
+  if (item.test_gate_id !== undefined && item.test_gate_id !== null && Number(item.test_gate_id) !== Number(raw.id)) {
+    return false
+  }
+  // C2: never treat an empty or different image_digest UAT signoff as a wildcard match.
+  if (digest && (item.image_digest || '').trim() !== digest) return false
+  return true
+}
+
 async function hydrateGate(raw: BackendGateRecord): Promise<TestGateRecord> {
   const app = (raw.application || '').trim()
   const ver = (raw.version || '').trim()
+  const digest = (raw.image_digest || '').trim()
   if (!app) {
     return mapBackendGate(raw, null, null, '缺少应用标识，无法评估质量门禁')
   }
   const params = new URLSearchParams({ application: app })
   if (ver) params.set('version', ver)
+  if (digest) params.set('image_digest', digest)
   const [evalRes, uatRes] = await Promise.allSettled([
     api.get<{ result?: BackendEvaluateResult }>(`/qa/gates/evaluate?${params.toString()}`, { timeoutMs: 6000 }),
     api.get<{ items?: BackendUatSignoff[] }>(`/qa/uat-signoffs?${params.toString()}`, { timeoutMs: 6000 }),
@@ -305,7 +392,7 @@ async function hydrateGate(raw: BackendGateRecord): Promise<TestGateRecord> {
         ? '门禁评估接口返回为空，禁止放行生产'
         : undefined
   const uatItems = uatRes.status === 'fulfilled' && Array.isArray(uatRes.value?.items) ? uatRes.value.items : []
-  const validUat = uatItems.find((item) => item.valid !== false) ?? null
+  const validUat = uatItems.find((item) => matchesExactGateUat(raw, item)) ?? null
   return mapBackendGate(raw, evaluation, validUat, evalError)
 }
 

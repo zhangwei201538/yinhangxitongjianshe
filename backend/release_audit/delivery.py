@@ -139,7 +139,6 @@ def _advance_stages(row: ReleaseDeploymentRun) -> bool:
         )
     ended = elapsed_ms >= cursor_ms
     new_row_status = "success" if ended else "running"
-    new_finished = utc_iso_z(row.started_at + timedelta(milliseconds=cursor_ms)) if ended else None
     if row.status != new_row_status or row.finished_at != (
         row.started_at + timedelta(milliseconds=cursor_ms) if ended else None
     ):
@@ -167,6 +166,8 @@ def _deployment_dict(row: ReleaseDeploymentRun) -> dict[str, Any]:
         "pipeline_type": row.pipeline_type,
         "application": row.application,
         "release_date": row.release_date,
+        "version": row.version,
+        "image_digest": row.image_digest,
         "status": row.status,
         "stages": stages,
         "logs": _loads(row.logs_json, []),
@@ -421,7 +422,14 @@ class ReleaseDeliveryService:
 
     # ---------- Standard pipeline deployment ----------
     def deploy_pipeline(
-        self, pipeline_id: int, *, application: str, release_date: str, note: str = ""
+        self,
+        pipeline_id: int,
+        *,
+        application: str,
+        release_date: str,
+        version: str = "",
+        image_digest: str = "",
+        note: str = "",
     ) -> dict[str, Any]:
         app = _clean(application, "application", 128)
         date_value = validate_release_date(release_date, required=True)
@@ -440,7 +448,9 @@ class ReleaseDeliveryService:
                     raise ApprovalRequiredError(
                         "生产标准化流水线需要先完成投产文档审批；请在「投产文档审批」标签中提交并由管理员审批通过"
                     )
-                enforce_release_quality_gate(db, application=app)
+                enforce_release_quality_gate(
+                    db, application=app, requested_version=version, requested_image_digest=image_digest
+                )
             stages = _loads(pipeline.stages_json, [])
             normalized = [
                 {
@@ -476,6 +486,8 @@ class ReleaseDeliveryService:
                 pipeline_type=pipeline.pipeline_type,
                 application=app,
                 release_date=date_value,
+                version=version.strip(),
+                image_digest=image_digest.strip(),
                 status="running",
                 stages_json=json.dumps(normalized, ensure_ascii=False),
                 logs_json="[]",
@@ -527,6 +539,8 @@ class ReleaseDeliveryService:
         environment: str,
         asset_ids: list[int],
         hostnames: list[str],
+        version: str = "",
+        image_digest: str = "",
         note: str = "",
     ) -> dict[str, Any]:
         app = _clean(application, "application", 128)
@@ -542,7 +556,9 @@ class ReleaseDeliveryService:
                 approval = self._latest_approved(db, app, date_value)
                 if approval is None:
                     raise ApprovalRequiredError("生产批量机部署需要先完成投产文档审批；请先提交并审批通过投产文档")
-                enforce_release_quality_gate(db, application=app)
+                enforce_release_quality_gate(
+                    db, application=app, requested_version=version, requested_image_digest=image_digest
+                )
             hosts: list[dict[str, Any]] = []
             seen: set[str] = set()
             if clean_ids:
@@ -580,6 +596,8 @@ class ReleaseDeliveryService:
             run = ReleaseBatchDeployment(
                 application=app,
                 release_date=date_value,
+                version=version.strip(),
+                image_digest=image_digest.strip(),
                 environment=environment,
                 hosts_json=json.dumps([h["hostname"] for h in hosts], ensure_ascii=False),
                 results_json=json.dumps(hosts, ensure_ascii=False),

@@ -105,18 +105,20 @@ async function loadInbox(): Promise<void> {
   }
 }
 
-function markItemRead(item: InboxItem): void {
+async function markItemRead(item: InboxItem): Promise<void> {
   if (item.read) return
   readIds.value = new Set(readIds.value).add(item.id)
   item.read = true
   emitCounts()
-  void markInboxItemRead(item.id, currentUsername.value)
+  await markInboxItemRead(item.id, currentUsername.value)
 }
 
-function handleNavigate(item: InboxItem): void {
-  markItemRead(item)
+async function handleNavigate(item: InboxItem): Promise<void> {
+  const href = buildItemHref(item)
+  if (!href) return
+  await markItemRead(item)
   emit('close')
-  window.location.assign(buildItemHref(item))
+  window.location.assign(href)
 }
 
 function handleMobileAction(id: string): void {
@@ -126,8 +128,8 @@ function handleMobileAction(id: string): void {
   }
   const item = activeItem.value
   if (!item) return
-  if (id === 'mark-read') markItemRead(item)
-  if (id === 'handle') handleNavigate(item)
+  if (id === 'mark-read') void markItemRead(item)
+  if (id === 'handle') void handleNavigate(item)
 }
 
 function onKeydown(event: KeyboardEvent): void {

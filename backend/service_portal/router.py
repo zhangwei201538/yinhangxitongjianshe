@@ -31,9 +31,10 @@ from backend.service_portal.service import (
     transition_service_node,
     verify_request_audit_chain,
 )
+from backend.service_portal.services.requests import load_progress_nodes_by_request
 from backend.services.audit_service import record_audit
 
-router = APIRouter(prefix="/portal", tags=["自助服务门户 (D-36)"])
+router = APIRouter(prefix="/portal", tags=["自助服务门户"])
 
 
 def _client_ip(request: Request) -> str:
@@ -605,7 +606,13 @@ def list_service_requests(
     rows = (
         query.order_by(ServiceCatalogRequest.created_at.desc(), ServiceCatalogRequest.id.desc()).limit(limit).all()
     )
-    return {"items": [serialize_service_request(db, row) for row in rows], "total": total}
+    progress_by_request = load_progress_nodes_by_request(db, [int(row.id) for row in rows])
+    return {
+        "items": [
+            serialize_service_request(db, row, progress_nodes=progress_by_request[int(row.id)]) for row in rows
+        ],
+        "total": total,
+    }
 
 
 @router.get("/service-requests/{request_id}")

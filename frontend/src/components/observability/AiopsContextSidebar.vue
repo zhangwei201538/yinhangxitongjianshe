@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { fetchAiopsContext, type AiopsContextResponse } from '@/api/round3Subsystems'
+import { fetchAiopsContext, type AiopsContextResponse } from '@/api/aiops'
 
 const props = defineProps<{
   incidentId?: string | number | null

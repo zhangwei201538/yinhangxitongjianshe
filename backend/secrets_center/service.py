@@ -1,4 +1,4 @@
-"""Core service for the D-52 secrets ledger: CRUD, read-only verification, access events.
+"""Secrets-ledger core service: CRUD, read-only verification and access events.
 
 Design rules:
   * No function in this module reads, decrypts, copies or returns secret material. The only
@@ -382,6 +382,7 @@ def update_asset(
     client_ip: str = "127.0.0.1",
 ) -> SecretsAsset:
     asset = get_asset(db, asset_id)
+    previous_expires_at = asset.expires_at
     fields = set(payload.model_fields_set)
     for required_field in (
         "name",
@@ -508,6 +509,23 @@ def update_asset(
         asset.source_table_ref = payload.source_table_ref
     asset.public_cert_pem = public_pem
     asset.updated_at = now
+
+    if asset.expires_at != previous_expires_at or asset.status in INACTIVE_STATUSES:
+        from backend.services.alert_service import resolve_secret_expiry_events
+
+        if asset.status == SecretStatus.revoked.value:
+            reason = "秘密已吊销，关闭旧到期事件"
+        elif asset.status == SecretStatus.disabled.value:
+            reason = "秘密已禁用，关闭旧到期事件"
+        elif (
+            previous_expires_at is not None
+            and asset.expires_at is not None
+            and asset.expires_at > previous_expires_at
+        ):
+            reason = "秘密已延期，关闭旧到期事件"
+        else:
+            reason = "秘密到期时间已变更，关闭旧到期事件"
+        resolve_secret_expiry_events(db, asset.id, reason=reason, now=now)
 
     add_access_event(
         db,

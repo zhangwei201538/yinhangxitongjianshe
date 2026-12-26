@@ -15,6 +15,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -187,40 +188,77 @@ def backup_postgresql(
     overwrite: bool = False,
     pg_dump: str = "pg_dump",
 ) -> Path:
-    """Run ``pg_dump --format=custom`` without exposing the password in argv."""
+    """Dump to a private temporary file and atomically publish a valid archive."""
     parsed = make_url(source_url)
     if parsed.get_backend_name() != "postgresql":
         raise BackupError("不是 PostgreSQL 数据库 URL")
     destination = _prepare_destination(output_path, overwrite=overwrite)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+    )
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    os.chmod(temporary, 0o600)
     cmd = [
         pg_dump,
         "--format=custom",
         "--no-owner",
         "--no-privileges",
         "--file",
-        str(destination),
+        str(temporary),
         "--dbname",
         _postgres_conn_url(parsed),
     ]
     try:
-        subprocess.run(
-            cmd,
-            env=_pg_env(parsed),
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
-    except FileNotFoundError as exc:
-        raise BackupError("找不到 pg_dump 可执行文件") from exc
-    except subprocess.CalledProcessError as exc:
-        detail = redact_sensitive_text((exc.stderr or "").strip())[:500]
-        raise BackupError(f"pg_dump 失败 (exit={exc.returncode}): {detail}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise BackupError("pg_dump 超时") from exc
-    if not destination.is_file() or destination.stat().st_size == 0:
-        raise BackupError("pg_dump 未生成有效备份文件")
+        try:
+            subprocess.run(
+                cmd,
+                env=_pg_env(parsed),
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=3600,
+            )
+        except FileNotFoundError as exc:
+            raise BackupError("找不到 pg_dump 可执行文件") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = redact_sensitive_text((exc.stderr or "").strip())[:500]
+            raise BackupError(f"pg_dump 失败 (exit={exc.returncode}): {detail}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise BackupError("pg_dump 超时") from exc
+        if not temporary.is_file() or temporary.stat().st_size <= 5:
+            raise BackupError("pg_dump 未生成有效备份文件")
+        with temporary.open("rb") as handle:
+            if handle.read(5) != b"PGDMP":
+                raise BackupError("pg_dump 输出缺少 PostgreSQL custom-format PGDMP 头")
+        os.replace(temporary, destination)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
     return destination
+
+
+def _postgres_identity(url: str) -> tuple[str, str]:
+    """Return the actual PostgreSQL cluster and database, never a DNS alias."""
+    engine = create_engine(url)
+    try:
+        with engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT system_identifier::text, current_database() FROM pg_control_system()")
+            ).one()
+        return str(row[0]), str(row[1])
+    except Exception as exc:
+        raise BackupError(f"无法核验 PostgreSQL 实际实例身份: {type(exc).__name__}") from exc
+    finally:
+        engine.dispose()
+
+
+def _assert_distinct_postgres_targets(source_url: str, verify_url: str) -> None:
+    """Fail closed before dump/restore if both URLs resolve to the same database."""
+    if _postgres_identity(source_url) == _postgres_identity(verify_url):
+        raise BackupError("--verify-url 不得指向源数据库，请使用独立的临时恢复库")
 
 
 def restore_postgresql(
@@ -311,6 +349,7 @@ def backup_database(
                 and (verify_parsed.database or "") == (parsed.database or "")
             ):
                 raise BackupError("--verify-url 不得指向源数据库，请使用独立的临时恢复库")
+            _assert_distinct_postgres_targets(source, verify_url)
         destination = backup_postgresql(source, output_path, overwrite=overwrite, pg_dump=pg_dump)
         result = {
             "ok": True,

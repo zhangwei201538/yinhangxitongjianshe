@@ -202,8 +202,8 @@ describe('A-13 / A-22 MyInboxDrawer & backend inbox DTO adapter', () => {
     expect(res.unread_count).toBe(3)
     expect(res.items[0]).toMatchObject({
       category: 'approval',
-      subsystem: 'release-audit',
-      target_path: '/?tab=itsm&cr=CR-2026-0042',
+      subsystem: 'itsm',
+      target_path: '/?tab=changes&cr=CR-2026-0042',
       resource_id: '42',
       priority: 'P1',
       read: false,
@@ -219,7 +219,7 @@ describe('A-13 / A-22 MyInboxDrawer & backend inbox DTO adapter', () => {
     expect(res.items[2]).toMatchObject({
       category: 'incident',
       subsystem: 'obs',
-      target_path: '/?tab=alerts',
+      target_path: '/?tab=monitor-collab&view=alerts&alert=7',
       resource_id: '7',
       priority: 'P2',
       read: false,
@@ -288,10 +288,12 @@ describe('A-13 / A-22 MyInboxDrawer & backend inbox DTO adapter', () => {
     expect(wrapper.get('[data-testid="inbox-tab-dual_control"]').text()).toContain('1')
     expect(wrapper.get('[data-testid="inbox-tab-incident"]').text()).toContain('1')
 
+    vi.spyOn(api, 'post').mockResolvedValueOnce({ item_id: 'dual-control:9', read: true })
     await wrapper.get('[data-testid="inbox-tab-dual_control"]').trigger('click')
     expect(wrapper.findAll('.inbox-item')).toHaveLength(1)
     expect(wrapper.text()).toContain('双人复核')
     await wrapper.get('[data-testid="inbox-jump-dual-control:9"]').trigger('click')
+    await flushPromises()
     expect(assignSpy).toHaveBeenCalledWith('http://aam.localhost:8181/?tab=access')
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(wrapper.find('[data-testid="mobile-action-bar"]').exists()).toBe(true)

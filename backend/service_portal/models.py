@@ -1,4 +1,4 @@
-"""ORM models for the self-service IT operations portal (D-36)."""
+"""ORM models for the self-service IT operations portal."""
 
 from __future__ import annotations
 

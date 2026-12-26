@@ -138,7 +138,7 @@ def enforce_max_concurrent_sessions(
             client_id=oldest.client_id,
             ip_address=ip_address,
             status="success",
-            detail=f"达到并发会话上限({limit})，自动撤销最旧会话 {oldest.session_id}",
+            detail=f"达到并发会话上限({limit})，自动撤销最旧会话 SESS-{oldest.id}",
         )
         revoked_count += 1
     return revoked_count
@@ -161,3 +161,151 @@ def verify_client_credentials(client: AamOidcClient, client_secret: Optional[str
     if not client_secret:
         return False
     return verify_password(client_secret, client.client_secret_hash)
+
+
+def revoke_user_aam_sessions(
+    db: Session,
+    username: str,
+    *,
+    reason: str,
+    actor: str = "system",
+    ip_address: str = "127.0.0.1",
+    exclude_session_id: Optional[str] = None,
+) -> int:
+    """Revoke all active AAM SSO and OIDC sessions for `username`."""
+    q = db.query(AamSession).filter(AamSession.username == username, AamSession.status == "active")
+    if exclude_session_id:
+        q = q.filter(AamSession.session_id != exclude_session_id)
+    rows = q.all()
+    if not rows:
+        return 0
+    now = utc_now()
+    for sess in rows:
+        sess.status = "revoked"
+        sess.revoked_at = now
+        sess.revoked_by = f"security:{reason}"
+    record_aam_audit(
+        db,
+        event_type="USER_SESSIONS_REVOKED",
+        actor=actor,
+        subject=username,
+        client_id="aam-portal",
+        ip_address=ip_address,
+        status="success",
+        detail=f"因 {reason} 吊销用户 {username} 的 {len(rows)} 个活跃 AAM 会话",
+    )
+    db.flush()
+    return len(rows)
+
+
+def validate_active_aam_session(
+    db: Session,
+    sess: Optional[AamSession],
+    *,
+    expected_role: Optional[str] = None,
+    expected_triad_role: Optional[str] = None,
+    expected_token_version: Optional[int] = None,
+    policy: Optional[AamPolicyConfig] = None,
+    now: Optional[Any] = None,
+) -> Optional[Any]:
+    """Fail-closed validation of an AAM session against live User state and token_version.
+
+    Returns the active ``User`` row when valid, or ``None`` (revoking stale sessions on
+    idle timeout, legacy NULL epoch, inactive account, token_version bump, or role change).
+    """
+    from backend.aam_portal.governance import get_user_identity_claims
+    from backend.models.models import User
+
+    if sess is None or sess.status != "active":
+        return None
+    ref_now = now or utc_now()
+    if sess.expires_at is None or sess.expires_at < ref_now:
+        return None
+
+    pol = policy if policy is not None else get_default_policy(db)
+    if is_session_idle_expired(sess, pol, now=ref_now):
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "policy:idle_lock"
+        db.flush()
+        return None
+
+    # Pre-v35 legacy rows without a recorded user_token_version must fail closed.
+    if sess.user_token_version is None:
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:legacy_session_expired"
+        db.flush()
+        return None
+
+    user = db.query(User).filter(User.username == sess.username).first()
+    if user is None or not user.is_active:
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:account_inactive"
+        db.flush()
+        return None
+
+    # Fail-closed check for expired third-party access contracts.
+    from backend.aam_portal.models import AamThirdPartyAccess
+
+    expired_tp = (
+        db.query(AamThirdPartyAccess)
+        .filter(
+            AamThirdPartyAccess.username == user.username,
+            AamThirdPartyAccess.status == "active",
+            AamThirdPartyAccess.contract_expires_at <= ref_now,
+        )
+        .all()
+    )
+    if expired_tp:
+        for grant in expired_tp:
+            grant.status = "expired"
+            grant.auto_revoked_at = ref_now
+            grant.revoked_by = "policy:contract_expiry"
+            grant.revoke_reason = "合同到期自动撤权"
+        user.is_active = False
+        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:third_party_contract_expired"
+        db.flush()
+        return None
+
+    current_tv = int(getattr(user, "token_version", 0) or 0)
+    if int(sess.user_token_version) != current_tv:
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:token_version_changed"
+        db.flush()
+        return None
+    if expected_token_version is not None and int(expected_token_version) != current_tv:
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:token_version_changed"
+        db.flush()
+        return None
+
+    current_role = (user.role or "").strip().lower()
+    if (sess.role or "").strip().lower() != current_role:
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:role_changed"
+        db.flush()
+        return None
+    if expected_role is not None and (expected_role or "").strip().lower() != current_role:
+        sess.status = "revoked"
+        sess.revoked_at = ref_now
+        sess.revoked_by = "security:role_changed"
+        db.flush()
+        return None
+    if expected_triad_role is not None:
+        current_triad = get_user_identity_claims(db, user.username, user.role)["triad_role"]
+        if (expected_triad_role or "").strip().lower() != (current_triad or "").strip().lower():
+            sess.status = "revoked"
+            sess.revoked_at = ref_now
+            sess.revoked_by = "security:triad_role_changed"
+            db.flush()
+            return None
+
+    return user

@@ -4,7 +4,9 @@ import uuid
 
 from fastapi.testclient import TestClient
 
+from backend.core.database import SessionLocal
 from backend.main import app
+from backend.models.bank_platform import Application
 
 
 def _login(client: TestClient, username: str = "admin", password: str = "admin123") -> dict:
@@ -36,6 +38,16 @@ def _wait_run(client: TestClient, headers: dict, path: str, timeout: float = 5.0
             return run
         time.sleep(0.25)
     raise AssertionError(f"deployment did not finish in {timeout}s: {run}")
+
+
+def _register_general_application(code: str) -> None:
+    db = SessionLocal()
+    try:
+        if db.query(Application).filter(Application.code == code).first() is None:
+            db.add(Application(code=code, name=code, tier="C"))
+            db.commit()
+    finally:
+        db.close()
 
 
 def test_cmc_variables_are_scoped_by_application_and_release_date():
@@ -205,14 +217,23 @@ def test_mock_test_pipeline_manual_deploy_and_production_requires_approval():
         assert reviewed.status_code == 200, reviewed.text
         assert reviewed.json()["item"]["status"] == "approved"
 
+        _register_general_application(application)
+        version = "2026.12.9"
+        image_digest = "sha256:" + "a" * 64
         prod_run = client.post(
             f"/api/v1/release-audit/standard-pipelines/{prod_pipeline['id']}/deploy",
             headers=admin,
-            json={"application": application, "release_date": release_date},
+            json={
+                "application": application,
+                "release_date": release_date,
+                "version": version,
+                "image_digest": image_digest,
+            },
         )
         assert prod_run.status_code == 200, prod_run.text
         run = prod_run.json()["run"]
         assert run["approval_id"] == approval_id
+        assert run["version"] == version and run["image_digest"] == image_digest
         assert run["stages"][0]["name"] == "投产审批"
         assert run["stages"][0]["status"] == "success"
         finished = _wait_run(client, admin, f"/api/v1/release-audit/deployment-runs/{run['id']}")

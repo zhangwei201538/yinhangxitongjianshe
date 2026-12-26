@@ -1,4 +1,5 @@
 """Tests for Antigravity subsystems: bank-aam-portal (OIDC/PKCE), bank-dev-release-hub, bank-release-audit, and SoD audit."""
+
 from __future__ import annotations
 
 import secrets
@@ -35,7 +36,7 @@ def _create_user_and_login(
             "role": role,
         },
     )
-    assert resp.status_code in (200, 201), resp.text
+    assert resp.status_code == 200, resp.text
     uid = resp.json()["id"]
     return uid, _login_headers(client, username, pw)
 
@@ -44,12 +45,15 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
     # The `auto_approve` shortcut is a dev/test hook that is off by default.
     monkeypatch.setattr(settings, "AAM_DEV_AUTO_APPROVE", True)
     test_secret = "dev-hub-test-secret-xyz"
-    with TestClient(aam_app) as client:
+    client_id = "aam-dev-test-client"
+    with TestClient(aam_app, client=("127.0.0.1", 50000)) as client:
         admin_headers = _login_headers(client, "admin", "admin123")
+        oidc_username = "oidc-operator"
+        _create_user_and_login(client, admin_headers, oidc_username, role="operator")
         reg = client.post(
             "/api/v1/aam/clients",
             json={
-                "client_id": "bank-dev-release-hub",
+                "client_id": client_id,
                 "client_name": "应用与研发交付中心",
                 "app_code": "DEV-HUB",
                 "client_secret": test_secret,
@@ -58,15 +62,14 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
             },
             headers=admin_headers,
         )
-        assert reg.status_code in (201, 409)
-        if reg.status_code == 409:
-            rot = client.put(
-                "/api/v1/aam/clients/bank-dev-release-hub",
-                json={"rotate_secret": True},
-                headers=admin_headers,
-            )
-            assert rot.status_code == 200
-            test_secret = rot.json()["client_secret"]
+        assert reg.status_code == 201, reg.text
+        rot = client.put(
+            f"/api/v1/aam/clients/{client_id}",
+            json={"rotate_secret": True},
+            headers=admin_headers,
+        )
+        assert rot.status_code == 200, rot.text
+        test_secret = rot.json()["client_secret"]
 
         # 1. Discovery & JWKS
         disc = client.get("/.well-known/openid-configuration")
@@ -86,7 +89,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
             "/oauth/authorize",
             params={
                 "response_type": "code",
-                "client_id": "bank-dev-release-hub",
+                "client_id": client_id,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
                 "auto_approve": "true",
             },
@@ -102,14 +105,14 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
             "/oauth/authorize",
             params={
                 "response_type": "code",
-                "client_id": "bank-dev-release-hub",
+                "client_id": client_id,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
                 "scope": "openid profile email roles",
                 "state": "st-123",
                 "nonce": "nn-456",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-                "username": "chenyu.cs",
+                "username": oidc_username,
                 "role": "operator",
                 "auto_approve": "true",
             },
@@ -128,7 +131,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
-                "client_id": "bank-dev-release-hub",
+                "client_id": client_id,
                 "client_secret": test_secret,
                 "code_verifier": "wrong-verifier",
             },
@@ -143,7 +146,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
-                "client_id": "bank-dev-release-hub",
+                "client_id": client_id,
                 "client_secret": test_secret,
                 "code_verifier": verifier,
             },
@@ -160,7 +163,7 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": "http://localhost:8000/api/v1/auth/aam/callback",
-                "client_id": "bank-dev-release-hub",
+                "client_id": client_id,
                 "client_secret": test_secret,
                 "code_verifier": verifier,
             },
@@ -171,16 +174,16 @@ def test_aam_oidc_discovery_jwks_pkce_and_session_revoke(monkeypatch):
         # 7. UserInfo succeeds with active session
         ui_resp = client.get("/oauth/userinfo", headers={"Authorization": f"Bearer {access_token}"})
         assert ui_resp.status_code == 200
-        assert ui_resp.json()["preferred_username"] == "chenyu.cs"
+        assert ui_resp.json()["preferred_username"] == oidc_username
 
         # 8. Admin revokes session -> UserInfo immediately returns 401 session_revoked
         admin_headers = _login_headers(client, "admin", "admin123")
         sessions_resp = client.get("/api/v1/aam/sessions", headers=admin_headers)
         assert sessions_resp.status_code == 200
         target_sid = next(
-            s["session_id"]
+            s["id"]
             for s in sessions_resp.json()["items"]
-            if s["username"] == "chenyu.cs" and s["status"] == "active"
+            if s["username"] == oidc_username and s["status"] == "active"
         )
         rev_resp = client.post(f"/api/v1/aam/sessions/{target_sid}/revoke", headers=admin_headers)
         assert rev_resp.status_code == 200
@@ -304,7 +307,7 @@ def test_sod_three_power_separation_and_immutable_block_audit():
         headers=dev_headers,
         json={"version_ref": "v1.0.0", "target_env": "prod", "change_doc": "APP_ENV=prod"},
     )
-    assert run_resp.status_code in (200, 201), run_resp.text
+    assert run_resp.status_code == 201, run_resp.text
     run_id = run_resp.json()["id"]
 
     # Dev attempting QA signoff -> 403 SoD block + SOD_GATE audit log!
@@ -325,26 +328,38 @@ def test_aam_management_write_endpoints_require_admin_and_reject_operator():
         suffix = secrets.token_hex(3)
         _, op_headers = _create_user_and_login(client, admin_headers, f"aam_op_{suffix}", role="operator")
 
-        # Operator can still read AAM GET endpoints
+        # Operator can read non-session AAM GET endpoints; session administration requires auditor.
         for get_path in (
             "/api/v1/aam/overview",
             "/api/v1/aam/clients",
             "/api/v1/aam/rbac",
             "/api/v1/aam/policies",
             "/api/v1/aam/keys",
-            "/api/v1/aam/sessions",
             "/api/v1/aam/audit",
         ):
             r = client.get(get_path, headers=op_headers)
             assert r.status_code == 200, f"GET {get_path} failed for operator: {r.text}"
+        assert client.get("/api/v1/aam/sessions", headers=op_headers).status_code == 403
+
+        target_client_id = f"rbac-target-{suffix}"
+        created_target = client.post(
+            "/api/v1/aam/clients",
+            headers=admin_headers,
+            json={
+                "client_id": target_client_id,
+                "client_name": "RBAC fixture",
+                "app_code": "RBAC-FIXTURE",
+                "client_secret": "fixture-secret-123",
+                "redirect_uris": ["http://localhost:8000/cb"],
+            },
+        )
+        assert created_target.status_code == 201, created_target.text
 
         # Snapshot baseline state before operator write attempts
         clients_before = client.get("/api/v1/aam/clients", headers=admin_headers).json()["items"]
         keys_before = client.get("/api/v1/aam/keys", headers=admin_headers).json()["items"]
         rbac_before = client.get("/api/v1/aam/rbac", headers=admin_headers).json()["items"]
         policy_before = client.get("/api/v1/aam/policies", headers=admin_headers).json()
-        target_client_id = clients_before[0]["client_id"]
-
         # Issue a test session as admin so we have an active session_id to test revoke denial
         issued = client.post(
             "/api/v1/aam/tokens/test-issue",
@@ -352,62 +367,83 @@ def test_aam_management_write_endpoints_require_admin_and_reject_operator():
             json={"client_id": target_client_id, "username": f"probe_{suffix}", "role": "operator", "ttl_minutes": 10},
         )
         assert issued.status_code == 200, issued.text
-        session_id = issued.json()["session_id"]
+        session_pk = issued.json()["id"]
 
         # Every AAM management write endpoint must return 403 for operator
-        assert client.post(
-            "/api/v1/aam/clients",
-            headers=op_headers,
-            json={
-                "client_id": f"unauth-client-{suffix}",
-                "client_name": "Unauthorized Client",
-                "app_code": "UNAUTH",
-                "redirect_uris": ["http://localhost:8000/cb"],
-            },
-        ).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/aam/clients",
+                headers=op_headers,
+                json={
+                    "client_id": f"unauth-client-{suffix}",
+                    "client_name": "Unauthorized Client",
+                    "app_code": "UNAUTH",
+                    "redirect_uris": ["http://localhost:8000/cb"],
+                },
+            ).status_code
+            == 403
+        )
 
-        assert client.put(
-            f"/api/v1/aam/clients/{target_client_id}",
-            headers=op_headers,
-            json={"client_name": "Hacked Name"},
-        ).status_code == 403
+        assert (
+            client.put(
+                f"/api/v1/aam/clients/{target_client_id}",
+                headers=op_headers,
+                json={"client_name": "Hacked Name"},
+            ).status_code
+            == 403
+        )
 
-        assert client.delete(
-            f"/api/v1/aam/clients/{target_client_id}",
-            headers=op_headers,
-        ).status_code == 403
+        assert (
+            client.delete(
+                f"/api/v1/aam/clients/{target_client_id}",
+                headers=op_headers,
+            ).status_code
+            == 403
+        )
 
-        assert client.put(
-            "/api/v1/aam/rbac",
-            headers=op_headers,
-            json={"items": rbac_before},
-        ).status_code == 403
+        assert (
+            client.put(
+                "/api/v1/aam/rbac",
+                headers=op_headers,
+                json={"items": rbac_before},
+            ).status_code
+            == 403
+        )
 
-        assert client.put(
-            "/api/v1/aam/policies",
-            headers=op_headers,
-            json={
-                "mfa_required": False,
-                "mfa_methods": ["totp"],
-                "pkce_s256_required": False,
-                "session_timeout_minutes": 999,
-                "idle_lock_minutes": 60,
-                "max_concurrent_sessions": 10,
-                "password_rotation_days": 180,
-            },
-        ).status_code == 403
+        assert (
+            client.put(
+                "/api/v1/aam/policies",
+                headers=op_headers,
+                json={
+                    "mfa_required": False,
+                    "mfa_methods": ["totp"],
+                    "pkce_s256_required": False,
+                    "session_timeout_minutes": 999,
+                    "idle_lock_minutes": 60,
+                    "max_concurrent_sessions": 10,
+                    "password_rotation_days": 180,
+                },
+            ).status_code
+            == 403
+        )
 
         assert client.post("/api/v1/aam/keys/rotate", headers=op_headers).status_code == 403
-        assert client.post(f"/api/v1/aam/sessions/{session_id}/revoke", headers=op_headers).status_code == 403
-        assert client.post(
-            "/api/v1/aam/tokens/test-issue",
-            headers=op_headers,
-            json={"client_id": target_client_id, "username": "evil", "role": "admin", "ttl_minutes": 15},
-        ).status_code == 403
-        assert client.post(
-            f"/api/v1/aam/tokens/revoke?session_id={session_id}",
-            headers=op_headers,
-        ).status_code == 403
+        assert client.post(f"/api/v1/aam/sessions/{session_pk}/revoke", headers=op_headers).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/aam/tokens/test-issue",
+                headers=op_headers,
+                json={"client_id": target_client_id, "username": "evil", "role": "admin", "ttl_minutes": 15},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/v1/aam/tokens/revoke?id={session_pk}",
+                headers=op_headers,
+            ).status_code
+            == 403
+        )
 
         # Verify state is completely unchanged after rejected operator writes
         clients_after = client.get("/api/v1/aam/clients", headers=admin_headers).json()["items"]
@@ -424,4 +460,4 @@ def test_aam_management_write_endpoints_require_admin_and_reject_operator():
         assert policy_after["session_timeout_minutes"] == policy_before["session_timeout_minutes"]
 
         # Admin can still revoke the session
-        assert client.post(f"/api/v1/aam/sessions/{session_id}/revoke", headers=admin_headers).status_code == 200
+        assert client.post(f"/api/v1/aam/sessions/{session_pk}/revoke", headers=admin_headers).status_code == 200

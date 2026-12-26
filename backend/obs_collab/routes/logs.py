@@ -6,7 +6,7 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_
+from sqlalchemy import or_ as or_  # Re-exported by the legacy obs router facade.
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
@@ -19,7 +19,8 @@ from backend.models.obs_collab import (
 )
 from backend.obs_collab.routes.common import LOG_LEVELS, _check_finite
 from backend.obs_collab.routes.schemas import LogIngest, SpanIngest
-from backend.obs_collab.routes.serializers import _serialize_log, _serialize_span
+from backend.obs_collab.routes.serializers import _serialize_span
+from backend.services.log_federation import project_collab_log, search_federated_logs
 
 router = APIRouter()
 
@@ -31,26 +32,29 @@ router = APIRouter()
 
 @router.get("/logs")
 def search_logs(
+    hostname: Optional[str] = Query(None),
     service: Optional[str] = Query(None),
     level: Optional[str] = Query(None),
     keyword: Optional[str] = Query(None),
     trace_id: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ):
-    query = db.query(ObsLogEntry)
-    if service and service != "all":
-        query = query.filter(ObsLogEntry.service == service)
-    if level and level.upper() != "ALL":
-        query = query.filter(ObsLogEntry.level == level.upper())
-    if keyword and keyword.strip():
-        like = f"%{keyword.strip()}%"
-        query = query.filter(or_(ObsLogEntry.message.ilike(like), ObsLogEntry.trace_id.ilike(like)))
-    if trace_id:
-        query = query.filter(ObsLogEntry.trace_id == trace_id)
-    rows = query.order_by(ObsLogEntry.ts.desc(), ObsLogEntry.id.desc()).limit(limit).all()
-    return [_serialize_log(r) for r in rows]
+    try:
+        return search_federated_logs(
+            db,
+            hostname=hostname,
+            service=service,
+            level=level,
+            keyword=keyword,
+            trace_id=trace_id,
+            source=source,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/logs", status_code=status.HTTP_201_CREATED)
@@ -73,7 +77,7 @@ def ingest_log(
     db.add(row)
     db.commit()
     db.refresh(row)
-    return _serialize_log(row)
+    return project_collab_log(row)
 
 
 @router.post("/traces/spans", status_code=status.HTTP_201_CREATED)

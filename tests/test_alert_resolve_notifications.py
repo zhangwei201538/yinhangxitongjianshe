@@ -126,7 +126,7 @@ def alert_fixture():
         rule = _make_rule(db, name=_unique("resolve-rule"), group=group, channel_ids=[channel.id])
         yield db, asset, channel, rule, marker
     finally:
-        db.query(AlertEvent).filter(AlertEvent.rule_name.like("resolve-rule-%")).delete(
+        db.query(AlertEvent).filter(AlertEvent.rule_id == rule.id).delete(
             synchronize_session=False
         )
         db.query(AlertRule).filter(AlertRule.name.like("resolve-rule-%")).delete(

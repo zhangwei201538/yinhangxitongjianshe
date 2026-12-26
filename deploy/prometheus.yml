@@ -15,7 +15,7 @@ scrape_configs:
       # Written at container start from OPS_METRICS_TOKEN by prometheus-entrypoint.sh.
       credentials_file: /tmp/metrics_token
     static_configs:
-      # D-58: production renders retire the deprecated monolith, so only the five
+      # D-58/D-89: production renders retire the deprecated monolith, so only the six
       # authoritative subsystem hosts are scraped. Every host serves the shared
       # token-gated /metrics exporter (including platform/selfcheck samples).
       - targets:
@@ -24,3 +24,4 @@ scrape_configs:
           - 'release-audit:8000'
           - 'infra-ops:8000'
           - 'obs-collab:8000'
+          - 'itsm-hub:8000'

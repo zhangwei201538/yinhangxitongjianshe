@@ -30,13 +30,18 @@ describe('A-28 shift handover, topology impact, AIOps, and FinOps panels', () =>
     vi.spyOn(api, 'get').mockResolvedValueOnce({
       items: [
         {
-          id: 'h1',
-          shift_name: '晚班交接',
-          outgoing_user: 'sre0',
-          incoming_user: 'sre1',
-          summary: '关注支付网关延迟',
-          open_alerts_count: 2,
-          active_changes_count: 1,
+          id: 1,
+          handover_no: 'HO-20261220-001',
+          shift_date: '2026-12-20',
+          outgoing_operator: 'sre0',
+          incoming_operator: 'sre1',
+          notes: '关注支付网关延迟',
+          counts: { unresolved_alerts: 2, open_incidents: 0, in_progress_changes: 1, total: 3 },
+          summary: {
+            unresolved_alerts: { count: 2, items: [] },
+            open_incidents: { count: 0, items: [] },
+            in_progress_changes: { count: 1, items: [] },
+          },
           status: 'pending_ack',
           created_at: '2026-12-20T00:00:00Z',
         },
@@ -45,7 +50,7 @@ describe('A-28 shift handover, topology impact, AIOps, and FinOps panels', () =>
     const wrapper = mount(ShiftHandoverPanel, { global: { plugins: [pinia] } })
     await flushPromises()
     expect(wrapper.text()).toContain('关注支付网关延迟')
-    expect(wrapper.text()).toContain('一键签收')
+    expect(wrapper.text()).toContain('确认签收')
   })
 
   it('shows unavailable fallback for TopologyImpactPanel when API returns 404', async () => {
@@ -183,7 +188,7 @@ describe('A-28 shift handover, topology impact, AIOps, and FinOps panels', () =>
   })
 
   it('renders FinOps unavailable state cleanly when backend is not mounted', async () => {
-    vi.spyOn(api, 'get').mockRejectedValueOnce(new ApiError('Not Found', 404))
+    vi.spyOn(api, 'get').mockRejectedValue(new ApiError('Not Found', 404))
     const wrapper = mount(FinOpsDashboardPanel, { global: { stubs: { ChartPanel: true } } })
     await flushPromises()
     expect(wrapper.text()).toContain('未配置 / 待采集')

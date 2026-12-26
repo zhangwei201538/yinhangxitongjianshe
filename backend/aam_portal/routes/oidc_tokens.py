@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from backend.aam_portal import sso
@@ -19,9 +20,9 @@ from backend.aam_portal.service import (
     enforce_max_concurrent_sessions,
     get_active_signing_key,
     get_default_policy,
-    is_session_idle_expired,
     record_aam_audit,
     sign_rs256_jwt,
+    validate_active_aam_session,
     verify_client_credentials,
     verify_pkce_s256,
     verify_rs256_jwt,
@@ -29,6 +30,7 @@ from backend.aam_portal.service import (
 from backend.core.database import get_db
 from backend.core.state_store import get_state_store
 from backend.core.time_utils import utc_now
+from backend.models.models import User
 
 router = APIRouter()
 
@@ -152,6 +154,40 @@ def logout_endpoint(
     return response
 
 
+def _claim_auth_code_atomically(db: Session, auth_code_id: int, client_id: str, now) -> bool:
+    """Atomically claim an unconsumed authorization code via conditional SQL UPDATE.
+
+    PostgreSQL serializes concurrent updates on the matching row via row-level locking;
+    SQLite may raise OperationalError on read-to-write lock upgrade, which we resolve by
+    rolling back (releasing the shared read lock) and re-checking consumed state.
+    """
+    for attempt in range(6):
+        try:
+            updated = (
+                db.query(AamAuthCode)
+                .filter(
+                    AamAuthCode.id == auth_code_id,
+                    AamAuthCode.client_id == client_id,
+                    AamAuthCode.consumed.is_(False),
+                    AamAuthCode.expires_at >= now,
+                )
+                .update({AamAuthCode.consumed: True}, synchronize_session=False)
+            )
+            if updated == 1:
+                return True
+            db.rollback()
+            return False
+        except OperationalError:
+            db.rollback()
+            row = db.query(AamAuthCode).filter(AamAuthCode.id == auth_code_id).first()
+            if row is None or row.consumed or row.expires_at < now:
+                return False
+            if attempt == 5:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+    return False
+
+
 @router.post("/oauth/token")
 def token_endpoint(
     request: Request,
@@ -180,12 +216,16 @@ def token_endpoint(
 
     if not code:
         raise HTTPException(status_code=400, detail="missing_code")
+    if not redirect_uri or not redirect_uri.strip():
+        raise HTTPException(status_code=400, detail="missing_redirect_uri")
+
     auth_code = db.query(AamAuthCode).filter(AamAuthCode.code == code).first()
     if auth_code is None or auth_code.consumed or auth_code.client_id != client.client_id:
         raise HTTPException(status_code=400, detail="invalid_grant")
-    if auth_code.expires_at < utc_now():
+    now = utc_now()
+    if auth_code.expires_at < now:
         raise HTTPException(status_code=400, detail="expired_code")
-    if redirect_uri and auth_code.redirect_uri != redirect_uri:
+    if auth_code.redirect_uri != redirect_uri:
         raise HTTPException(status_code=400, detail="redirect_uri_mismatch")
 
     if auth_code.code_challenge:
@@ -205,35 +245,61 @@ def token_endpoint(
             db.commit()
             raise HTTPException(status_code=400, detail="invalid_pkce_verifier")
 
-    auth_code.consumed = True
+    # Capture immutable code attributes before atomic claim (which may rollback/retry on SQLite contention).
+    auth_code_id = auth_code.id
+    auth_username = auth_code.username
+    auth_role = auth_code.role
+    auth_subject = auth_code.subject
+    auth_email = auth_code.email
+    auth_scope = auth_code.scope
+    auth_nonce = auth_code.nonce
+    mfa_verified = bool(auth_code.mfa_verified)
+    client_id_str = client.client_id
+    client_ttl = max(5, int(client.token_ttl_minutes or 30))
+
+    user = db.query(User).filter(User.username == auth_username).first()
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=400, detail="invalid_grant")
+    if (auth_role or "").strip().lower() != (user.role or "").strip().lower():
+        raise HTTPException(status_code=400, detail="invalid_grant")
+
+    if not _claim_auth_code_atomically(db, auth_code_id, client_id_str, now):
+        raise HTTPException(status_code=400, detail="invalid_grant")
+
+    # Reload active user inside the winning transaction after the atomic claim.
+    user = db.query(User).filter(User.username == auth_username).first()
+    if user is None or not user.is_active:
+        db.commit()
+        raise HTTPException(status_code=400, detail="invalid_grant")
+    current_tv = int(getattr(user, "token_version", 0) or 0)
+
     enforce_max_concurrent_sessions(
         db,
-        auth_code.username,
-        client_id=client.client_id,
-        actor=auth_code.username,
+        user.username,
+        client_id=client_id_str,
+        actor=user.username,
         ip_address=ip,
     )
     policy = get_default_policy(db)
-    client_ttl = max(5, int(client.token_ttl_minutes or 30))
     policy_ttl = (
         max(5, int(policy.session_timeout_minutes))
         if policy and policy.session_timeout_minutes
         else client_ttl
     )
     ttl_minutes = min(client_ttl, policy_ttl)
-    mfa_verified = bool(auth_code.mfa_verified)
     now = utc_now()
     session_id = f"sess-{secrets.token_hex(8)}"
     session_row = AamSession(
         session_id=session_id,
-        subject=auth_code.subject,
-        username=auth_code.username,
-        display_name=auth_code.display_name,
-        role=auth_code.role,
-        client_id=client.client_id,
+        subject=auth_subject,
+        username=user.username,
+        display_name=user.full_name or user.username,
+        role=user.role,
+        client_id=client_id_str,
         ip_address=ip,
         user_agent=request.headers.get("user-agent", "OIDCClient")[:250],
         mfa_verified=mfa_verified,
+        user_token_version=current_tv,
         status="active",
         created_at=now,
         last_seen_at=now,
@@ -241,26 +307,28 @@ def token_endpoint(
         seeded_demo=False,
     )
     db.add(session_row)
+    db.flush()
 
     issuer = issuer_base(request)
-    identity_claims = get_user_identity_claims(db, auth_code.username, auth_code.role)
+    identity_claims = get_user_identity_claims(db, user.username, user.role)
     claims = {
         "iss": issuer,
-        "sub": auth_code.subject,
-        "aud": client.client_id,
+        "sub": auth_subject,
+        "aud": client_id_str,
         "sid": session_id,
-        "preferred_username": auth_code.username,
-        "name": auth_code.display_name,
-        "email": auth_code.email,
-        "role": auth_code.role,
+        "tv": current_tv,
+        "preferred_username": user.username,
+        "name": user.full_name or user.username,
+        "email": user.email or auth_email,
+        "role": user.role,
         "triad_role": identity_claims["triad_role"],
         "department": identity_claims["department"],
         "business_line": identity_claims["business_line"],
-        "groups": auth_code.groups or [f"bank-{auth_code.role}"],
+        "groups": [f"bank-{user.role}"],
         "mfa_verified": mfa_verified,
     }
-    if auth_code.nonce:
-        claims["nonce"] = auth_code.nonce
+    if auth_nonce:
+        claims["nonce"] = auth_nonce
 
     ttl_seconds = ttl_minutes * 60
     access_token = sign_rs256_jwt(db, claims, ttl_seconds=ttl_seconds)
@@ -269,12 +337,12 @@ def token_endpoint(
     record_aam_audit(
         db,
         event_type="OIDC_TOKEN_ISSUED",
-        actor=auth_code.username,
-        subject=auth_code.subject,
-        client_id=client.client_id,
+        actor=user.username,
+        subject=auth_subject,
+        client_id=client_id_str,
         ip_address=ip,
         status="success",
-        detail=f"签发 RS256 Access/ID Token (sid={session_id})",
+        detail=f"签发 RS256 Access/ID Token (会话 SESS-{session_row.id})",
     )
     db.commit()
 
@@ -283,8 +351,17 @@ def token_endpoint(
         "id_token": id_token,
         "token_type": "Bearer",
         "expires_in": ttl_seconds,
-        "scope": auth_code.scope,
+        "scope": auth_scope,
     }
+
+
+def _parse_token_version_claim(claims: dict) -> tuple[bool, Optional[int]]:
+    if "tv" not in claims or claims["tv"] is None:
+        return True, None
+    try:
+        return True, int(claims["tv"])
+    except (TypeError, ValueError):
+        return False, None
 
 
 @router.get("/oauth/userinfo")
@@ -298,31 +375,39 @@ def userinfo_endpoint(authorization: Optional[str] = Header(None), db: Session =
         raise HTTPException(status_code=401, detail="invalid_or_expired_token")
 
     sid = claims.get("sid")
-    if sid:
-        sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
-        if sess is not None:
-            if sess.status != "active":
-                raise HTTPException(status_code=401, detail="session_revoked")
-            policy = get_default_policy(db)
-            now = utc_now()
-            if is_session_idle_expired(sess, policy, now=now):
-                sess.status = "revoked"
-                sess.revoked_at = now
-                sess.revoked_by = "policy:idle_lock"
-                db.commit()
-                raise HTTPException(status_code=401, detail="session_revoked")
-            sess.last_seen_at = now
-            db.commit()
+    if not sid:
+        raise HTTPException(status_code=401, detail="session_revoked")
+    tv_ok, tv_val = _parse_token_version_claim(claims)
+    if not tv_ok:
+        raise HTTPException(status_code=401, detail="session_revoked")
+
+    sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
+    now = utc_now()
+    user = validate_active_aam_session(
+        db,
+        sess,
+        expected_role=claims.get("role"),
+        expected_triad_role=claims.get("triad_role"),
+        expected_token_version=tv_val,
+        now=now,
+    )
+    if user is None:
+        db.commit()
+        raise HTTPException(status_code=401, detail="session_revoked")
+
+    sess.last_seen_at = now
+    db.commit()
+    identity_claims = get_user_identity_claims(db, user.username, user.role)
 
     return {
         "sub": claims.get("sub"),
-        "preferred_username": claims.get("preferred_username"),
-        "name": claims.get("name"),
-        "email": claims.get("email"),
-        "role": claims.get("role"),
-        "triad_role": claims.get("triad_role") or map_legacy_to_triad_role(claims.get("role")),
-        "department": claims.get("department", ""),
-        "business_line": claims.get("business_line", ""),
+        "preferred_username": user.username,
+        "name": user.full_name or user.username,
+        "email": user.email or claims.get("email"),
+        "role": user.role,
+        "triad_role": identity_claims["triad_role"] or map_legacy_to_triad_role(user.role),
+        "department": identity_claims["department"],
+        "business_line": identity_claims["business_line"],
         "groups": claims.get("groups", []),
         "mfa_verified": bool(claims.get("mfa_verified", False)),
     }
@@ -354,14 +439,23 @@ def introspect_endpoint(
         return {"active": False}
 
     sid = claims.get("sid")
-    if sid:
-        sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
-        if sess is None or sess.status != "active":
-            return {"active": False}
-        policy = get_default_policy(db)
-        now = utc_now()
-        if sess.expires_at < now or is_session_idle_expired(sess, policy, now=now):
-            return {"active": False}
+    if not sid:
+        return {"active": False}
+    tv_ok, tv_val = _parse_token_version_claim(claims)
+    if not tv_ok:
+        return {"active": False}
+
+    sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
+    user = validate_active_aam_session(
+        db,
+        sess,
+        expected_role=claims.get("role"),
+        expected_triad_role=claims.get("triad_role"),
+        expected_token_version=tv_val,
+    )
+    if user is None:
+        db.commit()
+        return {"active": False}
 
     return {
         "active": True,
@@ -406,27 +500,34 @@ def revoke_endpoint(
     if claims is None:
         return {"ok": True}
 
+    aud = claims.get("aud")
+    aud_values = aud if isinstance(aud, list) else ([aud] if aud else [])
     sid = claims.get("sid")
+    if client.client_id not in aud_values or not sid:
+        return {"ok": True}
+
+    sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
+    if sess is None or sess.client_id != client.client_id:
+        return {"ok": True}
+
     jti = claims.get("jti")
     exp = claims.get("exp")
     if jti:
         _revoke_jti(jti, exp)
 
-    if sid:
-        sess = db.query(AamSession).filter(AamSession.session_id == sid).first()
-        if sess is not None and sess.status == "active" and sess.client_id in {client.client_id, sso.SSO_CLIENT_ID}:
-            sess.status = "revoked"
-            sess.revoked_at = utc_now()
-            sess.revoked_by = f"client:{client.client_id}"
-            record_aam_audit(
-                db,
-                event_type="OIDC_TOKEN_REVOKED",
-                actor=client.client_id,
-                subject=sess.subject,
-                client_id=client.client_id,
-                ip_address=ip,
-                status="success",
-                detail=f"经 /oauth/revoke 吊销会话 sid={sid}",
-            )
-            db.commit()
+    if sess.status == "active":
+        sess.status = "revoked"
+        sess.revoked_at = utc_now()
+        sess.revoked_by = f"client:{client.client_id}"
+        record_aam_audit(
+            db,
+            event_type="OIDC_TOKEN_REVOKED",
+            actor=client.client_id,
+            subject=sess.subject,
+            client_id=client.client_id,
+            ip_address=ip,
+            status="success",
+            detail=f"经 /oauth/revoke 吊销会话 SESS-{sess.id}",
+        )
+        db.commit()
     return {"ok": True}

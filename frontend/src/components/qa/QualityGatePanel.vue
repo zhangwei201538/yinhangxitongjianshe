@@ -231,6 +231,9 @@ onMounted(() => void loadAll())
           <ul>
             <li v-for="(b, idx) in selectedGate.blockers" :key="idx">{{ b }}</li>
           </ul>
+          <p v-if="selectedGate.unwaived_findings?.length" class="bank-mt-8" data-testid="qa-unwaived-findings">
+            未豁免 Finding ID：<span class="bank-mono">{{ selectedGate.unwaived_findings.join(', ') }}</span>
+          </p>
         </div>
 
         <div class="qg-uat-card">
@@ -256,6 +259,12 @@ onMounted(() => void loadAll())
             </span>
           </div>
           <dl class="bank-kv-grid bank-mt-8">
+            <div class="bank-kv">
+              <span>绑定制品摘要 (Digest)</span>
+              <b class="bank-mono" data-testid="qa-gate-digest">{{
+                selectedGate.image_digest || '缺失镜像摘要（严格模式阻断）'
+              }}</b>
+            </div>
             <div class="bank-kv">
               <span>签字人</span>
               <b>{{ selectedGate.uat_signoff.signer || '待签字' }}</b>

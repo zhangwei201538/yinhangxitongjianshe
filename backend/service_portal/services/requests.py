@@ -246,18 +246,43 @@ def serialize_progress_node(node: ServiceCatalogProgressNode) -> dict[str, Any]:
     }
 
 
+def load_progress_nodes_by_request(
+    db: Session, request_ids: list[int]
+) -> dict[int, list[ServiceCatalogProgressNode]]:
+    """Prefetch and group ordered progress nodes for a page of requests."""
+    grouped = {request_id: [] for request_id in request_ids}
+    if not request_ids:
+        return grouped
+    nodes = (
+        db.query(ServiceCatalogProgressNode)
+        .filter(ServiceCatalogProgressNode.request_id.in_(request_ids))
+        .order_by(
+            ServiceCatalogProgressNode.request_id.asc(),
+            ServiceCatalogProgressNode.sequence.asc(),
+            ServiceCatalogProgressNode.id.asc(),
+        )
+        .all()
+    )
+    for node in nodes:
+        grouped[int(node.request_id)].append(node)
+    return grouped
+
+
 def serialize_service_request(
     db: Session,
     row: ServiceCatalogRequest,
     *,
     include_audit: bool = False,
+    progress_nodes: Optional[list[ServiceCatalogProgressNode]] = None,
 ) -> dict[str, Any]:
-    nodes = (
-        db.query(ServiceCatalogProgressNode)
-        .filter(ServiceCatalogProgressNode.request_id == int(row.id))
-        .order_by(ServiceCatalogProgressNode.sequence.asc(), ServiceCatalogProgressNode.id.asc())
-        .all()
-    )
+    nodes = progress_nodes
+    if nodes is None:
+        nodes = (
+            db.query(ServiceCatalogProgressNode)
+            .filter(ServiceCatalogProgressNode.request_id == int(row.id))
+            .order_by(ServiceCatalogProgressNode.sequence.asc(), ServiceCatalogProgressNode.id.asc())
+            .all()
+        )
     counts = {status: 0 for status in NODE_STATUSES}
     for node in nodes:
         counts[node.status] = counts.get(node.status, 0) + 1

@@ -93,8 +93,8 @@ docker compose ps
 | `db` | `pg_isready -U $POSTGRES_USER -d $POSTGRES_DB` | 10s / 5s / — / 10 | PostgreSQL 16 Alpine |
 | `redis` | `redis-cli -a "$REDIS_PASSWORD" ping \| grep PONG` | 10s / 5s / — / 10 | 校验密码认证后的 PONG |
 | `celery-worker` | `celery -A backend.tasks.celery_app.celery_app inspect --timeout 5 --destination celery@$HOSTNAME ping` | 30s / 10s / 30s / 3 | 经 Redis 控制通道向本容器节点名发 ping，5s 内无应答则非零；Worker 不提供 HTTP |
-| `scheduler` | `deploy/schedule_healthcheck.py` 读取 `/proc/1` 并核对 `python -m backend.scheduler` 非僵尸，同时读取 scheduler 每轮写入的最近心跳文件 | 30s / 5s / 20s / 3 | 进程死亡、PID 1 被替换或事件循环卡住导致心跳过期都会失败；心跳位于容器 `/tmp`，不是业务数据 |
-| `prometheus` | `wget -q -O /dev/null http://127.0.0.1:9090/-/ready` | 30s / 5s / 15s / 3 | BusyBox wget 检查 HTTP 服务与配置就绪 |
+| `scheduler` | `deploy/schedule_healthcheck.py` 读取 `/proc/1` 并核对 `python -m backend.scheduler` 非僵尸，同时检查最近尝试、最近成功和连续失败 | 30s / 5s / 20s / 3 | 进程死亡、事件循环卡住、持续迭代异常均失败；心跳位于共享上传卷 `scheduler_health.json` |
+| `prometheus` | `wget --spider -q http://127.0.0.1:9090/-/ready` | 15s / 5s / 10s / 6 | BusyBox wget 检查 HTTP 服务与配置就绪 |
 
 Kubernetes 示例：
 ```yaml
@@ -104,7 +104,7 @@ readinessProbe: { httpGet: { path: /health/ready, port: 8000 } }
 
 ## 4. Prometheus 抓取
 
-`deploy/prometheus.yml` 抓取单体 `aether-api:8000` 与五个独立子系统。`infra-ops`、`obs-collab` 已通过共享 `install_subsystem_metrics(app)` 暴露只读 `GET /metrics`；`aam-portal`、`dev-release-hub`、`release-audit` 的目标已在配置中预留，待反重力侧在各自 `create_*_app` 中完成同样的一行挂载后即可抓取。五个子系统统一只接受 `Authorization: Bearer <OPS_METRICS_TOKEN>`，空令牌拒绝全部请求；可选 `OPS_METRICS_ALLOWED_IPS` 按直接客户端地址做 CIDR 过滤，不信任转发头。配置使用：
+`deploy/prometheus.yml` 在六独立宿主口径下抓取各子系统（阶段 A 新增 `itsm-hub:8000`；旧单体目标已移除，兼容单体仅按需保留）。各宿主统一通过 `install_subsystem_metrics(app)` 暴露只读 `GET /metrics`，只接受 `Authorization: Bearer <OPS_METRICS_TOKEN>`，空令牌拒绝全部请求；可选 `OPS_METRICS_ALLOWED_IPS` 按直接客户端地址做 CIDR 过滤，不信任转发头。修改 targets 后需人工重启 Prometheus。配置使用：
 ```yaml
 authorization:
   type: Bearer
@@ -358,7 +358,7 @@ UDP 方式（有丢包风险，适合低价值日志）：
 - 日志条数受 `OPS_MAX_LOG_ENTRIES` 约束：每批写入后都会修剪超出部分，`scheduler` 的周期性 `retention_service` 仍会继续执行。
 
 
-## 五套独立子系统本地入口与门禁说明
+## 六套独立子系统本地入口与门禁说明
 - 本地无 Docker 运行器：`python deploy/local_subsystems.py` 启动 AAM `http://aam.localhost:8181`、dev `:8182`、audit `:8183`、infra `:8184`、obs `:8185`；演示种子默认仅本地开启 `OPS_SEED_DEMO=true`，生产保持 false。
 - AAM 必填：`OPS_AAM_ENABLED=true`、`OPS_AAM_REQUIRED=true`、`OPS_AAM_CLIENT_ID`、`OPS_AAM_CLIENT_SECRET`、`OPS_AAM_REDIRECT_URI`、授权/令牌/userinfo 端点与 `OPS_AAM_JWKS_URL`；AAM 生产缺客户端密钥拒绝启动。
 - 单点退出最终一致：AAM `/oauth/logout` 或强制下线结束后，其他系统在下一次 refresh（最多一个 access token 寿命，默认 30 分钟）返回 401“统一身份会话已结束，请重新登录”。
@@ -375,7 +375,7 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 演练步骤（先在临时库/恢复库执行，禁止直接在未备份生产库演练）：
 
-1. 对数据库做一致性备份（见第 15 节），并把 `data/uploads` 与备份成对保存；确认所有 API/Worker/scheduler/五子系统实例使用同一密钥环配置。
+1. 对数据库做一致性备份（见第 15 节），并把 `data/uploads` 与备份成对保存；确认所有 API/Worker/scheduler/六子系统实例使用同一密钥环配置。
 2. 生成新主密钥 `NEW_KEY`。先在所有实例配置 `OPS_DATA_KEY=NEW_KEY` 且将旧密钥放入 `OPS_DATA_KEY_PREVIOUS`（已有多个历史密钥则升级为 `OPS_DATA_KEYS=OLD_KEY1,OLD_KEY2`），滚动重启；此阶段新写入已由新密钥加密，旧密文仍可读。
 3. Dry-run 校验并统计待轮换字段：
    ```powershell
@@ -465,7 +465,7 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 - 离线压测：`python -m tests.perf.load_baseline --quick`（完整检查去 `--quick`，`--output` 存 JSON，`--baseline` 对比）；覆盖批量并发 P95/P99、SQLite WAL 日志吞吐、鉴权接口延迟。CLI 使用隔离临时库；模板见 `tests/perf/BASELINE_TEMPLATE.md`。
 - 混沌回归：`tests/chaos/test_resilience.py` 注入 Redis 连接失败与恢复、AAM 双人复核超时/熔断/半开恢复、Webhook 超时熔断。Redis 状态与租约在故障期间本地降级，恢复后回主通道；下游调用失败关闭，不伪造成功。
-- CI：backend 增 `bandit -q -r backend -ll -iii`（全仓扫描，已无 `aam_portal` 豁免），mypy 按 `pyproject.toml` 的 `files` 显式模块清单校验（覆盖核心、认证/权限/数据库、已迁移 ORM 模型、领域服务与路由模块；全树 `mypy backend` 仍受旧式 `Column(...)` 类型债阻塞）；frontend 同时跑 `npm test` 与 `npm run test:coverage`；新增 `e2e-smoke` job 启五子系统并跑 `npm run test:e2e`。契约防漂移见 `tests/test_openapi_contract_drift.py`。
+- CI：backend 增 `bandit -q -r backend -ll -iii`（全仓扫描，已无 `aam_portal` 豁免），mypy 按 `pyproject.toml` 的 `files` 显式模块清单校验（覆盖核心、认证/权限/数据库、已迁移 ORM 模型、领域服务、服务令牌校验与路由模块；全树 `mypy backend` 仍受旧式 `Column(...)` 类型债阻塞）；frontend 同时跑 `npm test` 与 `npm run test:coverage`；`e2e-smoke` job 启六子系统并跑 `npm run test:e2e`。契约防漂移见 `tests/test_openapi_contract_drift.py`。
 
 ## 17. 高可用与持久化异步流水线（D-34）
 
@@ -509,7 +509,7 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 ### 17.4 高可用参考拓扑（`deploy/prod/docker-compose.ha.yml`，含 Redis Sentinel）
 
-该文件是核心平台的可执行 Compose 参考栈（与基础单机 `docker-compose.yml` 分开部署，不替代五套独立子系统的生产渲染脚本）：
+该文件是核心平台的可执行 Compose 参考栈（与基础单机 `docker-compose.yml` 分开部署，不替代六套独立子系统的生产渲染脚本）：
 
 | 服务 | 数量 | 说明 / 探针 |
 |---|---|---|
@@ -588,19 +588,19 @@ $env:OPS_METRICS_TOKEN = "<真实令牌>"
 ```
 
 - 静态模式校验 standalone/HA 环境透传、有效默认值、DB/Redis/Celery 拓扑、健康探针、敏感默认凭证与 json-file 日志轮转；不启动 Docker、不发起网络请求。退出码 0=无 FAIL（可含 WARN），1=存在 FAIL，2=仅有不可用/未配置项而无 FAIL。
-- 实时模式严格按序：五子系统 `/health` + `/health/ready`（database/redis=ok）→ AAM OIDC 发现/JWKS/PKCE 元数据 → 每子系统 `/metrics` 匿名/错令牌拒绝且有效令牌 200 → Scheduler 分布式选主 Redis 租约 → Celery broker PING 与 worker `celery inspect ping`。HA 参考编排不含五子系统入口时如实 `UNCONFIGURED`，需用 `--target KEY=URL` 接入真实入口。
+- 实时模式严格按序：六子系统 `/health` + `/health/ready`（database/redis=ok）→ AAM OIDC 发现/JWKS/PKCE 元数据 → 每子系统 `/metrics` 匿名/错令牌拒绝且有效令牌 200 → Scheduler 分布式选主 Redis 租约 → Celery broker PING 与 worker `celery inspect ping`。HA 参考编排不含六子系统入口时如实 `UNCONFIGURED`，需用 `--target KEY=URL` 接入真实入口。
 - 错误排查顺序：先跑 `--dry-run` 修配置，再查容器健康/日志，后看 Redis 租约与 Celery Worker。任何 FAIL/UNCONFIGURED 都不得用伪造令牌、跳过探针或改报告方式掩盖。
 
 ### 18.3 旧单体下线与发布回滚
 
-1. 投产入口固定为五子系统；旧单体 `backend/main.py` 启动日志出现 `[DEPRECATION]` 表示仍在使用兼容入口。仅在回滚或本地兼容时显式设置 `OPS_LEGACY_MONOLITH=true`，生产长期运行不应设置。
-2. 切换前：确认五子系统健康/ready、AAM 登录/登出与冒烟（70/70）通过、`verify_compose_stack` 无 FAIL、`prod_readiness_check --strict` 的外部依赖缺口已由责任人签字补齐或列明风险。
-3. 切换中：摘除旧单体流量，只保留五子系统权威路由；核对变更、发布、审计、PAM、CMDB、SFTP 与告警数据写源未分叉。共享 PostgreSQL/Redis/上传卷不可直接清空。
+1. 投产入口固定为六子系统；旧单体 `backend/main.py` 启动日志出现 `[DEPRECATION]` 表示仍在使用兼容入口。仅在回滚或本地兼容时显式设置 `OPS_LEGACY_MONOLITH=true`，生产长期运行不应设置。
+2. 切换前：确认六子系统健康/ready、AAM 登录/登出与冒烟（70/70，阶段 A 新增 itsm 项另计并披露 SPA）通过、`verify_compose_stack` 无 FAIL、`prod_readiness_check --strict` 的外部依赖缺口已由责任人签字补齐或列明风险。
+3. 切换中：摘除旧单体流量，只保留六子系统权威路由；核对变更、发布、审计、PAM、CMDB、SFTP、ITSM、工作流/事件/通知与告警数据写源未分叉。共享 PostgreSQL/Redis/上传卷不可直接清空。
 4. 回滚：旧镜像与数据库备份成对恢复；密钥轮换前备份 `OPS_DATA_KEY`/历史密钥配置。回滚旧单体只作为临时兼容，不重新启用已下线的重复采集/调度。
 
 ### 18.4 迁移、模型与回归门禁
 
-- 最新迁移版本 **v34**：v33 为 ITSM 多阶段审批/执行/复盘/紧急豁免表，v34 为秘钥与证书治理台账；旧 v1..v32 继续幂等。ORM `Mapped[...]` 迁移只改类型声明，不改变表名/列约束/索引。启动日志出现 `[MIGRATION] applied vN` 才是实际应用。
+- 最新迁移版本 **v36**：包含发布 version/digest 绑定、QA active reservation 唯一约束、告警 active event/outbox 幂等约束与 batch claim/host 结果约束；反重力迁移使用独立 v35。旧迁移继续幂等，启动日志出现 `[MIGRATION] applied vN` 才是实际应用。
 - 门禁：`pytest tests -q`（含新增拆层 OpenAPI 兼容、Mapped、脚本、KMS/国密测试）、`pytest tests/perf tests/chaos -q`、`ruff check backend tests`、`mypy`（`pyproject.toml` 固定清单，≥25 文件零错误）。
 - 拆层后排障：优先从原兼容门面（`service_portal.service`、`dr_bcm.router`、`obs_collab.router`、`itsm_hub.router`、`infra_ops.router`、`finops.service`、`api.apps`、`visual_pipeline_service`、`registry_service`）定位到子模块；避免直接修改生成/兼容门面造成双份逻辑。
 - 剩余外部依赖（必须真实接入后复测）：KMS/Vault、国密 SM 后端可选库/HSM、LDAP/AD、Harbor、Trivy/external scanner、SIEM Webhook、Prometheus/K8s 发现与 WORM 外部归档；未配置应保持 `unconfigured`，不能写成已验收。
@@ -612,7 +612,7 @@ $env:OPS_METRICS_TOKEN = "<真实令牌>"
 - `scheduler` 在持有 leader 租约时按 `OPS_PLATFORM_SELFCHECK_INTERVAL_SECONDS`（默认 3600 秒）执行自检；热备副本不执行。每次检查：DB `SELECT 1` 往返、已配置 Redis 的 `PING`、上传数据所在文件系统水位（`OPS_PLATFORM_DISK_WARN_PERCENT` 默认 85，使用率达到即失败）、复用 `verify_audit_chain` 的哈希链核验、注入的 leader 租约状态、以及 `backup_state.json` 的最近成功备份年龄（严格超过 25 小时失败；恰好 25 小时仍通过）。
 - 未配置项（无 `OPS_REDIS_URL`、未注入租约状态、尚无备份标记）如实记为 `unconfigured`，不伪造成功；服务不可达、状态损坏/时间戳异常记为 `failed`。快照原子写入上传卷根的 `platform_selfcheck_state.json`（`OPS_UPLOAD_DIR`），与 `backup_state.json` 同卷，供任意 API worker 的 `/metrics` 读取。
 - 平台告警复用现有通知分发与 SSRF/allowlist/超时/响应上限。**仅** `enabled=true` 且 `config.platform_alerts` 显式为 JSON `true` 的渠道会收到平台告警；未配置即不发送。连续失败以 `platform_selfcheck:<probe>` 为 dedup key 只触发一次；恢复时仅向触发阶段实际送达成功的渠道发送 `[已恢复]`（若该渠道当前仍启用且 `config.notify_on_resolve` 不为 `false`）；触发阶段无成功送达则不发恢复通知，与 alert-engine 既有契约一致。
-- `/metrics`（主入口与全部子系统共享 exporter）新增：`aether_platform_selfcheck_up`（最近快照无 failed 且已运行=1）、`aether_audit_chain_ok`、`aether_platform_disk_free_bytes{dir="uploads"}`、`aether_platform_disk_used_percent{dir="uploads"}`、`aether_backup_age_seconds`（无有效备份标记时不输出样本，避免伪造年龄）。`deploy/prometheus-rules.yml` 提供目标 down、自检失败、磁盘水位、审计链破坏、备份超龄的最小规则集；`deploy/prometheus.yml` 与 Prometheus 容器挂载同一规则文件，entrypoint 缺规则文件即失败退出。Prometheus 规则本身只记录 `ALERTS`，通知送达由 leader 自检 + `platform_alerts` 渠道负责。
+- `/metrics` 提供 `aether_platform_selfcheck_up`、`aether_platform_selfcheck_age_seconds`、`aether_audit_chain_ok`、磁盘水位、`aether_backup_age_seconds`、`aether_backup_marker_present`、`aether_scheduler_loop_up` 与连续失败计数。Prometheus 规则覆盖目标 down、自检失败/stale/absent、调度失败、审计链破坏和备份超龄/absent，容器自身使用真实 `/-/ready` healthcheck。规则记录本身不作为投递证据；实际通知由 leader 自检和 `platform_alerts` 渠道发送，并按成功渠道去重、遵循 `notify_on_resolve`。
 - 排障：先看 scheduler 日志 `[SELFCHECK]` 与 `platform_selfcheck_state.json` 各 probe 的 `status/detail`；磁盘水位用 `aether_platform_disk_used_percent`，备份年龄用 `aether_backup_age_seconds`，失败处置见 §6.5。修改渠道 `platform_alerts` 后下一次状态变化/新故障周期才重新触发；不要手工改 `last_success_at` 掩盖失败。
 
 ### 19.2 Retention 扩展与证据目录占用
@@ -628,3 +628,31 @@ $env:OPS_METRICS_TOKEN = "<真实令牌>"
 3. **SSH 录像手工处理**：仅对确认超出保留要求且已归档校验的会话录像，按会话 ID/文件精确列出（不要用宽泛通配符），移入受控隔离/归档目录并核对大小与摘要，确认归档可读后再删除原文件及空会话目录；数据库中的相关业务记录按对应保留策略处理，勿直接改库或删哈希链。
 4. **WORM 合规归档手工处理**：仓库内服务只追加/校验归档，不提供自动删除。仅按正式留存/销毁流程，由存储管理员把不可变归档复制到指定离线 WORM 介质并核验 `manifest.sha256`/摘要，再通过存储层生命周期或备份系统执行到期销毁；不得在原目录改写 zip/manifest，也不得把“移出目录”当作销毁完成。
 5. **复核**：重新抓取 `aether_dir_bytes` 确认下降且未误删保留对象；确认 SSH/合规下载与审计链核验仍正常；若为配合清理而暂停过服务，恢复后核对 scheduler 自检、备份标记和最近一次恢复演练结果。
+
+## 20. 阶段 A：六宿主、v38/v39 迁移与工作流/通知运维
+
+### 20.1 拓扑、端口与 AAM 客户端
+
+- 第六独立宿主为 ITSM 服务管理中心：本地 `http://itsm.localhost:8186`，生产 `itsm.<domain>` 回环 `127.0.0.1:8186`，入口 `backend.itsm_hub.main:app`，前端 dist `frontend/dist/itsm`。本地 runner offset=5/端口 8186；Compose 服务键 `itsm-hub`（容器 `aether-itsm-hub`）；生产 render/Caddy/Traefik/Prometheus/CI/.env 全部按六宿主同步。
+- OIDC 客户端为 `bank-itsm-service-hub`，密钥 env `ITSM_AAM_CLIENT_SECRET`、回调 `ITSM_AAM_REDIRECT_URI`、前端构建参数 `VITE_ITSM_URL`；Compose 的一次性 `aam-clients-sync` 应输出共 5 个依赖方客户端。生产实施仍应人工登记并移除同步任务。
+- **权威写边界**：`itsm-hub` 挂完整 ITSM 写路由以及 `/workflow`、`/domain-events`、`/notifications`、`/master-data`；`release-audit` 的 ITSM 写路由摘除属于本轮计划内迁移，发布审核、QA、WORM 等自身合规路由不变。其他宿主仍只挂 ITSM GET 深链与 `/inbox/{item_id}/read` 个人回执。
+- 修改 `deploy/prometheus.yml` 的 targets 后必须**人工重启 Prometheus**（`docker compose restart prometheus` 或生产对应编排），仅在文件里加目标不会热加载；重启后核对六宿主 target 均 UP，且 `/metrics` 仍要求 `OPS_METRICS_TOKEN`。
+- 若反重力线的 `frontend/dist/itsm` 尚未合入，`itsm.localhost:8186/` 与 `/static/*` 返回明确的 503 构建提示，这是诚实缺失行为；`/health`、`/health/ready` 与 API 不受影响。交付报告必须披露该 SPA 项延后状态，不能伪造页面通过。
+
+### 20.2 迁移与启动顺序
+
+- 本线独占新迁移 **v38**（工作流/领域事件/通知/主数据共 19 表）与 **v39**（ITSM SLA/问题/已知错误/知识/改进行动共 8 表）；反重力独占 v37。共享升级树必须连续应用 37→38→39；本分支只含 38/39，启动前仍执行 `init_db()`，日志 `[MIGRATION] applied v38` / `applied v39` 表示新表真实创建。步骤幂等、可重试，失败不记版本。
+- 启动顺序：先就绪 PostgreSQL/Redis（生产），再启动 AAM 与五个业务宿主；本地 runner 自动按 AAM→dev→audit→infra→obs→itsm 串行初始化并等待六个 `/health/ready`。所有新表默认零业务数据；仅显式 `OPS_SEED_DEMO=true` 才可写入可清理的演示数据，生产拒绝该开关。
+- 数据库连接预算（Compose/HA 参考）：六 web×8 + 四 prefork worker×8 + scheduler×8 + 兼容单体×8 + 16 管理连接 = 112，`max_connections=120` 尚余 8；生产禁用单体后可多 8。调整副本或池大小必须重算总和，不能只改 `max_connections` 表面数字。
+
+### 20.3 备份、恢复与回滚
+
+- 夜间成对备份默认停全部 6 web 写者（含 `aether-itsm-hub`）、worker 与 scheduler，确认均停止后才读取 PostgreSQL 并归档持久卷；恢复顺序仍是先停写、先恢复卷、再恢复同批数据库、最后启动验证。Redis 只存临时状态，恢复后重新登录即可；不要把不同时点的数据库/卷拼接。
+- v38/v39 只前向追加表，不提供破坏性 down migration。应用回滚到不识别新表的旧镜像前，停齐写者并保留升级前同批备份；需要数据回退时从备份恢复到干净库并验证后端/数据库/卷同批，不能只删表而遗留 outbox、审计或工作流引用。具体 RPO/RTO 设计目标与未实测声明见 [阶段 A 架构说明](STAGE_A_ARCHITECTURE.md)。
+
+### 20.4 工作流、事件与通知排障
+
+- 工作流实例卡住/重复决策：查 `workflow_instances.status/outcome/current_stage`、`workflow_instance_stages.due_at/escalated_at`、`workflow_decisions`、`workflow_events` 与同 correlation_id 的审计；重复决定返回 409 是无副作用保护。到期扫描把 stage/instance 置 `timed_out`、outcome=`unknown`，必须先人工裁决，不能直接改库成 approved 绕过本地 adapter 的证据重验。
+- Outbox/死信：`GET /api/v1/domain-events/outbox`、`/dead-letters` 查状态与最后错误；安全瞬时失败按退避重试，耗尽进 dead-letter；`unknown`（如崩溃在外部副作用后）不得盲目重放，人工确认后走受审计的处置/重投。数据库不可用直接失败；不要用手工内存脚本冒充投递。
+- 通知中心：先查 `notification_subscriptions/preferences/oncall_agents` 与 `notification_deliveries/attempts/digests`；`last_error=unconfigured` 表示真实 transport 未配置，是显式失败而非成功。DND 跨午夜按用户时区计算，即时消息转摘要/延后；摘要由带 leader lease 的 scheduler 执行，本地六进程 smoke runner 无 scheduler，不把摘要当已在 smoke 中运行。
+- 机器凭证：AAM/JWKS/introspection 不可达或响应异常时依赖方返回 503 fail-closed；`aud` 必须是目标宿主 client（ITSM 为 `bank-itsm-service-hub`），scope 不足/令牌过期/撤销返回 401/403。排障只读错误类别，不打印 raw token/secret。

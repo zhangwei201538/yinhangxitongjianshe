@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -14,6 +14,14 @@ echo "  指标端点:  http://127.0.0.1:8000/metrics (需配置 OPS_METRICS_TOKE
 echo "  默认账号:  由 OPS_ADMIN_PASS 配置（本地演示数据种子请显式 OPS_SEED_DEMO=true）"
 echo "============================================================"
 
-# Single-process local mode: this process owns the telemetry/alert loop.
+# Compatibility development entry only; production uses the rendered Compose topology.
+if [ "${OPS_ENV:-development}" = "production" ]; then
+  echo "start.sh 是本地开发入口；生产请使用 deploy/prod/render_standalone_prod.py" >&2
+  exit 1
+fi
 export OPS_RUN_COLLECTOR=true
-exec uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+args=(--host "${AETHER_DEV_HOST:-127.0.0.1}" --port 8000)
+if [ "${AETHER_DEV_RELOAD:-0}" = "1" ]; then
+  args+=(--reload)
+fi
+exec uvicorn backend.main:app "${args[@]}"

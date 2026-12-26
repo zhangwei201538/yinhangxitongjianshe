@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { CircleAlert, CircleCheck, CircleX, FileDiff, Plus, ShieldCheck, Trash2 } from '@lucide/vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import type { BankEnv, ImageRecordItem } from '@/api/bankPlatform'
+import type { CapabilitiesStatus } from '@/stores/capabilities'
 
 export interface QaSecondaryDiffReportLike {
   app_id: number
@@ -49,6 +50,8 @@ const props = defineProps<{
   runningDiff: boolean
   freezingBundle: boolean
   isSimulationRegistry: boolean
+  capabilitiesStatus?: CapabilitiesStatus
+  capabilitiesError?: string | null
   canMutateRelease: boolean
   canFreezeQaBundle: boolean
 }>()
@@ -84,14 +87,23 @@ const verdictUi = computed(() => {
       <div>
         <div class="flex items-center gap-2">
           <h3 class="text-sm font-semibold text-ink-strong">变更文档提交与测试二次比对</h3>
-          <StatusBadge v-if="isSimulationRegistry" tone="warning" label="演练模式" />
+          <StatusBadge
+            v-if="capabilitiesStatus === 'error'"
+            data-testid="capabilities-error-badge"
+            tone="danger"
+            label="能力未知/不可用"
+          />
+          <StatusBadge v-else-if="isSimulationRegistry" tone="warning" label="演练模式" />
         </div>
+        <p v-if="capabilitiesStatus === 'error'" class="text-xs text-rose-700" role="alert">
+          无法获取平台能力配置（{{ capabilitiesError || '接口异常' }}），已禁用示例填充动作。
+        </p>
         <p class="text-xs text-ink-muted">
           直连平台分层变量库与 CMDB 绑定资产执行确定性核验，通过后由 QA 一键签核冻结发布包。
         </p>
       </div>
       <button
-        v-if="isSimulationRegistry && canMutateRelease"
+        v-if="capabilitiesStatus !== 'error' && isSimulationRegistry && canMutateRelease"
         type="button"
         data-testid="fill-example-diff-btn"
         class="btn btn-secondary btn-sm"

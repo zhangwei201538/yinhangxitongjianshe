@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { api } from '@/api/client'
+import * as itsmApi from '@/api/itsm'
 import BankOpsShell from '@/components/BankOpsShell.vue'
 import BankSubsystemShell from '@/components/BankSubsystemShell.vue'
 import ChangePasswordModal from '@/components/ChangePasswordModal.vue'
@@ -32,6 +33,11 @@ describe('A-52 change-password entry in both subsystem shells', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.spyOn(itsmApi, 'fetchInboxUnreadCount').mockResolvedValue({
+      unread_count: 0,
+      p1_unclaimed_count: 0,
+      source: 'live',
+    })
     assignSpy = vi.fn()
     Object.defineProperty(window, 'location', {
       writable: true,

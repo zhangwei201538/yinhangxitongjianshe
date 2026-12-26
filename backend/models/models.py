@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.core.crypto import EncryptedText
@@ -145,6 +145,45 @@ class AlertRule(Base):
 
 class AlertEvent(Base):
     __tablename__ = "alert_events"
+    __table_args__ = (
+        Index(
+            "uq_alert_active_rule_asset",
+            "rule_id",
+            "asset_id",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('firing', 'acknowledged') AND rule_id IS NOT NULL AND asset_id IS NOT NULL"
+            ),
+            postgresql_where=text(
+                "status IN ('firing', 'acknowledged') AND rule_id IS NOT NULL AND asset_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_alert_active_manual_rule_host",
+            "rule_id",
+            "hostname",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('firing', 'acknowledged') AND rule_id IS NOT NULL AND asset_id IS NULL"
+            ),
+            postgresql_where=text(
+                "status IN ('firing', 'acknowledged') AND rule_id IS NOT NULL AND asset_id IS NULL"
+            ),
+        ),
+        Index(
+            "uq_alert_active_secret_expiry",
+            "rule_name",
+            unique=True,
+            sqlite_where=text(
+                "status IN ('firing', 'acknowledged') AND rule_id IS NULL "
+                "AND metric = 'secret_expiry_days'"
+            ),
+            postgresql_where=text(
+                "status IN ('firing', 'acknowledged') AND rule_id IS NULL "
+                "AND metric = 'secret_expiry_days'"
+            ),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     rule_id: Mapped[Optional[int]] = mapped_column(
@@ -169,6 +208,38 @@ class AlertEvent(Base):
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class NotificationOutbox(Base):
+    """Durable per-event/channel delivery state with bounded, deferred retries."""
+
+    __tablename__ = "alert_notification_outbox"
+    __table_args__ = (
+        UniqueConstraint("event_id", "channel_id", "kind", name="uq_alert_outbox_event_channel_kind"),
+        Index("ix_alert_outbox_due", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("alert_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    channel_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("notification_channels.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="trigger")
+    channel_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    title: Mapped[str] = mapped_column(String(2000), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now, index=True)
+    last_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    claim_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
 class BatchJob(Base):
     __tablename__ = "batch_jobs"
 
@@ -186,6 +257,8 @@ class BatchJob(Base):
     operator: Mapped[Optional[str]] = mapped_column(String(64), default="admin")
     duration_ms: Mapped[Optional[int]] = mapped_column(Integer, default=0)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, default=utc_now, index=True)
+    claim_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     results: Mapped[list[BatchJobResult]] = relationship(
@@ -195,6 +268,7 @@ class BatchJob(Base):
 
 class BatchJobResult(Base):
     __tablename__ = "batch_job_results"
+    __table_args__ = (UniqueConstraint("job_id", "hostname", name="uq_batch_result_job_hostname"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     job_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("batch_jobs.id", ondelete="CASCADE"), index=True)

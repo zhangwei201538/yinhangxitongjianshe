@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const APPS = ['aam', 'dev-release', 'release-audit', 'infra', 'obs']
+const APPS = ['aam', 'dev-release', 'release-audit', 'infra', 'obs', 'itsm']
 
 const requested = process.argv.slice(2).filter(Boolean)
 const targets = requested.length > 0 ? requested : APPS

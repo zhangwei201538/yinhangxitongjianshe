@@ -1,4 +1,4 @@
-"""Prometheus samples for D-52 (database-derived, no per-process state).
+"""Database-derived Prometheus samples with no per-process state.
 
 Metric definitions:
   * ``aether_secret_expires_seconds{kind,environment}`` (gauge): minimum seconds until

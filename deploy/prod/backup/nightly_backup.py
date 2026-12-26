@@ -8,10 +8,12 @@ backup set.  Only services that were running before the run are started again.
 ``--dry-run`` performs read-only planning and prints JSON; it creates no directory,
 lock, Docker command, database dump, archive or state marker.
 """
+
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -29,9 +31,40 @@ from typing import Any, TextIO
 
 import backup_lib as lib
 
+try:
+    import yaml
+except ImportError:  # pragma: no cover - host may provide only Docker Compose
+    yaml = None
+
 DEFAULT_BACKUP_ROOT = "/var/backups/aether-ops"
 DEFAULT_COMPOSE_FILE = "/opt/aether-ops/docker-compose.yml"
-DEFAULT_STOP_SERVICES = ("aether-api", "aether-celery-worker", "aether-scheduler")
+DEFAULT_STOP_SERVICES = (
+    "aether-aam-portal",
+    "aether-dev-release-hub",
+    "aether-release-audit",
+    "aether-infra-ops",
+    "aether-obs-collab",
+    "aether-itsm-hub",
+    "aether-celery-worker",
+    "aether-scheduler",
+)
+WRITER_SERVICES = (
+    "aam-portal",
+    "dev-release-hub",
+    "release-audit",
+    "infra-ops",
+    "obs-collab",
+    "itsm-hub",
+    "celery-worker",
+    "scheduler",
+    "aether-api",
+)
+VOLUME_SPECS = {
+    "uploads": ("/app/data/uploads", "uploads.tar"),
+    "ssh_recordings": ("/app/data/recordings/ssh", "ssh_recordings.tar"),
+    "compliance_archives": ("/app/data/compliance_archives", "compliance_archives.tar"),
+    "redis_data": ("/data", "redis_data.tar"),
+}
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 6 * 60 * 60
 
 
@@ -51,7 +84,7 @@ class BackupConfig:
     keep: int
     staging_max_age_seconds: int
     db_container: str = "aether-db"
-    api_container: str = "aether-api"
+    api_container: str = "aether-infra-ops"
     stop_services: tuple[str, ...] = DEFAULT_STOP_SERVICES
     docker: str = "docker"
     command_timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT_SECONDS
@@ -95,7 +128,7 @@ def build_backup_plan(config: BackupConfig, now: datetime | None = None) -> dict
     sets_dir = config.backup_root / "sets"
     final_dir = sets_dir / backup_id
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "action": "nightly_backup",
         "dry_run": True,
         "planned_at": lib.utc_iso_z(moment),
@@ -135,10 +168,13 @@ def build_backup_plan(config: BackupConfig, now: datetime | None = None) -> dict
             "validation": ["non-empty PGDMP magic", "pg_restore --list", "sha256"],
         },
         "uploads": {
-            "source": "read-only --volumes-from aether-api:/app/data/uploads",
+            "source": "read-only one-off helpers over uploads, SSH recordings, compliance archives and Redis /data",
             "output": str(final_dir / "uploads.tar"),
             "format": "uncompressed tar, numeric owner, relative paths/modes preserved",
             "validation": ["readable tar headers", "sha256"],
+        },
+        "additional_volumes": {
+            key: str(final_dir / filename) for key, (_workdir, filename) in VOLUME_SPECS.items() if key != "uploads"
         },
         "manifest": str(final_dir / "manifest.json"),
         "commit": "rename complete staging directory into sets/<backup_id>, fsync, then rotate old sets",
@@ -153,7 +189,7 @@ def build_backup_plan(config: BackupConfig, now: datetime | None = None) -> dict
         "steps": [
             "acquire exclusive host lock",
             "resolve uploads root and clean stale .inprogress-* directories",
-            "stop aether-api, aether-celery-worker, aether-scheduler and verify stopped",
+            "stop all rendered standalone writers and verify stopped",
             "pg_dump custom format inside aether-db to staging",
             "tar the complete uploads volume read-only to staging",
             "validate archive formats and compute SHA-256 for both files",
@@ -168,8 +204,9 @@ def build_backup_plan(config: BackupConfig, now: datetime | None = None) -> dict
 class _WritersGuard:
     """Stop the write services and restart exactly those that were running."""
 
-    def __init__(self, config: BackupConfig) -> None:
+    def __init__(self, config: BackupConfig, stop_services: tuple[str, ...] | None = None) -> None:
         self.config = config
+        self.stop_services = stop_services or config.stop_services
         self.was_running: dict[str, bool] = {}
         self.stop_attempted = False
 
@@ -186,7 +223,7 @@ class _WritersGuard:
         return output == "true"
 
     def stop(self) -> None:
-        for name in self.config.stop_services:
+        for name in self.stop_services:
             self.was_running[name] = self.is_running(name)
         self.stop_attempted = True
         for name, was_running in self.was_running.items():
@@ -199,7 +236,7 @@ class _WritersGuard:
                 label=f"stop {name}",
                 timeout=120,
             )
-        for name in self.config.stop_services:
+        for name in self.stop_services:
             if self.is_running(name):
                 raise BackupRunError(f"writer {name} is still running; refusing an inconsistent snapshot")
         _log("all writers are stopped; paired snapshot window is open")
@@ -279,6 +316,99 @@ def _run_capture(args: list[str], *, label: str, timeout: int = 60) -> str:
     return completed.stdout or ""
 
 
+def _resolve_writer_containers(config: BackupConfig) -> tuple[str, ...]:
+    """Resolve writer container names from the actual rendered Compose topology."""
+    if yaml is not None:
+        try:
+            services = yaml.safe_load(config.compose_file.read_text(encoding="utf-8")).get("services", {})
+        except (OSError, ValueError, AttributeError) as exc:
+            raise BackupRunError("could not parse rendered Compose topology") from exc
+    else:
+        raw = _run_capture(
+            [config.docker, "compose", "-f", str(config.compose_file), "config", "--format", "json"],
+            label="resolve rendered writer topology",
+            timeout=120,
+        )
+        try:
+            services = json.loads(raw).get("services", {})
+        except (json.JSONDecodeError, AttributeError) as exc:
+            raise BackupRunError("docker compose returned an invalid service topology") from exc
+    names = tuple(
+        str(services[name].get("container_name") or name)
+        for name in WRITER_SERVICES
+        if isinstance(services.get(name), dict)
+    )
+    required = {
+        "aam-portal",
+        "dev-release-hub",
+        "release-audit",
+        "infra-ops",
+        "obs-collab",
+        "itsm-hub",
+        "celery-worker",
+        "scheduler",
+    }
+    if not required.issubset(services) or len(names) < len(required):
+        raise BackupRunError("rendered topology is missing one or more standalone writers")
+    return names
+
+
+@contextlib.contextmanager
+def _helper_connection(config: BackupConfig, root: Path) -> Iterator[tuple[Path, str]]:
+    """Pass only OPS_DATABASE_URL to a one-off helper via a private env file."""
+    raw_env = _run_capture(
+        [config.docker, "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", config.api_container],
+        label="inspect helper database configuration",
+    )
+    values = [line for line in raw_env.splitlines() if line.startswith("OPS_DATABASE_URL=")]
+    raw_networks = _run_capture(
+        [config.docker, "inspect", "--format", "{{json .NetworkSettings.Networks}}", config.api_container],
+        label="inspect helper network",
+    ).strip()
+    try:
+        networks = list(json.loads(raw_networks))
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise BackupRunError("could not resolve helper Docker network") from exc
+    if len(values) != 1 or len(networks) != 1:
+        raise BackupRunError("could not uniquely resolve helper database URL/network")
+    descriptor, name = tempfile.mkstemp(prefix=".helper-", suffix=".env", dir=root)
+    path = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(values[0] + "\n")
+        os.chmod(path, 0o600)
+        yield path, networks[0]
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _run_snapshot(config: BackupConfig, staging: Path, image_id: str) -> None:
+    with _helper_connection(config, config.backup_root) as (env_file, network):
+        _run_checked(
+            [
+                config.docker,
+                "run",
+                "--rm",
+                "--user",
+                "0",
+                "--network",
+                network,
+                "--env-file",
+                str(env_file),
+                "--volume",
+                f"{staging}:/backup",
+                "--entrypoint",
+                "python",
+                image_id,
+                "/app/deploy/prod/backup/container_restore.py",
+                "snapshot",
+            ],
+            label="one-off PostgreSQL snapshot helper",
+            stdout=subprocess.DEVNULL,
+            timeout=config.command_timeout_seconds,
+        )
+
+
 def _resolve_uploads_root(config: BackupConfig) -> Path:
     if config.uploads_root is not None:
         path = config.uploads_root.expanduser().resolve()
@@ -346,6 +476,29 @@ def _verify_tar(path: Path) -> int:
     except (tarfile.TarError, OSError) as exc:
         raise BackupRunError(f"uploads archive is unreadable: {_safe_error(exc)}") from exc
     return count
+
+
+def _tar_member_hashes(path: Path) -> dict[str, str]:
+    members: dict[str, str] = {}
+    with tarfile.open(path, mode="r:") as archive:
+        for member in archive:
+            normalized = member.name.replace("\\", "/")
+            parts = tuple(part for part in Path(normalized).parts if part not in {"", "."})
+            if not parts:
+                continue
+            if member.isdir():
+                continue
+            if not member.isfile():
+                raise BackupRunError("persistent-volume archive contains a non-regular file")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                raise BackupRunError("persistent-volume archive member is unreadable")
+            digest = hashlib.sha256()
+            with extracted:
+                while chunk := extracted.read(1024 * 1024):
+                    digest.update(chunk)
+            members["/".join(parts)] = digest.hexdigest()
+    return members
 
 
 def _cleanup_stale_staging(config: BackupConfig, now_epoch: float) -> list[str]:
@@ -437,7 +590,8 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
     with _exclusive_lock(config.backup_root):
         existing_state: dict[str, Any] | None = None
         state_path: Path | None = None
-        writers = _WritersGuard(config)
+        resolved_writers = _resolve_writer_containers(config) if config.compose_file.is_file() else config.stop_services
+        writers = _WritersGuard(config, resolved_writers)
         staging: Path | None = None
         committed: dict[str, Any] | None = None
         primary_error: BaseException | None = None
@@ -468,69 +622,64 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
             os.chmod(staging, 0o700)
             image_id = _image_id(config)
             database_path = staging / "database.dump"
-            uploads_path = staging / "uploads.tar"
-
-            _log("dumping PostgreSQL in custom format")
-            dump_script = (
-                'PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"; '
-                "export PGPASSWORD; "
-                "exec pg_dump --format=custom --no-owner --no-privileges "
-                '--dbname="$POSTGRES_DB" --username="$POSTGRES_USER"'
-            )
-            with database_path.open("wb") as dump_handle:
-                _run_checked(
-                    [config.docker, "exec", config.db_container, "sh", "-eu", "-c", dump_script],
-                    label="pg_dump",
-                    stdout=dump_handle,
-                    timeout=config.command_timeout_seconds,
-                )
-            if database_path.stat().st_size <= 0:
-                raise BackupRunError("pg_dump produced an empty file")
-            with database_path.open("rb") as prefix_handle:
-                if prefix_handle.read(5) != b"PGDMP":
-                    raise BackupRunError("database dump lacks the PostgreSQL custom-format PGDMP header")
-            with database_path.open("rb") as list_handle:
-                _run_checked(
-                    [config.docker, "exec", "--interactive", config.db_container, "pg_restore", "--list"],
-                    label="pg_restore --list",
-                    stdin=list_handle,
-                    stdout=subprocess.DEVNULL,
-                    timeout=config.command_timeout_seconds,
-                )
+            _log("snapshotting PostgreSQL and source row counts with a one-off helper")
+            _run_snapshot(config, staging, image_id)
+            source_counts_path = staging / "source_table_counts.json"
+            try:
+                source_counts = json.loads(source_counts_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise BackupRunError("snapshot helper did not publish source table counts") from exc
+            source_counts_path.unlink()
             _fsync_file(database_path)
 
-            _log("archiving the complete uploads volume read-only")
-            with uploads_path.open("wb") as tar_handle:
-                _run_checked(
-                    [
-                        config.docker,
-                        "run",
-                        "--rm",
-                        "--volumes-from",
-                        f"{config.api_container}:ro",
-                        "--workdir",
-                        "/app/data/uploads",
-                        "--entrypoint",
-                        "tar",
-                        image_id,
-                        "--create",
-                        "--file=-",
-                        "--numeric-owner",
-                        "--",
-                        ".",
-                    ],
-                    label="tar uploads volume",
-                    stdout=tar_handle,
-                    timeout=config.command_timeout_seconds,
-                )
-            if uploads_path.stat().st_size <= 0:
-                raise BackupRunError("uploads tar produced an empty file")
-            total_files = _verify_tar(uploads_path)
-            _fsync_file(uploads_path)
+            archive_entries: dict[str, dict[str, Any]] = {}
+            for key, (workdir, filename) in VOLUME_SPECS.items():
+                archive_path = staging / filename
+                source_container = "aether-redis" if key == "redis_data" else config.api_container
+                _log(f"archiving {key} with a read-only one-off helper")
+                with archive_path.open("wb") as tar_handle:
+                    _run_checked(
+                        [
+                            config.docker,
+                            "run",
+                            "--rm",
+                            "--user",
+                            "0",
+                            "--volumes-from",
+                            f"{source_container}:ro",
+                            "--workdir",
+                            workdir,
+                            "--entrypoint",
+                            "tar",
+                            image_id,
+                            "--create",
+                            "--file=-",
+                            "--numeric-owner",
+                            "--",
+                            ".",
+                        ],
+                        label=f"tar {key} volume",
+                        stdout=tar_handle,
+                        timeout=config.command_timeout_seconds,
+                    )
+                if archive_path.stat().st_size <= 0:
+                    raise BackupRunError(f"{key} tar produced an empty file")
+                member_count = _verify_tar(archive_path)
+                members = _tar_member_hashes(archive_path)
+                _fsync_file(archive_path)
+                archive_entries[key] = {
+                    "file": filename,
+                    "format": "tar",
+                    "size_bytes": archive_path.stat().st_size,
+                    "sha256": lib.sha256_file(archive_path),
+                    "member_count": member_count,
+                    "members": members,
+                }
+            total_files = int(archive_entries["uploads"]["member_count"])
 
             _log("computing SHA-256 checksums")
             database_sha = lib.sha256_file(database_path)
-            uploads_sha = lib.sha256_file(uploads_path)
+            uploads_sha = str(archive_entries["uploads"]["sha256"])
             pair_sha = lib.pair_sha256(database_sha, uploads_sha)
             completed_at = lib.utc_now()
             completed_stamp = lib.utc_iso_z(completed_at)
@@ -540,21 +689,18 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
                 "size_bytes": database_path.stat().st_size,
                 "sha256": database_sha,
             }
-            uploads_entry = {
-                "file": "uploads.tar",
-                "format": "tar",
-                "size_bytes": uploads_path.stat().st_size,
-                "sha256": uploads_sha,
-                "member_count": total_files,
-            }
+            uploads_entry = archive_entries["uploads"]
+            files = {"database": db_entry, **archive_entries}
             manifest = {
-                "schema_version": 1,
+                "schema_version": 2,
                 "backup_id": backup_id,
                 "created_at": attempt_stamp,
                 "completed_at": completed_stamp,
                 "pair_sha256": pair_sha,
+                "payload_sha256": lib.payload_sha256(files),
+                "source_table_counts": source_counts,
                 "application": {"image_id": image_id},
-                "files": {"database": db_entry, "uploads": uploads_entry},
+                "files": files,
                 "consistency": {
                     "method": "writers-stopped volume tar + logical dump",
                     "stopped_writers": [name for name, running in writers.was_running.items() if running],
@@ -574,7 +720,7 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
             os.rename(staging, final_dir)
             staging = None
             _fsync_dir(sets_dir)
-            _log(f"committed paired backup set {backup_id}")
+            _log(f"committed full recovery set {backup_id}")
             committed = {
                 "status": "success",
                 "attempt_at": attempt_stamp,
@@ -582,6 +728,7 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
                 "backup_id": backup_id,
                 "database": db_entry,
                 "uploads": uploads_entry,
+                "files": files,
             }
             protected = {backup_id}
             if existing_state and existing_state.get("backup_id"):
@@ -628,7 +775,7 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
         assert state_path is not None
         _write_state(state_path, state)
         result = {
-            "schema_version": 1,
+            "schema_version": 2,
             "action": "nightly_backup",
             "ok": not restart_errors,
             "dry_run": False,
@@ -642,13 +789,14 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
             "sha256": state["sha256"],
             "database_sha256": committed["database"]["sha256"],
             "uploads_sha256": committed["uploads"]["sha256"],
+            "files": {name: entry["sha256"] for name, entry in committed["files"].items()},
             "uploads_member_count": total_files,
             "rotated": rotation_removed,
             "stale_staging_removed": stale_removed,
             "warnings": warnings + [f"restart failed: {item}" for item in restart_errors],
         }
         _log(
-            f"backup {backup_id} successful: {state['size_bytes']} bytes, pair sha256 {state['sha256']}"
+            f"backup {backup_id} successful: {state['size_bytes']} bytes, payload sha256 {state['sha256']}"
             if not restart_errors
             else f"backup {backup_id} committed, but one or more writers failed to restart"
         )
@@ -656,7 +804,7 @@ def execute_backup(config: BackupConfig) -> tuple[dict[str, Any], int]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="夜间成对备份：PostgreSQL 自定义格式 + uploads 卷 tar")
+    parser = argparse.ArgumentParser(description="夜间恢复集备份：PostgreSQL + 全部持久卷")
     parser.add_argument("--dry-run", action="store_true", help="只打印结构化 JSON 计划，不执行任何变更")
     parser.add_argument("--backup-root", default=os.environ.get("BACKUP_ROOT", DEFAULT_BACKUP_ROOT))
     parser.add_argument("--uploads-root", default=os.environ.get("BACKUP_UPLOADS_ROOT") or None)
@@ -667,7 +815,7 @@ def _parser() -> argparse.ArgumentParser:
         default=os.environ.get("BACKUP_STAGING_MAX_AGE_SECONDS"),
     )
     parser.add_argument("--db-container", default=os.environ.get("BACKUP_DB_CONTAINER", "aether-db"))
-    parser.add_argument("--api-container", default=os.environ.get("BACKUP_API_CONTAINER", "aether-api"))
+    parser.add_argument("--api-container", default=os.environ.get("BACKUP_API_CONTAINER", "aether-infra-ops"))
     parser.add_argument("--docker", default=os.environ.get("BACKUP_DOCKER", "docker"))
     return parser
 

@@ -6,9 +6,18 @@ import { useCmdbStore } from '@/stores/cmdb'
 import { useAppContextStore } from '@/stores/appContext'
 import { useCapabilitiesStore } from '@/stores/capabilities'
 import { useSystemStore } from '@/stores/system'
-import type { AuthConfig, LoginResponse, Role, User } from '@/api/types'
+import type { AuthConfig, LoginResponse, RoleRequirement, User } from '@/api/types'
+import {
+  canManageActiveSessionsForUser,
+  canVerifySecretsForUser,
+  formatRoleLabel,
+  normalizeRole,
+  resolveEffectiveRole,
+  resolveTriadRole,
+  roleAtLeast,
+} from '@/utils/roles'
 
-const ROLE_LEVEL: Record<Role, number> = { viewer: 1, operator: 2, admin: 3 }
+const ROLE_LEVEL: Record<string, number> = { viewer: 1, operator: 2, admin: 3, sys_admin: 3 }
 const SESSION_HINT_KEY = 'aether-ops-had-session'
 
 function readSessionHint(): boolean {
@@ -39,22 +48,23 @@ export const useAuthStore = defineStore('auth', () => {
   const initialized = ref(false)
 
   const isAuthenticated = computed(() => user.value !== null)
-  const roleLevel = computed(() => (user.value ? (ROLE_LEVEL[user.value.role] ?? 0) : 0))
-  const isOperator = computed(() => roleLevel.value >= ROLE_LEVEL.operator)
-  const isAdmin = computed(() => roleLevel.value >= ROLE_LEVEL.admin)
-  const triadRole = computed(() => {
-    const explicit = user.value?.triad_role
-    if (explicit) return explicit
-    if (user.value?.role === 'admin') return 'sys_admin'
-    if (user.value?.role === 'operator') return 'operator'
-    return 'viewer'
-  })
+  const normalizedRole = computed(() => resolveEffectiveRole(user.value))
+  const isKnownRole = computed(() => normalizeRole(user.value?.role) !== null)
+  const roleLevel = computed(() => (normalizedRole.value ? (ROLE_LEVEL[normalizedRole.value] ?? 0) : 0))
+  const isOperator = computed(() => roleAtLeast(user.value, 'operator'))
+  const isAdmin = computed(() => roleAtLeast(user.value, 'admin'))
+  const triadRole = computed(() => resolveTriadRole(user.value))
+  const roleLabel = computed(() => formatRoleLabel(user.value))
   const isAuditor = computed(() => triadRole.value === 'auditor')
   const isSecAdmin = computed(() => triadRole.value === 'sec_admin')
-  const canAccessAuditWorkbench = computed(() => isAdmin.value || isAuditor.value || isSecAdmin.value)
+  const isSysAdmin = computed(() => triadRole.value === 'sys_admin')
+  const canAccessAuditWorkbench = computed(() => roleAtLeast(user.value, 'auditor'))
+  const canViewSecrets = computed(() => roleAtLeast(user.value, 'auditor'))
+  const canVerifySecrets = computed(() => canVerifySecretsForUser(user.value))
+  const canManageActiveSessions = computed(() => canManageActiveSessionsForUser(user.value))
 
-  function can(minimum: Role): boolean {
-    return roleLevel.value >= (ROLE_LEVEL[minimum] ?? 99)
+  function can(minimum: RoleRequirement): boolean {
+    return roleAtLeast(user.value, minimum)
   }
 
   function applySession(data: LoginResponse): void {
@@ -154,13 +164,20 @@ export const useAuthStore = defineStore('auth', () => {
     localLoginEnabled,
     initialized,
     isAuthenticated,
+    normalizedRole,
+    isKnownRole,
     roleLevel,
     isOperator,
     isAdmin,
     triadRole,
+    roleLabel,
     isAuditor,
     isSecAdmin,
+    isSysAdmin,
     canAccessAuditWorkbench,
+    canViewSecrets,
+    canVerifySecrets,
+    canManageActiveSessions,
     can,
     fetchDemoConfig,
     login,

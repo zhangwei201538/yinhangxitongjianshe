@@ -1,4 +1,4 @@
-"""ORM models for the D-52 secret/certificate ledger (migration v34).
+"""ORM models for the secret/certificate ledger.
 
 ``secrets_assets`` intentionally has no ciphertext/plaintext/private-key column. The only
 credential-like payload is the *public* X.509 certificate PEM of a ``tls_cert`` asset, used

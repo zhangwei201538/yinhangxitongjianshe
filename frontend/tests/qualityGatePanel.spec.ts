@@ -43,7 +43,9 @@ describe('A-21 QA gate DTO adapter', () => {
           ],
         }
       }
-      if (path === '/qa/gates/evaluate?application=CBS&version=v3.2.0') {
+      if (
+        path === `/qa/gates/evaluate?application=CBS&version=v3.2.0&image_digest=${encodeURIComponent(VALID_SHA256)}`
+      ) {
         return {
           result: {
             application: 'CBS',
@@ -61,7 +63,7 @@ describe('A-21 QA gate DTO adapter', () => {
           },
         }
       }
-      if (path === '/qa/uat-signoffs?application=CBS&version=v3.2.0') {
+      if (path === `/qa/uat-signoffs?application=CBS&version=v3.2.0&image_digest=${encodeURIComponent(VALID_SHA256)}`) {
         return {
           items: [
             {
@@ -69,6 +71,7 @@ describe('A-21 QA gate DTO adapter', () => {
               test_gate_id: 10,
               application: 'CBS',
               version: 'v3.2.0',
+              image_digest: VALID_SHA256,
               business_owner: 'biz_tampered',
               qa_owner: 'qa_tampered',
               conclusion: 'passed',
@@ -81,6 +84,7 @@ describe('A-21 QA gate DTO adapter', () => {
               test_gate_id: 10,
               application: 'CBS',
               version: 'v3.2.0',
+              image_digest: VALID_SHA256,
               business_owner: 'biz_zhang',
               qa_owner: 'qa_li',
               conclusion: 'approved',
@@ -97,8 +101,14 @@ describe('A-21 QA gate DTO adapter', () => {
     const res = await qaApi.fetchQualityGates('CBS')
     expect(res.source).toBe('live')
     expect(getSpy).toHaveBeenCalledWith('/qa/gates?application=CBS', { timeoutMs: 6000 })
-    expect(getSpy).toHaveBeenCalledWith('/qa/gates/evaluate?application=CBS&version=v3.2.0', { timeoutMs: 6000 })
-    expect(getSpy).toHaveBeenCalledWith('/qa/uat-signoffs?application=CBS&version=v3.2.0', { timeoutMs: 6000 })
+    expect(getSpy).toHaveBeenCalledWith(
+      `/qa/gates/evaluate?application=CBS&version=v3.2.0&image_digest=${encodeURIComponent(VALID_SHA256)}`,
+      { timeoutMs: 6000 },
+    )
+    expect(getSpy).toHaveBeenCalledWith(
+      `/qa/uat-signoffs?application=CBS&version=v3.2.0&image_digest=${encodeURIComponent(VALID_SHA256)}`,
+      { timeoutMs: 6000 },
+    )
     expect(res.items).toHaveLength(1)
     expect(res.items[0]).toMatchObject({
       id: 10,

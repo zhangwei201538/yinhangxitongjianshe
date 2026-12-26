@@ -264,7 +264,11 @@ def test_compliance_bundle_admin_api_exports_lists_downloads_and_verifies(tmp_pa
         assert exported.status_code == 201, exported.text
         item = exported.json()["item"]
         filename = item["filename"]
-        assert item["sha256"] == item["manifest_sha256"] or len(item["sha256"]) == 64
+        archive_path = tmp_path / filename
+        with zipfile.ZipFile(archive_path) as bundle:
+            manifest_bytes = bundle.read("manifest.json")
+        assert item["manifest_sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
+        assert item["sha256"] == item["archive_sha256"] == hashlib.sha256(archive_path.read_bytes()).hexdigest()
         listed = client.get("/api/v1/compliance/bundles", headers=admin)
         assert listed.status_code == 200 and any(x["filename"] == filename for x in listed.json()["items"])
         verified = client.post(f"/api/v1/compliance/bundles/{filename}/verify", headers=admin)

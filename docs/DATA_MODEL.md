@@ -10,7 +10,7 @@ python -m backend.scripts.generate_data_model          # 重新生成 docs/DATA_
 python -m backend.scripts.generate_data_model --check  # 仅校验文档与 metadata/代码证据一致
 ```
 
-当前快照：**101 张表、1262 个字段、14 个模型模块**。新增/删除 ORM 表而未同步注解时生成器会报错，不静默漏表。
+当前快照：**135 张表、1748 个字段、19 个模型模块**。新增/删除 ORM 表而未同步注解时生成器会报错，不静默漏表。
 
 ## 口径
 
@@ -19,23 +19,23 @@ python -m backend.scripts.generate_data_model --check  # 仅校验文档与 meta
 - **敏感级别**：`L1 公开`（运维锁/无业务信息）；`L2 内部`（常规业务与运行元数据）；`L3 敏感`（审计、变更审批、凭据元数据、日志/报告、部署与变量历史）；`L4 高敏感`（口令哈希、MFA/私钥/令牌、密文凭据或加密变量值）。所有表默认不对外公开。
 - **边界**：这是**表级**数据字典；具体列约束以 SQLAlchemy 模型及迁移为准，完整列名见文末字段索引。
 
-## D-54 决策：冻结/变更窗口双模型与权威读路径
+## 冻结/变更窗口双模型与统一读路径
 
 > 决策日期：2026-12-21。范围仅冻结窗口与 CR 豁免；变更排期不是这两张表。
 
 ### 代码事实与结论
 
-1. **两张窗口表都是“冻结/禁发”语义，不是“排期”表。** v24 创建 `change_freeze_windows`（`backend/core/migrations.py:501`；
-   登记于 `backend/core/migrations.py:696`），模型为 `ChangeFreezeWindow`（`backend/release_audit/freeze.py:20`），
+1. **两张窗口表都是“冻结/禁发”语义，不是“排期”表。** v24 创建 `change_freeze_windows`（`backend/core/migrations.py:538`；
+   登记于 `backend/core/migrations.py:966`），模型为 `ChangeFreezeWindow`（`backend/release_audit/freeze.py:20`），
    只按 `application`（NULL/空=全局）区分发布应用。
-   v26 同批创建 `change_windows` 与 `change_tickets`（`backend/core/migrations.py:527`；登记于 `backend/core/migrations.py:698`），
+   v26 同批创建 `change_windows` 与 `change_tickets`（`backend/core/migrations.py:564`；登记于 `backend/core/migrations.py:968`），
    模型分别为 `ChangeWindow`（`backend/models/infra_ops.py:157`）与 `ChangeTicket`（`backend/models/infra_ops.py:173`）；前者用 `scope=all|batch|infra`，
    后者是预批准 CR 豁免资格，不是排期。实际变更单的计划实施窗口保存在 `itsm_change_requests.planned_start/planned_end`。
 2. **历史事实是“两个独立日历”而非清晰分工**：`ensure_release_window_open` 原本只读 v24，
    `enforce_change_control` 原本只读 v26；
    而 `prod_gate`、ITSM 提交、日历与合规指标又同时读取两者，且 end 边界曾分别采用 `< ends_at` 与 `<= ends_at`。
    因此任何单表都不能单独作为全局“当前未冻结”的权威。
-3. **本轮决策：保留两表与既有 CRUD，不迁移/不删表；统一有效读模型。** 不修改 ORM 结构或迁移（本轮禁止改迁移），
+3. **稳定决策：保留两表与既有 CRUD，不迁移/不删表；统一有效读模型。** 该决策不修改 ORM 结构或既有迁移，
    以 `backend/release_audit/freeze.py` 中两个统一谓词作为运行时唯一有效判断：
    `find_effective_release_freeze`（`backend/release_audit/freeze.py:86`）与 `find_effective_infra_freeze`（`backend/release_audit/freeze.py:115`）。
    `ensure_release_window_open`（`backend/release_audit/freeze.py:154`）与 `enforce_change_control`
@@ -72,11 +72,11 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 
 | 表/路径 | 读点 | 写点 |
 | --- | --- | --- |
-| `change_freeze_windows` 服务与 API | `backend/release_audit/freeze.py:71`、`backend/release_audit/freeze.py:42`、`backend/release_audit/freeze.py:168`；`backend/api/release_audit.py:607`、`backend/api/release_audit.py:618`；`backend/api/release_audit.py:628`、`backend/api/release_audit.py:659` | `backend/release_audit/freeze.py:190`、`backend/release_audit/freeze.py:228`（仅由发布审核 API 调用） |
+| `change_freeze_windows` 服务与 API | `backend/release_audit/freeze.py:71`、`backend/release_audit/freeze.py:42`、`backend/release_audit/freeze.py:168`；`backend/api/release_audit.py:613`、`backend/api/release_audit.py:624`；`backend/api/release_audit.py:634`、`backend/api/release_audit.py:665` | `backend/release_audit/freeze.py:190`、`backend/release_audit/freeze.py:228`（仅由发布审核 API 调用） |
 | `change_windows` 服务与 API | `backend/infra_ops/change_control.py:54`、`backend/infra_ops/change_control.py:88`、`backend/infra_ops/change_control.py:268`；`backend/infra_ops/routes/change_control.py:32`；`backend/infra_ops/routes/change_control.py:44`、`backend/infra_ops/routes/change_control.py:75` | `backend/infra_ops/change_control.py:226`、`backend/infra_ops/change_control.py:258`（仅由 infra 变更控制 API 调用） |
-| `change_windows` 门禁读 | `backend/infra_ops/change_control.py:126` → `backend/release_audit/freeze.py:115`；infra/batch 调用方 `backend/infra_ops/routes/common.py:100`、`backend/infra_ops/routes/hosts.py:69`、`backend/infra_ops/routes/dr_drills.py:52`、`backend/infra_ops/routes/policies.py:67`、`backend/infra_ops/routes/middleware_params.py:75`、`backend/api/batch.py:192` | 无直接业务写入 |
-| `change_freeze_windows` 发布门禁读 | `backend/release_audit/freeze.py:154` → `backend/release_audit/freeze.py:86`；生产标准流水线与生产批量部署调用 `backend/release_audit/delivery.py:435`、`backend/release_audit/delivery.py:541` | 无直接业务写入 |
-| 两表在统一生产硬门禁/ITSM/指标中的读 | `prod_gate`：`backend/services/prod_gate.py:108`、`backend/services/prod_gate.py:125`、`backend/services/prod_gate.py:330`、`backend/services/prod_gate.py:331`；ITSM 提交/日历/计数：`backend/itsm_hub/routes/common.py:324`、`backend/itsm_hub/routes/changes.py:296`、`backend/itsm_hub/routes/change_center.py:455`、`backend/itsm_hub/routes/change_center.py:470`、`backend/itsm_hub/routes/change_center.py:485`、`backend/itsm_hub/routes/change_center.py:912`；合规指标：`backend/api/metrics.py:259`、`backend/api/metrics.py:286`、`backend/api/metrics.py:300` | 这些消费者只读；写点仍只有上述两个领域服务 |
+| `change_windows` 门禁读 | `backend/infra_ops/change_control.py:126` → `backend/release_audit/freeze.py:115`；infra/batch 调用方 `backend/infra_ops/routes/common.py:100`、`backend/infra_ops/routes/hosts.py:69`、`backend/infra_ops/routes/dr_drills.py:52`、`backend/infra_ops/routes/policies.py:67`、`backend/infra_ops/routes/middleware_params.py:75`、`backend/api/batch.py:193` | 无直接业务写入 |
+| `change_freeze_windows` 发布门禁读 | `backend/release_audit/freeze.py:154` → `backend/release_audit/freeze.py:86`；生产标准流水线与生产批量部署调用 `backend/release_audit/delivery.py:443`、`backend/release_audit/delivery.py:555` | 无直接业务写入 |
+| 两表在统一生产硬门禁/ITSM/指标中的读 | `prod_gate`：`backend/services/prod_gate.py:108`、`backend/services/prod_gate.py:125`、`backend/services/prod_gate.py:323`、`backend/services/prod_gate.py:324`；ITSM 提交/日历/计数：`backend/itsm_hub/routes/common.py:324`、`backend/itsm_hub/routes/changes.py:297`、`backend/itsm_hub/routes/change_center.py:458`、`backend/itsm_hub/routes/change_center.py:473`、`backend/itsm_hub/routes/change_center.py:488`、`backend/itsm_hub/routes/change_center.py:915`；合规指标：`backend/api/metrics.py:259`、`backend/api/metrics.py:286`、`backend/api/metrics.py:300` | 这些消费者只读；写点仍只有上述两个领域服务 |
 | `change_tickets` | `backend/infra_ops/change_control.py:126`（有效 CR 查询）、`backend/infra_ops/change_control.py:322`；`backend/infra_ops/routes/change_control.py:90`；`backend/infra_ops/routes/change_control.py:101`、`backend/infra_ops/routes/change_control.py:133` | `backend/infra_ops/change_control.py:284`、`backend/infra_ops/change_control.py:333`（仅由 infra 变更控制 API 调用） |
 
 > `backend/infra_ops/router.py` 与 `backend/itsm_hub/router.py` 中的同名 re-export 仅是兼容门面，不是额外读写路径。
@@ -90,7 +90,7 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 
 ## 按模块的数据字典
 
-### AAM 身份与治理（13 张）
+### AAM 身份与治理（19 张）
 
 > 模型模块：`backend.aam_portal.models`
 
@@ -101,27 +101,81 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 | `aam_auth_codes` | 18 | 一次性 OAuth2/OIDC 授权码、PKCE 挑战与令牌交换状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；授权码一次性消费 | L4 高敏感 |
 | `aam_dual_control_challenges` | 18 | 一次性双人复核挑战与哈希批准令牌 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
 | `aam_governance_policies` | 6 | AAM 治理与强制策略扩展开关 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
-| `aam_mfa_credentials` | 6 | 用户 TOTP MFA 凭据与防重放状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
-| `aam_oidc_clients` | 15 | 依赖方 OIDC 客户端注册、回调与密钥摘要 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
+| `aam_jml_requests` | 22 | 人员入转离申请与生效/撤权状态（无 HR 对接时人工驱动） | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `aam_mfa_credentials` | 8 | 用户 TOTP MFA 凭据与防重放状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
+| `aam_oidc_clients` | 16 | 依赖方 OIDC 客户端注册、回调与密钥摘要 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
 | `aam_password_policy_states` | 6 | 口令年龄、强制改密标记与历史哈希 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
 | `aam_policy_configs` | 11 | 全局 MFA 与会话安全策略 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 | `aam_rbac_matrix` | 9 | 子系统与角色的权限矩阵 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
-| `aam_sessions` | 17 | AAM SSO 活跃/吊销会话及令牌摘要 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
+| `aam_recert_campaigns` | 13 | 周期性权限复核活动与期限 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `aam_recert_items` | 14 | 权限复核逐条结论与逾期处理 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `aam_service_accounts` | 25 | 机器身份/服务账号、显式 audience、暂存轮换与撤销状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
+| `aam_sessions` | 18 | AAM SSO 活跃/吊销会话及令牌摘要 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
 | `aam_signing_keys` | 10 | RS256 令牌签发密钥与 JWKS 公钥 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；密钥按轮换流程处置 | L4 高敏感 |
+| `aam_third_party_access` | 20 | 第三方人员访问授权、担保人与合同到期撤权 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `aam_third_party_orgs` | 12 | 第三方组织与合同档案 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 | `aam_user_profiles` | 8 | 三权角色、组织范围声明绑定 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 
-### 核心运维（账号、资产、告警、批量、审计）（12 张）
+### 阶段 A 共享工作流（6 张）
+
+> 模型模块：`backend.workflow.models`
+
+| 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
+| --- | ---: | --- | --- | --- |
+| `workflow_decisions` | 11 | 逐阶段审批决定、意见、证据摘要与委托来源 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `workflow_definitions` | 9 | 版本化工作流定义与阶段配置（历史版本只读） | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `workflow_delegations` | 11 | 限时工作流审批委托关系 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `workflow_events` | 7 | 工作流状态迁移领域事件留痕 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `workflow_instance_stages` | 16 | 实例阶段状态、审批模式、截止与升级信息 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `workflow_instances` | 18 | 工作流实例、业务引用、当前阶段与最终结果 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+
+### 阶段 A 领域事件 Outbox（4 张）
+
+> 模型模块：`backend.domain_events.models`
+
+| 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
+| --- | ---: | --- | --- | --- |
+| `domain_event_consumer_offsets` | 6 | 各消费者单调推进的事件消费游标 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `domain_event_dead_letters` | 16 | 耗尽重试或副作用不明确的死信及人工处置状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `domain_event_deliveries` | 11 | 消费幂等记录、尝试次数与失败原因 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `domain_events_outbox` | 21 | 事务内写入的通用领域事件 outbox、租约、重试与终态 | 已处理事件保留审计追溯；unknown 与 dead-letter 人工定责后按治理归档，不自动删除 | L3 敏感 |
+
+### 阶段 A 通知中心（6 张）
+
+> 模型模块：`backend.notification_center.models`
+
+| 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
+| --- | ---: | --- | --- | --- |
+| `notification_deliveries` | 22 | 通知中心逐订阅投递任务与状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `notification_delivery_attempts` | 8 | 通知渠道投递尝试与失败原因（不含凭据明文） | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `notification_digests` | 15 | 用户摘要窗口、状态与幂等去重键 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `notification_oncall_agents` | 9 | 限时值班代理与转交关系 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `notification_preferences` | 12 | 用户时区、免打扰窗口与摘要偏好 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `notification_subscriptions` | 10 | 用户事件类型、严重度、渠道订阅与即时或摘要选择 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+
+### 阶段 A 主数据登记表（3 张）
+
+> 模型模块：`backend.master_data.models`
+
+| 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
+| --- | ---: | --- | --- | --- |
+| `master_organizations` | 10 | 组织主数据稳定 ID、层级与状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `master_service_catalog` | 12 | 服务目录主数据及组织/供应商 FK 引用 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `master_vendors` | 10 | 供应商主数据稳定 ID、风险级别与状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+
+### 核心运维（账号、资产、告警、批量、审计）（13 张）
 
 > 模型模块：`backend.models.models`
 
 | 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
 | --- | ---: | --- | --- | --- |
 | `alert_events` | 15 | 告警触发、确认、解决事件及通知派发结果 | 自动：仅 resolved 且 fired_at 早于 OPS_ALERT_RETENTION_DAYS（默认 90；0 禁用） | L2 内部 |
+| `alert_notification_outbox` | 17 | 逐事件、逐渠道的通知投递尝试、退避与成功状态 | 随 alert_events 级联清理；成功渠道不重复投递 | L3 敏感 |
 | `alert_rules` | 16 | 告警规则、阈值、静默窗口与渠道绑定 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `audit_chain_head` | 3 | 业务审计哈希链的单行头指针 | 已入哈希链记录不自动删除；到期仅允许带锚点的归档/检查点流程 | L3 敏感 |
 | `audit_logs` | 13 | 统一操作与安全审计日志（带关联 ID 的哈希链） | 条件自动：仅删除未入链（entry_hash IS NULL）且早于 OPS_AUDIT_RETENTION_DAYS 的行（默认 180；0 禁用）；已入链行不自动删除 | L3 敏感 |
 | `batch_job_results` | 11 | 批量任务逐主机执行结果与输出 | 随批任务清理：删除 executed_at 早于 OPS_BATCH_RETENTION_DAYS 的结果（默认 90；0 禁用） | L3 敏感 |
-| `batch_jobs` | 13 | 批量任务定义、状态、发起人与命令摘要 | 自动：仅终端状态且 created_at 早于 OPS_BATCH_RETENTION_DAYS 的任务（默认 90；0 禁用） | L3 敏感 |
+| `batch_jobs` | 15 | 批量任务定义、状态、发起人与命令摘要 | 自动：仅终端状态且 created_at 早于 OPS_BATCH_RETENTION_DAYS 的任务（默认 90；0 禁用） | L3 敏感 |
 | `metric_snapshots` | 11 | 服务器资产指标时间序列快照 | 自动：每资产保留最新 OPS_MAX_METRIC_POINTS 条（默认 300） | L2 内部 |
 | `notification_channels` | 6 | 通知渠道类型、地址配置及加密后的 webhook/SMTP 等密钥 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；停用渠道按业务删除 | L4 高敏感 |
 | `ops_seed_lock` | 3 | 首次演示种子写入的跨进程并发锁 | 单行运行状态；无业务保留价值 | L1 公开 |
@@ -188,14 +242,14 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 
 | 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
 | --- | ---: | --- | --- | --- |
-| `release_audit_env_assets` | 8 | 按分类/应用/投产日/键隔离的发布环境变量值 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；保留投产日版本快照 | L3 敏感 |
+| `release_audit_env_assets` | 10 | 按分类/应用/投产日/键隔离的发布环境变量值 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；保留投产日版本快照 | L3 敏感 |
 | `release_audit_env_history` | 15 | 发布环境变量资产变更前/后历史 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；审计历史 | L3 敏感 |
 | `release_audit_knowledge` | 5 | 发布审核 RAG 规范库与检索条目 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `release_audit_pipelines` | 11 | 发布审核 PaaS 可视化流水线定义 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `release_audit_runs` | 11 | 发布文档审核结论、Diff、Trace 与报告 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 | `release_audit_settings` | 2 | 发布审核 LLM/集成设置（可能含加密密钥） | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L4 高敏感 |
-| `release_batch_deployments` | 16 | 发布中心批量机部署记录、逐台进度与审批关联 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
-| `release_deployment_runs` | 15 | 标准流水线部署运行、阶段状态与日志 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `release_batch_deployments` | 18 | 发布中心批量机部署记录、逐台进度与审批关联 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `release_deployment_runs` | 17 | 标准流水线部署运行、阶段状态与日志 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 | `release_production_approvals` | 11 | 投产文档审批、审阅人、意见与状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；合规留痕 | L2 内部 |
 | `release_standard_pipelines` | 10 | 标准模测/生产流水线模板与阶段定义 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 
@@ -212,6 +266,21 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 | `itsm_emergency_exemptions` | 12 | 紧急豁免批复、到期状态、审阅人与复盘关联 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 | `itsm_inbox_read_receipts` | 4 | 统一待办的每用户已读回执 | 自动：删除 read_at 早于 OPS_INBOX_RECEIPT_RETENTION_DAYS 的回执（默认 90；0 禁用） | L2 内部 |
 | `itsm_major_incident_reports` | 20 | 重大故障报告、时间线、根因与行动项 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺；合规留痕 | L3 敏感 |
+
+### ITSM 问题、SLA、知识与改进行动（8 张）
+
+> 模型模块：`backend.itsm_hub.mvp_models`
+
+| 表名 | 字段数 | 用途 | 保留策略 | 敏感级别 |
+| --- | ---: | --- | --- | --- |
+| `itsm_business_calendars` | 9 | SLA 业务日历、时区、营业时段与节假日 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `itsm_improvement_actions` | 15 | 来源于复盘、事件、问题或已知错误的改进行动 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `itsm_knowledge_articles` | 15 | 知识文章、审核、发布、退役状态与工作流实例引用 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `itsm_known_errors` | 16 | 已知错误、症状、根因与规避措施及审核状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `itsm_problem_incident_links` | 8 | 问题与多事件的稳定 ID 引用和证据摘要 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `itsm_problems` | 26 | 问题记录、根因证据、状态机、重开原因与外部执行引用摘要 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
+| `itsm_sla_policies` | 15 | SLA 目标、日历引用、暂停条件与升级规则 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
+| `itsm_sla_trackers` | 13 | 问题与改进行动的 SLA 累计、暂停与升级状态 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L3 敏感 |
 
 ### QA 门禁（4 张）
 
@@ -234,7 +303,7 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 | `obs_alert_escalation_policies` | 12 | 告警超时升级策略与通知目标 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `obs_alert_rules` | 17 | 观测域告警规则兼容元数据 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `obs_incident_responders` | 7 | 协同事件响应人与职责 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
-| `obs_incident_timeline` | 6 | 协同事件时间线及自动/人工记录 | 自动：全局保留最新 OPS_MAX_LOG_ENTRIES 条（默认 2000；D-56） | L2 内部 |
+| `obs_incident_timeline` | 6 | 协同事件时间线及自动/人工记录 | 自动：全局保留最新 OPS_MAX_LOG_ENTRIES 条（默认 2000） | L2 内部 |
 | `obs_incidents` | 16 | 运维协同事件、严重级别、状态与负责人 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `obs_log_entries` | 7 | 观测域结构化日志与来源 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
 | `obs_oncall_shifts` | 12 | 值班排班、联系人、经理与时间窗口 | 未纳入自动保留清理；按业务生命周期保留/人工归档，非自动删除承诺 | L2 内部 |
@@ -300,23 +369,61 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 - `aam_auth_codes` (18)：`id`, `code`, `client_id`, `redirect_uri`, `subject`, `username`, `display_name`, `email`, `role`, `groups`, `scope`, `nonce`, `code_challenge`, `code_challenge_method`, `consumed`, `mfa_verified`, `expires_at`, `created_at`
 - `aam_dual_control_challenges` (18)：`id`, `challenge_id`, `action`, `resource_id`, `requester`, `change_request_id`, `reason`, `status`, `approver`, `comment`, `mfa_verified`, `approval_token_hash`, `approved_at`, `token_expires_at`, `consumed_at`, `consumed_by`, `expires_at`, `created_at`
 - `aam_governance_policies` (6)：`id`, `policy_key`, `mfa_enforce_dual_control`, `mfa_enforce_high_risk_login`, `updated_by`, `updated_at`
-- `aam_mfa_credentials` (6)：`id`, `username`, `secret_encrypted`, `confirmed_at`, `last_used_step`, `created_at`
-- `aam_oidc_clients` (15)：`id`, `client_id`, `client_name`, `app_code`, `client_secret_hash`, `redirect_uris`, `grant_types`, `scopes`, `require_pkce`, `token_auth_method`, `token_ttl_minutes`, `owner`, `status`, `created_at`, `updated_at`
+- `aam_jml_requests` (22)：`id`, `request_id`, `request_type`, `target_username`, `display_name`, `email`, `department`, `business_line`, `requested_role`, `requested_triad_role`, `reason`, `source`, `status`, `requester`, `approver`, `approver_comment`, `approved_at`, `applied_at`, `applied_by`, `created_at`, `updated_at`, `seeded_demo`
+- `aam_mfa_credentials` (8)：`id`, `username`, `secret_encrypted`, `confirmed_at`, `last_used_step`, `pending_secret_encrypted`, `pending_created_at`, `created_at`
+- `aam_oidc_clients` (16)：`id`, `client_id`, `client_name`, `app_code`, `client_secret_hash`, `redirect_uris`, `grant_types`, `scopes`, `audiences`, `require_pkce`, `token_auth_method`, `token_ttl_minutes`, `owner`, `status`, `created_at`, `updated_at`
 - `aam_password_policy_states` (6)：`id`, `username`, `password_changed_at`, `must_change_password`, `history_hashes`, `updated_at`
 - `aam_policy_configs` (11)：`id`, `policy_key`, `mfa_required`, `mfa_methods`, `pkce_s256_required`, `session_timeout_minutes`, `idle_lock_minutes`, `max_concurrent_sessions`, `password_rotation_days`, `updated_by`, `updated_at`
 - `aam_rbac_matrix` (9)：`id`, `role_code`, `role_name`, `app_code`, `permissions`, `sod_conflicts`, `description`, `updated_by`, `updated_at`
-- `aam_sessions` (17)：`id`, `session_id`, `subject`, `username`, `display_name`, `role`, `client_id`, `ip_address`, `user_agent`, `mfa_verified`, `status`, `created_at`, `last_seen_at`, `expires_at`, `revoked_at`, `revoked_by`, `seeded_demo`
+- `aam_recert_campaigns` (13)：`id`, `campaign_id`, `name`, `scope`, `reviewer`, `due_at`, `overdue_action`, `status`, `created_by`, `created_at`, `updated_at`, `completed_at`, `seeded_demo`
+- `aam_recert_items` (14)：`id`, `campaign_id`, `username`, `current_role`, `current_triad_role`, `department`, `decision`, `target_role`, `comment`, `decided_by`, `decided_at`, `applied_at`, `created_at`, `updated_at`
+- `aam_service_accounts` (25)：`id`, `service_account_id`, `name`, `description`, `owner`, `audiences`, `scopes`, `token_ttl_minutes`, `secret_hash`, `secret_fingerprint`, `secret_version`, `pending_secret_hash`, `pending_secret_fingerprint`, `pending_secret_version`, `pending_created_at`, `revocation_epoch`, `status`, `last_used_at`, `expires_at`, `created_by`, `created_at`, `updated_at`, `revoked_at`, `revoked_by`, `seeded_demo`
+- `aam_sessions` (18)：`id`, `session_id`, `subject`, `username`, `display_name`, `role`, `client_id`, `ip_address`, `user_agent`, `mfa_verified`, `user_token_version`, `status`, `created_at`, `last_seen_at`, `expires_at`, `revoked_at`, `revoked_by`, `seeded_demo`
 - `aam_signing_keys` (10)：`id`, `kid`, `algorithm`, `public_jwk`, `private_pem_encrypted`, `fingerprint_sha256`, `status`, `created_at`, `rotated_at`, `expires_at`
+- `aam_third_party_access` (20)：`id`, `access_id`, `org_code`, `username`, `full_name`, `email`, `contract_ref`, `sponsor`, `owner`, `allowed_scopes`, `valid_from`, `contract_expires_at`, `status`, `auto_revoked_at`, `revoked_by`, `revoke_reason`, `created_by`, `created_at`, `updated_at`, `seeded_demo`
+- `aam_third_party_orgs` (12)：`id`, `org_code`, `name`, `org_type`, `sponsor`, `contact_name`, `contact_email`, `status`, `created_by`, `created_at`, `updated_at`, `seeded_demo`
 - `aam_user_profiles` (8)：`id`, `username`, `triad_role`, `department`, `business_line`, `assigned_by`, `created_at`, `updated_at`
+
+### 阶段 A 共享工作流
+
+- `workflow_decisions` (11)：`id`, `instance_id`, `stage_id`, `reviewer`, `acted_as`, `decision`, `comment`, `evidence_json`, `correlation_id`, `idempotency_key`, `created_at`
+- `workflow_definitions` (9)：`id`, `key`, `version`, `name`, `description`, `stages_json`, `status`, `created_by`, `created_at`
+- `workflow_delegations` (11)：`id`, `delegator`, `delegate`, `workflow_key`, `starts_at`, `ends_at`, `enabled`, `reason`, `created_by`, `created_at`, `updated_at`
+- `workflow_events` (7)：`id`, `instance_id`, `stage_id`, `event_type`, `payload_json`, `correlation_id`, `created_at`
+- `workflow_instance_stages` (16)：`id`, `instance_id`, `stage_key`, `name`, `position`, `approval_mode`, `required_roles_json`, `status`, `required_count`, `decided_count`, `due_at`, `escalated_at`, `escalation_target`, `completed_at`, `created_at`, `updated_at`
+- `workflow_instances` (18)：`id`, `instance_no`, `definition_id`, `definition_key`, `definition_version`, `business_type`, `business_id`, `title`, `status`, `outcome`, `current_stage`, `context_json`, `correlation_id`, `idempotency_key`, `created_by`, `created_at`, `updated_at`, `completed_at`
+
+### 阶段 A 领域事件 Outbox
+
+- `domain_event_consumer_offsets` (6)：`id`, `consumer_name`, `event_type`, `last_event_id`, `last_outbox_id`, `updated_at`
+- `domain_event_dead_letters` (16)：`id`, `outbox_id`, `event_id`, `consumer_name`, `event_type`, `event_version`, `payload_json`, `error`, `attempts`, `resolution_status`, `correlation_id`, `created_at`, `updated_at`, `resolved_by`, `resolved_at`, `resolution_note`
+- `domain_event_deliveries` (11)：`id`, `consumer_name`, `outbox_id`, `event_id`, `status`, `attempts`, `last_error`, `correlation_id`, `idempotency_key`, `created_at`, `processed_at`
+- `domain_events_outbox` (21)：`id`, `event_id`, `event_type`, `event_version`, `aggregate_type`, `aggregate_id`, `payload_json`, `correlation_id`, `idempotency_key`, `status`, `attempts`, `max_attempts`, `next_attempt_at`, `lease_owner`, `lease_token`, `lease_expires_at`, `last_error`, `claim_reason`, `created_at`, `updated_at`, `processed_at`
+
+### 阶段 A 通知中心
+
+- `notification_deliveries` (22)：`id`, `alert_event_id`, `source_outbox_id`, `event_type`, `severity`, `recipient`, `channel`, `title`, `message`, `status`, `delivery_mode`, `dedupe_key`, `correlation_id`, `attempts`, `max_attempts`, `next_attempt_at`, `claim_token`, `last_error`, `digest_id`, `created_at`, `updated_at`, `delivered_at`
+- `notification_delivery_attempts` (8)：`id`, `delivery_id`, `attempt_no`, `channel`, `status`, `error`, `correlation_id`, `attempted_at`
+- `notification_digests` (15)：`id`, `username`, `window_start`, `window_end`, `scheduled_for`, `status`, `item_count`, `attempts`, `max_attempts`, `last_error`, `correlation_id`, `dedupe_key`, `created_at`, `updated_at`, `sent_at`
+- `notification_oncall_agents` (9)：`id`, `principal_username`, `agent_username`, `starts_at`, `ends_at`, `enabled`, `created_by`, `created_at`, `updated_at`
+- `notification_preferences` (12)：`id`, `username`, `timezone`, `dnd_enabled`, `dnd_start`, `dnd_end`, `digest_enabled`, `digest_frequency`, `digest_hour`, `digest_minute`, `created_at`, `updated_at`
+- `notification_subscriptions` (10)：`id`, `username`, `event_type`, `min_severity`, `channels_json`, `delivery_mode`, `enabled`, `created_by`, `created_at`, `updated_at`
+
+### 阶段 A 主数据登记表
+
+- `master_organizations` (10)：`id`, `code`, `name`, `parent_id`, `status`, `owner`, `description`, `created_by`, `created_at`, `updated_at`
+- `master_service_catalog` (12)：`id`, `code`, `name`, `description`, `criticality`, `status`, `owning_org_id`, `vendor_id`, `owner_username`, `created_by`, `created_at`, `updated_at`
+- `master_vendors` (10)：`id`, `code`, `name`, `status`, `risk_level`, `contact_ref`, `description`, `created_by`, `created_at`, `updated_at`
 
 ### 核心运维（账号、资产、告警、批量、审计）
 
 - `alert_events` (15)：`id`, `rule_id`, `rule_name`, `asset_id`, `hostname`, `severity`, `metric`, `current_value`, `threshold`, `message`, `status`, `dispatch_status`, `fired_at`, `acknowledged_by`, `resolved_at`
+- `alert_notification_outbox` (17)：`id`, `event_id`, `channel_id`, `kind`, `channel_name`, `title`, `message`, `status`, `attempts`, `max_attempts`, `next_attempt_at`, `last_attempt_at`, `delivered_at`, `last_error`, `claim_token`, `created_at`, `updated_at`
 - `alert_rules` (16)：`id`, `name`, `metric`, `operator`, `threshold`, `severity`, `target_group`, `silence_minutes`, `silenced_until`, `denoise_window_seconds`, `for_seconds`, `notify_on_resolve`, `enabled`, `channel_ids`, `created_at`, `updated_at`
 - `audit_chain_head` (3)：`id`, `last_hash`, `last_id`
 - `audit_logs` (13)：`id`, `username`, `module`, `action`, `target`, `detail`, `client_ip`, `status`, `correlation_id`, `prev_hash`, `entry_hash`, `app_id`, `created_at`
 - `batch_job_results` (11)：`id`, `job_id`, `asset_id`, `hostname`, `ip`, `status`, `exit_code`, `stdout`, `stderr`, `duration_ms`, `executed_at`
-- `batch_jobs` (13)：`id`, `name`, `execution_type`, `command`, `target_asset_ids`, `status`, `total_targets`, `success_count`, `failed_count`, `operator`, `duration_ms`, `created_at`, `finished_at`
+- `batch_jobs` (15)：`id`, `name`, `execution_type`, `command`, `target_asset_ids`, `status`, `total_targets`, `success_count`, `failed_count`, `operator`, `duration_ms`, `created_at`, `claim_token`, `claimed_at`, `finished_at`
 - `metric_snapshots` (11)：`id`, `asset_id`, `hostname`, `cpu_usage`, `mem_usage`, `disk_usage`, `disk_io_mbps`, `net_in_kbps`, `net_out_kbps`, `load_avg`, `recorded_at`
 - `notification_channels` (6)：`id`, `name`, `channel_type`, `config_json`, `enabled`, `created_at`
 - `ops_seed_lock` (3)：`id`, `acquired_at`, `owner`
@@ -367,14 +474,14 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 
 ### 发布审核与交付
 
-- `release_audit_env_assets` (8)：`id`, `category`, `service_name`, `release_date`, `item_key`, `item_value`, `status`, `updated_at`
+- `release_audit_env_assets` (10)：`id`, `category`, `service_name`, `release_date`, `version`, `image_digest`, `item_key`, `item_value`, `status`, `updated_at`
 - `release_audit_env_history` (15)：`id`, `asset_id`, `old_category`, `old_service_name`, `old_release_date`, `old_item_key`, `old_item_value`, `old_status`, `new_category`, `new_service_name`, `new_release_date`, `new_item_key`, `new_item_value`, `new_status`, `changed_at`
 - `release_audit_knowledge` (5)：`id`, `title`, `category`, `content`, `created_at`
 - `release_audit_pipelines` (11)：`id`, `commit_id`, `branch`, `author`, `service_name`, `release_date`, `commit_msg`, `git_diff`, `paas_status`, `deploy_env`, `created_at`
 - `release_audit_runs` (11)：`id`, `service_name`, `release_date`, `pipeline_id`, `verdict`, `summary`, `diff_json`, `trace_json`, `report_md`, `created_by`, `created_at`
 - `release_audit_settings` (2)：`key`, `value`
-- `release_batch_deployments` (16)：`id`, `application`, `release_date`, `environment`, `hosts_json`, `results_json`, `status`, `total_hosts`, `success_count`, `failed_count`, `requested_by`, `approval_id`, `note`, `started_at`, `finished_at`, `created_at`
-- `release_deployment_runs` (15)：`id`, `pipeline_id`, `pipeline_name`, `pipeline_type`, `application`, `release_date`, `status`, `stages_json`, `logs_json`, `requested_by`, `approval_id`, `note`, `started_at`, `finished_at`, `created_at`
+- `release_batch_deployments` (18)：`id`, `application`, `release_date`, `version`, `image_digest`, `environment`, `hosts_json`, `results_json`, `status`, `total_hosts`, `success_count`, `failed_count`, `requested_by`, `approval_id`, `note`, `started_at`, `finished_at`, `created_at`
+- `release_deployment_runs` (17)：`id`, `pipeline_id`, `pipeline_name`, `pipeline_type`, `application`, `release_date`, `version`, `image_digest`, `status`, `stages_json`, `logs_json`, `requested_by`, `approval_id`, `note`, `started_at`, `finished_at`, `created_at`
 - `release_production_approvals` (11)：`id`, `application`, `release_date`, `title`, `document_content`, `status`, `submitted_by`, `reviewed_by`, `review_comment`, `created_at`, `reviewed_at`
 - `release_standard_pipelines` (10)：`id`, `name`, `pipeline_type`, `description`, `stages_json`, `requires_approval`, `enabled`, `created_by`, `created_at`, `updated_at`
 
@@ -387,6 +494,17 @@ ITSM 紧急变更与 PAM JIT 仍由 `prod_gate` 独立校验，不由 `ChangeTic
 - `itsm_emergency_exemptions` (12)：`id`, `exemption_no`, `ticket_id`, `reason`, `expires_at`, `reviewer`, `status`, `created_by`, `post_review_id`, `reviewed_at`, `created_at`, `updated_at`
 - `itsm_inbox_read_receipts` (4)：`id`, `username`, `item_id`, `read_at`
 - `itsm_major_incident_reports` (20)：`id`, `incident_no`, `title`, `severity`, `application`, `summary`, `impact_scope`, `regulatory_report`, `root_cause`, `rca`, `action_items_json`, `status`, `detected_at`, `resolved_at`, `reported_at`, `closed_at`, `created_by`, `closed_by`, `created_at`, `updated_at`
+
+### ITSM 问题、SLA、知识与改进行动
+
+- `itsm_business_calendars` (9)：`id`, `code`, `name`, `timezone`, `weekly_schedule_json`, `holidays_json`, `enabled`, `created_at`, `updated_at`
+- `itsm_improvement_actions` (15)：`id`, `action_no`, `title`, `description`, `source_type`, `source_ref`, `problem_id`, `owner`, `priority`, `status`, `due_at`, `completed_at`, `created_by`, `created_at`, `updated_at`
+- `itsm_knowledge_articles` (15)：`id`, `article_no`, `title`, `summary`, `content`, `category`, `status`, `workflow_instance_id`, `author`, `reviewer`, `published_at`, `retired_at`, `retire_reason`, `created_at`, `updated_at`
+- `itsm_known_errors` (16)：`id`, `known_error_no`, `problem_id`, `title`, `symptom`, `root_cause`, `workaround`, `status`, `workflow_instance_id`, `created_by`, `reviewed_by`, `published_at`, `retired_at`, `retire_reason`, `created_at`, `updated_at`
+- `itsm_problem_incident_links` (8)：`id`, `problem_id`, `incident_source`, `incident_id`, `incident_ref`, `evidence_digest`, `linked_by`, `created_at`
+- `itsm_problems` (26)：`id`, `problem_no`, `title`, `description`, `severity`, `status`, `application_id`, `service_id`, `owner`, `assigned_to`, `root_cause`, `workaround`, `evidence_json`, `change_ref`, `execution_ref`, `execution_evidence_digest`, `resolution_summary`, `reopen_reason`, `reopen_count`, `workflow_instance_id`, `correlation_id`, `created_by`, `created_at`, `updated_at`, `resolved_at`, `closed_at`
+- `itsm_sla_policies` (15)：`id`, `code`, `name`, `description`, `service_id`, `severity`, `response_minutes`, `resolution_minutes`, `calendar_id`, `pause_statuses_json`, `escalation_rules_json`, `enabled`, `created_by`, `created_at`, `updated_at`
+- `itsm_sla_trackers` (13)：`id`, `policy_id`, `subject_type`, `subject_id`, `started_at`, `paused_at`, `pause_reason`, `paused_seconds_total`, `last_state`, `escalation_level`, `last_evaluated_at`, `created_at`, `updated_at`
 
 ### QA 门禁
 

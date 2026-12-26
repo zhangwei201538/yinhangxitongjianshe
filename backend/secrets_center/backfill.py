@@ -320,7 +320,7 @@ def backfill_secret_ledger(
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m backend.secrets_center.backfill",
-        description="D-52 凭据与证书台账一次性回填（只建台账，不复制密文、不改原表）",
+        description="凭据与证书台账一次性回填（只建台账，不复制密文、不改原表）",
     )
     parser.add_argument("--dry-run", action="store_true", help="仅统计将创建/跳过的数量，不写数据库")
     parser.add_argument("--actor", default="cli:secrets-backfill", help="事件/审计记录中的操作者标识")

@@ -1,22 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, getCurrentInstance, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
-  approveChangeRequest,
-  closeChangeRequestPvt,
-  createChangeRequest,
-  executeChangeRequest,
   fetchChangeMetrics,
   listChangeRequests,
-  rejectChangeRequest,
-  rollbackChangeRequest,
-  startPvtChangeRequest,
-  submitChangeRequest,
   type ChangeLevel,
   type ChangeMetricsResponse,
   type ChangeRequestItem,
   type ChangeStatus,
   type DataSourceStatus,
 } from '@/api/itsm'
+import {
+  approveChangeRequest,
+  closeChangeRequestPvt,
+  createChangeRequest,
+  executeChangeRequest,
+  rejectChangeRequest,
+  rollbackChangeRequest,
+  startPvtChangeRequest,
+  submitChangeRequest,
+} from '@/api/itsmPortal'
 import DualControlModal, { type DualControlConfirmPayload } from '@/components/DualControlModal.vue'
 import MobileActionBar, { type MobileActionItem } from '@/components/MobileActionBar.vue'
 import ChangeCalendarView from '@/components/itsm/ChangeCalendarView.vue'
@@ -29,6 +32,8 @@ import { useUiStore } from '@/stores/ui'
 
 const auth = useAuthStore()
 const ui = useUiStore()
+const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$route)
+const route = hasRouter ? useRoute() : null
 const canWrite = computed(() => auth.can('operator'))
 const isAdmin = computed(() => auth.isAdmin)
 
@@ -40,8 +45,10 @@ const source = ref<DataSourceStatus>('live')
 const statusNote = ref('')
 const items = ref<ChangeRequestItem[]>([])
 const selectedId = ref<number | null>(null)
+const deepLinkError = ref('')
 const formOpen = ref(false)
 const formError = ref('')
+const actionError = ref('')
 const rejectComment = ref('')
 const pvtNote = ref('')
 const rollbackReason = ref('')
@@ -76,6 +83,7 @@ const STEP_LABELS: Record<ChangeStatus, string> = {
   executing: '执行中',
   pvt_pending: '待 PVT 验证',
   closed: '已关闭',
+  failed: '执行失败',
   rolled_back: '已回退',
   rejected: '已驳回',
 }
@@ -85,7 +93,10 @@ const LEVEL_LABELS: Record<ChangeLevel, string> = {
   emergency: '紧急变更',
 }
 
-const selected = computed(() => items.value.find((i) => i.id === selectedId.value) ?? items.value[0] ?? null)
+const selected = computed(() => {
+  if (deepLinkError.value) return null
+  return items.value.find((i) => i.id === selectedId.value) ?? items.value[0] ?? null
+})
 const canRollback = computed(
   () => selected.value !== null && ['approved', 'executing', 'pvt_pending'].includes(selected.value.status),
 )
@@ -117,6 +128,59 @@ function parseApprovers(raw: string): string[] {
   )
 }
 
+function getRequestedDeepLink(): { change: string; cr: string } {
+  if (route) {
+    const rawChange = Array.isArray(route.query.change) ? route.query.change[0] : route.query.change
+    const rawCr = Array.isArray(route.query.cr) ? route.query.cr[0] : route.query.cr
+    return {
+      change: typeof rawChange === 'string' ? rawChange.trim() : '',
+      cr: typeof rawCr === 'string' ? rawCr.trim() : '',
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const sp = new URLSearchParams(window.location.search)
+    return {
+      change: (sp.get('change') || '').trim(),
+      cr: (sp.get('cr') || '').trim(),
+    }
+  }
+  return { change: '', cr: '' }
+}
+
+function applyDeepLinkSelection(list: ChangeRequestItem[]): boolean {
+  const { change, cr } = getRequestedDeepLink()
+  if (!change && !cr) {
+    deepLinkError.value = ''
+    return false
+  }
+  if (change) {
+    const numId = Number(change)
+    const found = Number.isInteger(numId) && numId > 0 ? list.find((i) => i.id === numId) : undefined
+    if (found) {
+      selectedId.value = found.id
+      deepLinkError.value = ''
+    } else {
+      selectedId.value = null
+      deepLinkError.value = `未找到目标变更单（change=${change}），请确认变更单号或当前权限。`
+    }
+    return true
+  }
+  const foundByCr = list.find((i) => i.cr_number.toLowerCase() === cr.toLowerCase() || String(i.id) === cr)
+  if (foundByCr) {
+    selectedId.value = foundByCr.id
+    deepLinkError.value = ''
+  } else {
+    selectedId.value = null
+    deepLinkError.value = `未找到目标变更单（cr=${cr}），请确认变更单号或当前权限。`
+  }
+  return true
+}
+
+function selectChangeItem(id: number): void {
+  deepLinkError.value = ''
+  selectedId.value = id
+}
+
 async function loadChanges() {
   loading.value = true
   try {
@@ -124,6 +188,9 @@ async function loadChanges() {
     items.value = res.items
     source.value = res.source
     statusNote.value = res.message || ''
+    if (applyDeepLinkSelection(res.items)) {
+      return
+    }
     if (res.items.length === 0) selectedId.value = null
     else if (selectedId.value === null || !res.items.some((i) => i.id === selectedId.value)) {
       selectedId.value = res.items[0].id
@@ -133,13 +200,21 @@ async function loadChanges() {
   }
 }
 
+if (route) {
+  watch(
+    () => [route.query.change, route.query.cr],
+    () => {
+      if (items.value.length > 0 || getRequestedDeepLink().change || getRequestedDeepLink().cr) {
+        applyDeepLinkSelection(items.value)
+      }
+    },
+  )
+}
+
 function validateCreateForm(): string {
   if (!form.title.trim()) return '请填写变更标题。'
   if (!form.impact_summary.trim() || form.impact_summary.trim().length < 6) return '影响面说明必填（至少 6 字）。'
   if (!form.rollback_plan.trim() || form.rollback_plan.trim().length < 6) return '回退方案必填（至少 6 字）。'
-  if (form.change_level === 'emergency' && !form.freeze_exemption_ref.trim()) {
-    return '紧急变更（尤其封网期内）必须填写豁免批复单号。'
-  }
   const approvers = parseApprovers(form.cab_approvers_text)
   const applicant = (auth.user?.username || '').trim().toLowerCase()
   const eligible = approvers.filter((name) => name.toLowerCase() !== applicant)
@@ -163,7 +238,7 @@ async function handleCreateSubmit() {
       rollback_plan: form.rollback_plan,
       planned_window_start: form.planned_window_start,
       planned_window_end: form.planned_window_end,
-      freeze_exemption_ref: form.freeze_exemption_ref,
+      freeze_exemption_ref: '',
       cab_approvers: parseApprovers(form.cab_approvers_text),
     })
     clearCrDraft(true)
@@ -178,12 +253,15 @@ async function handleCreateSubmit() {
 
 async function runAction(fn: () => Promise<unknown>, okMsg: string, failMsg: string) {
   acting.value = true
+  actionError.value = ''
   try {
     await fn()
     ui.notify(okMsg, 'success')
     await loadChanges()
   } catch (err) {
-    ui.notify(err instanceof Error ? err.message : failMsg, 'error')
+    const message = err instanceof Error ? err.message : failMsg
+    actionError.value = message
+    ui.notify(message, 'error')
   } finally {
     acting.value = false
   }
@@ -355,6 +433,10 @@ onMounted(() => {
       >
     </div>
 
+    <div v-if="deepLinkError" class="bank-error-box cr-action-error" role="alert" data-testid="cr-deeplink-error">
+      {{ deepLinkError }}
+    </div>
+
     <div v-if="source === 'unavailable'" class="cr-fallback-banner" role="status" data-testid="cr-fallback-banner">
       {{ statusNote || '未接入：/api/v1/itsm/changes 暂不可用。' }}
     </div>
@@ -383,7 +465,7 @@ onMounted(() => {
             type="button"
             class="bank-list-item"
             :class="{ 'is-active': selected?.id === item.id }"
-            @click="selectedId = item.id"
+            @click="selectChangeItem(item.id)"
           >
             <span class="bank-list-title">
               <span class="bank-mono">{{ item.cr_number }}</span>
@@ -396,6 +478,9 @@ onMounted(() => {
         </div>
 
         <div v-if="selected" class="cr-right-col">
+          <div v-if="actionError" class="bank-error-box cr-action-error" role="alert" data-testid="cr-action-error">
+            {{ actionError }}
+          </div>
           <ChangeRequestDetail
             v-model:reject-comment="rejectComment"
             v-model:pvt-note="pvtNote"
@@ -469,6 +554,10 @@ onMounted(() => {
 
 .cr-right-col {
   min-width: 0;
+}
+
+.cr-action-error {
+  margin: 12px 14px 0;
 }
 
 .cr-fallback-banner {

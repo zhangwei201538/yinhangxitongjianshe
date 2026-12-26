@@ -1,4 +1,4 @@
-"""Compatibility facade for the D-36 service portal business logic.
+"""Compatibility facade for service-portal business logic.
 
 The implementation now lives in responsibility-focused submodules under
 ``backend.service_portal.services``:

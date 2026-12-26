@@ -22,6 +22,7 @@ HOSTS = {
     "audit": f"audit.{DOMAIN}",
     "infra": f"infra.{DOMAIN}",
     "obs": f"obs.{DOMAIN}",
+    "itsm": f"itsm.{DOMAIN}",
 }
 DEMO_HOSTS = [
     "control-plane-local",
@@ -151,6 +152,9 @@ check("[obs] obs overview 200", r.status_code == 200, f"{r.status_code}")
 r = client.get(f"https://{HOSTS['audit']}/api/v1/release-audit/summary", headers=login("audit"))
 check("[audit] release-audit summary 200", r.status_code == 200, f"{r.status_code}")
 
+itsm = login("itsm")
+r = client.get(f"https://{HOSTS['itsm']}/api/v1/itsm/inbox", headers=itsm)
+check("[itsm] ITSM host login and shared inbox 200", bool(itsm) and r.status_code == 200, f"{r.status_code}")
+
 print(f"\n=== 演示数据验证结果：{passed} 项通过，{failed} 项失败 ===")
 sys.exit(0 if failed == 0 else 1)
-

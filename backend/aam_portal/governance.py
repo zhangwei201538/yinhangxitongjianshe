@@ -13,7 +13,7 @@ from backend.aam_portal.models import (
     AamGovernancePolicy,
     AamUserProfile,
 )
-from backend.aam_portal.service import record_aam_audit
+from backend.aam_portal.service import record_aam_audit, revoke_user_aam_sessions
 from backend.core.time_utils import utc_iso_z, utc_now
 
 # Bank three-powers separation (三权分立): strictly mutually exclusive roles.
@@ -166,6 +166,7 @@ def assign_triad_role(
         return 409, {"error": "triad_role_conflict", "detail": mutex_err}
 
     profile = db.query(AamUserProfile).filter(AamUserProfile.username == username).first()
+    previous_triad_role = profile.triad_role if profile is not None else None
     if profile is None:
         profile = AamUserProfile(
             username=username,
@@ -181,6 +182,24 @@ def assign_triad_role(
         profile.business_line = (business_line or "").strip()
         profile.assigned_by = actor
     db.flush()
+
+    from backend.models.models import User
+
+    target_user = db.query(User).filter(User.username == username).first()
+    effective_prev = (
+        previous_triad_role
+        if previous_triad_role is not None
+        else (map_legacy_to_triad_role(target_user.role) if target_user is not None else None)
+    )
+    if target_user is not None and effective_prev != norm_role:
+        target_user.token_version = int(getattr(target_user, "token_version", 0) or 0) + 1
+        revoke_user_aam_sessions(
+            db,
+            username,
+            reason="triad_role_changed",
+            actor=actor,
+            ip_address=ip_address,
+        )
 
     record_aam_audit(
         db,

@@ -1,4 +1,4 @@
-"""REST API for 业务连续性与混沌灾备中心 (DR/BCM, D-35).
+"""REST API for 业务连续性与混沌灾备中心 (DR/BCM).
 
 Mounted by the lead at ``settings.API_PREFIX`` so paths resolve to ``/api/v1/dr-bcm/...``.
 """

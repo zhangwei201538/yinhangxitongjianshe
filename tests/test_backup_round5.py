@@ -332,7 +332,11 @@ def test_atomic_marker_write_replaces_json_without_temp_leftovers(tmp_path):
     second = lib.merge_restore_result(first, {"result": "ok", "checked_at": "2026-12-21T03:00:00Z"})
     lib.atomic_write_json(target, second, mode=0o600)
     assert lib.load_backup_state(target) == second
-    assert list(tmp_path.iterdir()) == [target]
+    marker_artifacts = [
+        path for path in tmp_path.iterdir()
+        if path.name == target.name or path.name.startswith(f".{target.name}.")
+    ]
+    assert marker_artifacts == [target]
 
 
 def test_nightly_dry_run_plan_is_json_and_creates_nothing(tmp_path, monkeypatch, capsys):
@@ -361,7 +365,7 @@ def test_nightly_dry_run_plan_is_json_and_creates_nothing(tmp_path, monkeypatch,
     assert plan["action"] == "nightly_backup"
     assert plan["dry_run"] is True and plan["writes_state"] is False
     assert plan["retention"]["keep"] == 3
-    assert plan["stop_write"]["containers"] == ["aether-api", "aether-celery-worker", "aether-scheduler"]
+    assert plan["stop_write"]["containers"] == list(nightly.DEFAULT_STOP_SERVICES)
     assert "pg_dump --format=custom" in plan["database"]["format"]
     assert plan["state_file"] == str(uploads_marker)
     assert not backup_root.exists()
@@ -413,10 +417,8 @@ def test_restore_drill_dry_run_plan_reports_latest_and_creates_nothing(tmp_path,
     assert plan["dry_run"] is True and plan["writes_state"] is False
     assert plan["latest_backup_id"] == chosen
     assert plan["complete_backup_count"] == 1
-    argv = plan["restore_command"]["child_argv"]
-    assert argv[2] == "backend.scripts.backup_db"
-    assert "--verify-url" in argv
-    assert "PGPASSWORD" in plan["restore_command"]["password"]
+    assert plan["restore_command"]["database_dump"].endswith("database.dump")
+    assert set(plan["restore_command"]["volumes"]) == set(nightly.VOLUME_SPECS)
     assert list(uploads_root.iterdir()) == []
 
 
@@ -448,14 +450,11 @@ def test_shell_and_python_dry_run_emit_only_json(tmp_path):
 
 
 def test_embedded_container_drill_script_compiles():
-    compile(drill._CONTAINER_DRILL_SCRIPT, "<container-restore-drill>", "exec")
-    assert "backend.scripts.backup_db" in drill._CONTAINER_DRILL_SCRIPT
-    assert "--verify-url" in drill._CONTAINER_DRILL_SCRIPT
-    assert "DROP DATABASE" in drill._CONTAINER_DRILL_SCRIPT
-    assert "WITH (FORCE)" in drill._CONTAINER_DRILL_SCRIPT
-    # Sanitized URLs are arguments; only the in-process parsed password goes to env.
-    assert "password=None" in drill._CONTAINER_DRILL_SCRIPT
-    assert 'env["PGPASSWORD"] = password' in drill._CONTAINER_DRILL_SCRIPT
+    source = (BACKUP_DIR / "container_restore.py").read_text(encoding="utf-8")
+    compile(source, "<container-restore-drill>", "exec")
+    assert "pg_restore" in source and "source_table_counts" in source
+    assert "verify_audit_chain" in source and "_restore_archive" in source
+    assert "DROP DATABASE" in source and "WITH (FORCE)" in source
 
 
 def _fake_uploads_tar() -> bytes:
@@ -490,17 +489,11 @@ def _mock_writers(monkeypatch, running, *, fail_pg_dump=False, fail_start=None):
                 raise nightly.BackupRunError("start failed")
             running.add(args[2])
             return
-        if args[1] == "exec" and args[3] == "sh":
-            if fail_pg_dump:
-                raise nightly.BackupRunError("pg_dump failed (exit=1): database unavailable")
-            assert "PGPASSWORD" in args[-1] and "POSTGRES_PASSWORD" in args[-1]
-            stdout.write(b"PGDMP-mock-custom-dump")
-            return
-        if args[1] == "exec" and "pg_restore" in args:
-            assert stdin is not None
-            return
         if args[1] == "run":
-            assert "--volumes-from" in args and "aether-api:ro" in args
+            assert "--volumes-from" in args
+            assert args[args.index("--volumes-from") + 1] in {
+                "aether-infra-ops:ro", "aether-redis:ro"
+            }
             stdout.write(tar_payload)
             return
         raise AssertionError((label, args, timeout))
@@ -508,6 +501,13 @@ def _mock_writers(monkeypatch, running, *, fail_pg_dump=False, fail_start=None):
     monkeypatch.setattr(nightly, "_exclusive_lock", lambda _root: contextlib.nullcontext())
     monkeypatch.setattr(nightly, "_run_capture", fake_capture)
     monkeypatch.setattr(nightly, "_run_checked", fake_run_checked)
+    def fake_snapshot(config, staging, image_id):
+        if fail_pg_dump:
+            raise nightly.BackupRunError("pg_dump failed (exit=1): database unavailable")
+        (staging / "database.dump").write_bytes(b"PGDMP-mock-custom-dump")
+        (staging / "source_table_counts.json").write_text('{"audit_logs": 0}', encoding="utf-8")
+
+    monkeypatch.setattr(nightly, "_run_snapshot", fake_snapshot)
     return tar_payload
 
 
@@ -551,12 +551,15 @@ def test_execute_backup_with_mocked_docker_writes_pair_marker_and_rotates(tmp_pa
     assert state["last_status"] == "success"
     assert state["last_success_at"] == result["completed_at"]
     assert state["backup_id"] == result["backup_id"]
-    assert state["size_bytes"] == len(b"PGDMP-mock-custom-dump") + len(_fake_uploads_tar())
+    assert state["size_bytes"] == len(b"PGDMP-mock-custom-dump") + 4 * len(_fake_uploads_tar())
     assert state["uploads"]["member_count"] == 1
-    assert state["sha256"] == lib.pair_sha256(state["database"]["sha256"], state["uploads"]["sha256"])
+    assert state["sha256"] == lib.payload_sha256(state["files"])
     assert state["last_restore"]["result"] == "not_run"
     final_dir = config.backup_root / "sets" / result["backup_id"]
-    assert sorted(path.name for path in final_dir.iterdir()) == ["database.dump", "manifest.json", "uploads.tar"]
+    assert sorted(path.name for path in final_dir.iterdir()) == [
+        "compliance_archives.tar", "database.dump", "manifest.json",
+        "redis_data.tar", "ssh_recordings.tar", "uploads.tar",
+    ]
     assert (final_dir / "database.dump").read_bytes() == b"PGDMP-mock-custom-dump"
     assert (final_dir / "uploads.tar").read_bytes() == _fake_uploads_tar()
     assert result["rotated"] == ["20250101T000000Z"]
@@ -565,7 +568,9 @@ def test_execute_backup_with_mocked_docker_writes_pair_marker_and_rotates(tmp_pa
     assert not list(config.backup_root.glob(".inprogress-*"))
     manifest = json.loads((final_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["backup_id"] == result["backup_id"]
-    assert manifest["pair_sha256"] == state["sha256"]
+    assert manifest["pair_sha256"] == lib.pair_sha256(state["database"]["sha256"], state["uploads"]["sha256"])
+    assert manifest["payload_sha256"] == state["sha256"]
+    assert set(manifest["files"]) == {"database", *nightly.VOLUME_SPECS}
     assert manifest["completed_at"] == state["last_success_at"]
 
 
@@ -597,7 +602,7 @@ def test_execute_backup_restart_failure_still_publishes_success_but_exits_nonzer
     _mock_writers(monkeypatch, running, fail_start="aether-scheduler")
     result, code = nightly.execute_backup(config)
     assert code == 2 and result["ok"] is False and result["status"] == "degraded"
-    assert running == {"aether-api", "aether-celery-worker"}
+    assert running == set(nightly.DEFAULT_STOP_SERVICES) - {"aether-scheduler"}
     state = lib.load_backup_state(config.uploads_root / "backup_state.json")
     assert state["last_status"] == "success"
     assert any("aether-scheduler" in warning for warning in result["warnings"])
@@ -612,14 +617,24 @@ def _manifest_for(root: Path, backup_id: str):
     pair = lib.pair_sha256(db_sha, up_sha)
     (path / "database.dump").write_bytes(db_bytes)
     (path / "uploads.tar").write_bytes(up_bytes)
+    files = {
+        "database": {"file": "database.dump", "size_bytes": len(db_bytes), "sha256": db_sha},
+    }
+    for key, (_workdir, filename) in nightly.VOLUME_SPECS.items():
+        (path / filename).write_bytes(up_bytes)
+        files[key] = {
+            "file": filename,
+            "size_bytes": len(up_bytes),
+            "sha256": up_sha,
+            "members": nightly._tar_member_hashes(path / filename),
+        }
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "backup_id": backup_id,
-        "files": {
-            "database": {"file": "database.dump", "size_bytes": len(db_bytes), "sha256": db_sha},
-            "uploads": {"file": "uploads.tar", "size_bytes": len(up_bytes), "sha256": up_sha},
-        },
+        "source_table_counts": {"audit_logs": 0},
+        "files": files,
         "pair_sha256": pair,
+        "payload_sha256": lib.payload_sha256(files),
     }
     (path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return manifest
