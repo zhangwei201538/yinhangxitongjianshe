@@ -17,6 +17,8 @@
 
 每个子系统后端独立托管自己的 SPA、REST/WS、`/health`、`/metrics` 与登录回调；前端切换系统使用构建期绝对地址。业务子系统强制走 AAM OIDC/PKCE（无本地口令登录页），AAM 作为身份提供方自身不通过自身 SSO 登录。ITSM 宿主是 ITSM 领域唯一权威写入口，并承载阶段 A 共享工作流、领域事件 outbox、通知中心与主数据登记表；`release-audit` 仅保留 ITSM 只读深链/个人回执与自身发布合规域。完整拓扑、OIDC 客户端、退出与排障见 [子系统网关说明](docs/SUBSYSTEMS_GATEWAY.md)。
 
+银行生产治理新增纯 Python API，覆盖数据资产与访问审批、SOC 安全事件、第三方供应商风险和监管报送。接口挂载在 `/api/v1/bank`，复用现有 RBAC、双人复核、审计哈希链和数据库迁移，详见 [银行治理中心 API](docs/BANK_GOVERNANCE_API.md)。
+
 ## 目录结构
 
 ```text
@@ -94,7 +96,7 @@ python deploy/local_subsystems.py --admin-pass '<本地强口令>'
 python deploy/smoke_subsystems.py --local --admin-pass '<同一口令>'
 ```
 
-运行器在系统临时目录创建全新 SQLite（不触碰仓库 `data/`），先启动 AAM `:8181` 并自动登记 5 个本地 OIDC 客户端，再串行初始化并启动 dev/audit/infra/obs/itsm `:8182..:8186`；可选采集由恰好一个受监督 scheduler 执行。Ctrl+C 统一退出并清理，`--keep-data` 可保留排障。若反重力 `frontend/dist/itsm` 未交付，ITSM `/` 会明确返回 503 构建提示，health/API 仍可用并须在交付报告披露 SPA 延后。未传 `--admin-pass` 时仅使用本地演示默认口令 `admin123`，不得用于共享或生产环境。各变量与开关见 `.env.example` 及 [子系统网关说明](docs/SUBSYSTEMS_GATEWAY.md)。
+运行器在系统临时目录创建全新 SQLite（不触碰仓库 `data/`），先启动 AAM `:8181` 并自动登记 5 个本地 OIDC 客户端，再串行初始化并启动 dev/audit/infra/obs/itsm `:8182..:8186`；可选采集由恰好一个受监督 scheduler 执行。Ctrl+C 统一退出并清理，`--keep-data` 可保留排障。若反重力 `frontend/dist/itsm` 未交付，ITSM `/` 会明确返回 503 构建提示，health/API 仍可用并须在交付报告披露 SPA 延后。建议通过 `--admin-pass` 或 `OPS_ADMIN_PASS` 提供管理员口令，省略时运行器会生成只在本次进程中显示的一次性随机口令，不再使用固定弱口令。各变量与开关见 `.env.example` 及 [子系统网关说明](docs/SUBSYSTEMS_GATEWAY.md)。
 
 ### 本地开发与旧单体兼容说明
 
@@ -181,6 +183,8 @@ GitHub Actions CI（`.github/workflows/ci.yml`）定义 **9 个作业**：
 - [子系统网关与 SSO](docs/SUBSYSTEMS_GATEWAY.md)
 - [阶段 A 架构、威胁模型与 RPO/RTO](docs/STAGE_A_ARCHITECTURE.md)
 - [阶段 A 交付与门禁实测报告](docs/STAGE_A_DELIVERY.md)
+- [银行生产准入清单](docs/BANK_PRODUCTION_READINESS.md)
+- [银行治理中心 Python API](docs/BANK_GOVERNANCE_API.md)
 - [前端路由映射](docs/FRONTEND_ROUTE_MAP.md)
 - [AAM 登录接入](docs/AAM_INTEGRATION.md)
 - [安全策略](SECURITY.md)

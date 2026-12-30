@@ -1274,3 +1274,47 @@ def test_authentication_and_operator_rbac_on_reads_and_writes(env):
     # Standard user writes have no DELETE route at all.
     assert env.client.delete(f"{API}/itsm/problems/{created['id']}", headers=env.admin).status_code == 405
     assert env.client.put(f"{API}/itsm/problems/{created['id']}", headers=env.admin, json={}).status_code == 405
+
+
+def test_problem_resolution_stops_sla_until_reopen(env, monkeypatch):
+    clock = datetime(2026, 3, 2, 9)
+    monkeypatch.setattr("backend.itsm_hub.mvp_service.utc_now", lambda: clock)
+
+    def post(path, **data):
+        response = env.client.post(f"{API}/itsm/{path}", headers=env.op, json=data)
+        assert response.is_success, response.text
+        return response.json()["item"]
+
+    problem = _create_problem(env)["id"]
+    calendar = post(
+        "sla/calendars",
+        code="CLK-MON",
+        name="周一工作时间",
+        timezone="UTC",
+        weekly_schedule={"mon": [["09:00", "17:00"]]},
+        holidays=[],
+        enabled=True,
+    )
+    policy = post(
+        "sla/policies", **_sla_policy_payload(calendar["id"], "CLK-TEST", response=60, resolution=120, rules=[])
+    )
+    tracker = post(
+        "sla/trackers",
+        policy_id=policy["id"],
+        subject_type="problem",
+        subject_id=problem,
+        now=clock.isoformat(),
+        started_at=clock.isoformat(),
+    )
+    path = f"sla/trackers/{tracker['id']}"
+    clock += timedelta(minutes=10)
+    for state in ("assessing", "root_cause_known", "change_in_progress", "resolved", "closed"):
+        post(f"problems/{problem}/transition", status=state, root_cause="系统容量不足", resolution_summary="完成扩容")
+    clock += timedelta(hours=3)
+    assert post(path + "/evaluate", now=clock.isoformat())["elapsed_seconds"] == 600
+    assert (
+        env.client.post(f"{API}/itsm/{path}/resume", headers=env.op, json={"now": clock.isoformat()}).status_code == 409
+    )
+    post(f"problems/{problem}/reopen", reason="需要继续观察")
+    clock += timedelta(minutes=5)
+    assert post(path + "/evaluate", now=clock.isoformat())["elapsed_seconds"] == 900

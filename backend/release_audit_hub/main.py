@@ -24,6 +24,7 @@ from backend.api import (
     users,
     variables,
 )
+from backend.bank_governance.router import router as bank_governance_router
 from backend.core.config import settings
 from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
@@ -87,6 +88,7 @@ for router in (
     metrics.router,
     compliance.router,
     pam.router,
+    bank_governance_router,
 ):
     app.include_router(router, prefix=settings.API_PREFIX)
 

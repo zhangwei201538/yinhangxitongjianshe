@@ -194,13 +194,32 @@ def _aam_unavailable_page() -> HTMLResponse:
     return HTMLResponse(content=html, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-def _aam_frontend_redirect(next_path: str, request: Request, *, error: Optional[str] = None) -> RedirectResponse:
+def _aam_frontend_redirect(next_path: str, request: Request, *, error: Optional[str] = None) -> Response:
     """Redirect back to the relying app path; failures carry aam_error for the UI.
 
     Successful logins go straight back to the same-origin ``next`` path (default ``/``).
     No token or authorization code is placed in the redirect URL.
     """
     target = safe_next_path(next_path)
+    if error and _wants_html(request):
+        # The business SPA automatically starts SSO on every anonymous visit.
+        # Stop here until the user explicitly chooses to try again.
+        retry = urlencode({"next": target})
+        page = HTMLResponse(
+            f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>未能完成统一登录</title>
+<link rel="stylesheet" href="{settings.API_PREFIX}/auth/aam/unconfigured.css">
+<main class="card"><p class="eyebrow">统一身份认证 · AAM</p>
+<h1>未能完成统一登录</h1>
+<p>本次登录已中止。请重新登录，若仍无法进入，请联系管理员核对账号和应用授权。</p>
+<div class="actions"><a class="primary" href="{settings.API_PREFIX}/auth/aam/login?{retry}">重新登录</a></div>
+</main></html>""",
+            status_code=401,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+        _clear_aam_state_cookie(page, request)
+        return page
     if error:
         parts = urlsplit(target)
         query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in {"aam_error", "aam"}]

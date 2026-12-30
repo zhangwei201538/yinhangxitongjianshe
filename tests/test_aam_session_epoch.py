@@ -221,8 +221,8 @@ def test_v35_migration_adds_epoch_and_mfa_rotation_columns_and_legacy_null_fails
 
     applied = migrations.run_migrations(eng)
     # A pre-v35 database receives all pending platform migrations: v35/v36
-    # from the original epoch work plus Stage A v37 (AAM/IGA line) and v38/v39.
-    assert applied == [35, 36, 37, 38, 39]
+    # from the original epoch work plus Stage A v37 (AAM/IGA line), v38/v39 and bank governance v40.
+    assert applied == [35, 36, 37, 38, 39, 40]
     assert migrations.run_migrations(eng) == []
 
     with eng.connect() as c:

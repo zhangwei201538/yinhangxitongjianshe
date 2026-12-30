@@ -182,6 +182,8 @@ def test_traefik_routes_each_host_to_its_own_subsystem_without_shared_frontend()
     static = yaml.safe_load((ROOT / "deploy" / "traefik" / "traefik.yml").read_text(encoding="utf-8"))
     assert static["entryPoints"]["web"]["address"] == ":80"
     assert static["providers"]["file"]["filename"] == "/etc/traefik/dynamic.yml"
+    assert static["api"]["dashboard"] is True
+    assert static["api"]["insecure"] is False
     dynamic = _dynamic()["http"]
     routers, services = dynamic["routers"], dynamic["services"]
     assert "frontend" not in services

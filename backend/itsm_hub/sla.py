@@ -333,9 +333,8 @@ def _windows_for_local_date(spec: CalendarSpec, day: date) -> list[tuple[datetim
             end_local = midnight + timedelta(minutes=end_minute)
         else:
             end_local = midnight + timedelta(days=1, minutes=end_minute)
-        # A business interval may cross midnight, but never into a holiday or weekend's
-        # non-business day unless that next day is itself scheduled.  Holidays are whole
-        # local calendar days; trim the portion after the first holiday midnight.
+        # Overnight shifts belong to their start day, even without a new
+        # shift the following day. Holidays cut them off at local midnight.
         cursor_day = start_local.date()
         while cursor_day < end_local.date():
             next_day = cursor_day + timedelta(days=1)

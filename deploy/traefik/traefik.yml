@@ -5,8 +5,11 @@ entryPoints:
 
 api:
   dashboard: true
-  # 仅用于本地编排：docker-compose 只把 8080 发布到宿主机 127.0.0.1。
-  insecure: true
+  # The dashboard is never exposed through the unauthenticated :8080 entrypoint.
+  # Add an authenticated api@internal router in a private overlay when operators
+  # need the dashboard. Keeping insecure mode disabled protects copied compose
+  # files and accidental port publications from becoming an admin bypass.
+  insecure: false
 
 providers:
   file:

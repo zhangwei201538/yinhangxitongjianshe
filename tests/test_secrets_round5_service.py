@@ -199,7 +199,7 @@ def test_migration_v36_creates_tables_unique_constraint_and_is_idempotent():
         conn.execute(text("DROP TABLE secrets_assets"))
     applied = run_migrations(engine)
     assert applied == [v for v, _, _ in MIGRATIONS]
-    assert 36 in applied and applied[-1] == 39
+    assert 36 in applied and applied[-1] == 40
     assert run_migrations(engine) == []
     inspector = inspect(engine)
     assert {"secrets_assets", "secrets_access_events"} <= set(inspector.get_table_names())

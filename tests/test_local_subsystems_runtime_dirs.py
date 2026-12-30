@@ -86,6 +86,28 @@ def test_local_runtime_dirs_are_under_one_run_root_and_outside_repo_data(tmp_pat
     assert ROOT / "data" not in default_recording.parents
 
 
+def test_local_admin_password_is_explicit_or_random_per_run():
+    local = _load_local_runner()
+    supplied, generated = local.resolve_local_admin_password("Supplied!Password2026")
+    assert supplied == "Supplied!Password2026"
+    assert generated is False
+
+    first, first_generated = local.resolve_local_admin_password(environ={})
+    second, second_generated = local.resolve_local_admin_password(environ={})
+    assert first_generated and second_generated
+    assert first != second
+    assert len(first) >= 24 and all(char in first for char in "Aa1!")
+    assert "admin123" not in first.lower()
+
+
+def test_local_admin_password_prefers_environment(monkeypatch):
+    local = _load_local_runner()
+    monkeypatch.setenv("OPS_ADMIN_PASS", "FromEnvironment!2026")
+    password, generated = local.resolve_local_admin_password()
+    assert password == "FromEnvironment!2026"
+    assert generated is False
+
+
 def _abort_before_launch(entry, root, captured, expected_root_prefix):
     assert Path(root) == ROOT
     upload = Path(entry["env"]["OPS_UPLOAD_DIR"])

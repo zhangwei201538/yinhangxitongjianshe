@@ -304,6 +304,9 @@ def test_prod_render_keeps_internal_dual_control_verification_url():
     rendered = module.render_compose_dict(_compose(), "example.invalid")
     for name in ("dev-release-hub", "release-audit", "infra-ops", "obs-collab", "itsm-hub"):
         env = rendered["services"][name]["environment"]
+        assert env["OPS_REQUIRE_CHANGE_TICKET"] == "true", name
+        assert env["OPS_SUPPLY_CHAIN_GATE_ENABLED"] == "true", name
+        assert env["OPS_SUPPLY_CHAIN_GATE_REQUIRED"] == "true", name
         assert env["OPS_AAM_DUAL_CONTROL_VERIFY_URL"].endswith(
             "/api/v1/aam/dual-control/verify"
         ), name
@@ -334,6 +337,9 @@ def test_ha_compose_forwards_runtime_and_internal_dual_control_env():
     }
     for key, value in expected.items():
         assert app_env[key] == value, key
+    assert app_env["OPS_REQUIRE_CHANGE_TICKET"] == "true"
+    assert app_env["OPS_SUPPLY_CHAIN_GATE_ENABLED"] == "true"
+    assert app_env["OPS_SUPPLY_CHAIN_GATE_REQUIRED"] == "true"
     for name in ("aether-api-1", "celery-worker-1", "scheduler-1"):
         env = compose["services"][name]["environment"]
         for key, value in expected.items():

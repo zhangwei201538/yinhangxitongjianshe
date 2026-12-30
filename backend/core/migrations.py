@@ -939,6 +939,26 @@ def _m039_itsm_mvp(conn: Connection) -> None:
     _create_stage_a_tables(conn, _STAGE_A_V39_TABLES)
 
 
+def _m040_bank_governance(conn: Connection) -> None:
+    """Create bank data, SOC, vendor-risk and regulatory-report control tables."""
+    from backend.bank_governance.models import (
+        BankDataAccessRequest,
+        BankDataAsset,
+        BankRegulatoryReport,
+        BankSecurityIncident,
+        BankVendorRisk,
+    )
+
+    for model in (
+        BankDataAsset,
+        BankDataAccessRequest,
+        BankSecurityIncident,
+        BankVendorRisk,
+        BankRegulatoryReport,
+    ):
+        model.__table__.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "baseline", _m001_baseline),
     (2, "metric_retention_index", _m002_metric_retention_index),
@@ -979,6 +999,7 @@ MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (37, "aam_iga_and_machine_identities", _m037_aam_iga_and_machine_identities),
     (38, "stage_a_shared_foundation", _m038_stage_a_shared_foundation),
     (39, "itsm_mvp", _m039_itsm_mvp),
+    (40, "bank_governance", _m040_bank_governance),
 ]
 
 

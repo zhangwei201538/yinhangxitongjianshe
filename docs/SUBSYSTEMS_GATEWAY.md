@@ -16,7 +16,7 @@
 1. 业务子系统（dev / audit / infra / obs / itsm）不再提供本地账号密码登录。前端启动调用 `GET /api/v1/auth/me`（401）→ 整页跳转同源 `/api/v1/auth/aam/login?next=<当前路径+查询>`。
 2. 后端生成一次性 `state`、`nonce` 与 PKCE S256，写入 host-only `HttpOnly; SameSite=Lax` 的 `aether_ops_aam_state` Cookie（HTTPS 下加 `Secure`），302 到 AAM 授权端点（compose：`http://aam.localhost/oauth/authorize`；本地：`http://aam.localhost:8181/oauth/authorize`）。
 3. AAM 无有效 `aam_sso` 会话 Cookie 时返回自包含 HTML 登录页（银行红黑配色）；表单校验现有 `users` 表用户名/密码，成功后建立 AAM SSO 会话与 `aam_sso` Cookie 并 302 回 `<子系统>/api/v1/auth/aam/callback?code&state`。同一 AAM Cookie 再次访问其它子系统 authorize 时直接 302 签发 code（免密）。
-4. 业务子系统回调校验 `state` Cookie 绑定（一次性消费），后端以 `client_secret` + PKCE `code_verifier` 换取 token、调用 userinfo、按 `sub` 绑定/开通本地用户；下发本域刷新 Cookie（`HttpOnly; SameSite=Lax; Path=/`，HTTPS 下 `Secure`）并 302 直接回到安全 `next` 路径（默认 `/`）。失败重定向带 `aam_error=<code>`，不向浏览器返回裸 JSON，也不把 token/code 放入 URL 前端参数。
+4. 业务子系统回调校验 `state` Cookie 绑定（一次性消费），后端以 `client_secret` + PKCE `code_verifier` 换取 token、调用 userinfo、按 `sub` 绑定/开通本地用户；下发本域刷新 Cookie（`HttpOnly; SameSite=Lax; Path=/`，HTTPS 下 `Secure`）并 302 直接回到安全 `next` 路径（默认 `/`）。浏览器回调失败时显示 HTTP 401 重试页，用户主动重试以避免循环跳转。非 HTML 客户端仍接收带 `aam_error=<code>` 的重定向。
 5. 退出登录：业务子系统前端 `POST /api/v1/auth/logout` 清本域会话 Cookie 与 token，然后整页跳转 `http://<AAM>/oauth/logout?post_logout_redirect_uri=<encodeURIComponent(本系统 origin + '/')>`；AAM 清 `aam_sso` 并按白名单回跳。
 6. **AAM 未启用/未配置**：浏览器访问 `/api/v1/auth/aam/login`（`Accept` 含 `text/html`）返回自包含 **HTML 503** 页面“AAM 统一身份未配置”，含重试与返回首页链接；非浏览器请求保留 JSON 404。
 
@@ -104,15 +104,15 @@ python deploy/local_subsystems.py
 运行器自动：
 
 - 在系统临时目录创建全新 SQLite（`dsh-local-subsystems-*`，绝不触碰仓库 `data/`），6 个进程共用同一组随机 `OPS_SECRET_KEY` / `OPS_DATA_KEY`；
-- 设置 `OPS_ENV=development`、`OPS_SEED_DEMO=true`（可用 `--no-seed` 关闭）、`OPS_RUN_COLLECTOR=true`（可用 `--no-collector` 关闭）、`OPS_REMOTE_METRICS_ENABLED=false`、`OPS_REGISTRY_MODE=simulation`，管理员口令取 `--admin-pass` / `OPS_ADMIN_PASS`，缺省为本地演示口令 `admin123` 并在日志提示；
+- 设置 `OPS_ENV=development`、`OPS_SEED_DEMO=true`（可用 `--no-seed` 关闭）、`OPS_RUN_COLLECTOR=true`（可用 `--no-collector` 关闭）、`OPS_REMOTE_METRICS_ENABLED=false`、`OPS_REGISTRY_MODE=simulation`。管理员口令取 `--admin-pass` / `OPS_ADMIN_PASS`，两者都省略时由运行器生成一次性随机口令并在启动日志显示；
 - 先启动 AAM（`:8181`）等待 `/health/ready`，调用 `backend/scripts/sync_aam_clients.py` 登记 5 个本地回调 OIDC 客户端，再启动 dev `:8182`、audit `:8183`、infra `:8184`、obs `:8185`、itsm `:8186` 并等待 6 个 `/health/ready`；
 - 打印 6 个访问地址与登录提示；Ctrl+C 统一终止子进程并清理临时库（`--keep-data` 可保留排障，`--skip-dist-check` 仅后端排障，`--port-base` 可调整起始端口）。
 
 ## 五、端到端冒烟脚本
 
 ```bash
-# 本地六进程（管理员口令默认 admin123，或与运行器 --admin-pass / OPS_ADMIN_PASS 一致）
-python deploy/smoke_subsystems.py --local --admin-pass admin123
+# 本地六进程（使用运行器启动日志中的随机口令，或显式传入同一口令）
+python deploy/smoke_subsystems.py --local --admin-pass '<LOCAL_ADMIN_PASS>'
 
 # Compose / Traefik 网关
 python deploy/smoke_subsystems.py --gateway http://127.0.0.1 --admin-pass '<OPS_ADMIN_PASS>'

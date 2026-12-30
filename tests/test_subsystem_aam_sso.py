@@ -397,3 +397,21 @@ def test_aam_url_validation_allows_internal_service_names_but_not_public_http(mo
     assert meta["authorization_endpoint"] == "https://aam.example.com/oauth/authorize"
     assert meta["token_endpoint"] == "http://aam-portal:8000/oauth/token"
     assert meta["userinfo_endpoint"] == "http://aam-portal:8000/oauth/userinfo"
+
+
+def test_html_callback_failure_stops_sso_loop_and_preserves_retry_target(aam_provider):
+    target = "/apps?app=42&env=test"
+    with TestClient(infra_app, follow_redirects=False) as client:
+        start = client.get("/api/v1/auth/aam/login", params={"next": target})
+        state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+        response = client.get(
+            "/api/v1/auth/aam/callback",
+            params={"state": state, "error": "access_denied", "code": "sensitive-test-code"},
+            headers={"Accept": "text/html"},
+        )
+        assert response.status_code == 401
+        assert "location" not in response.headers
+        assert "no-store" in response.headers["cache-control"]
+        assert "aether_ops_aam_state" not in client.cookies
+        assert "sensitive-test-code" not in response.text and state not in response.text
+        assert "/auth/aam/login?next=%2Fapps%3Fapp%3D42%26env%3Dtest" in response.text

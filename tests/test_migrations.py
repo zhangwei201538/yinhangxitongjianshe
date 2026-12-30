@@ -27,7 +27,7 @@ def test_concurrent_process_initialization_is_serialized(tmp_path):
     ]
     engine = create_engine(f"sqlite:///{database.as_posix()}")
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT MAX(version) FROM schema_migrations")).scalar_one() == 39
+        assert conn.execute(text("SELECT MAX(version) FROM schema_migrations")).scalar_one() == 40
 
 
 def _engine():
@@ -49,8 +49,8 @@ def test_migrations_apply_once_and_are_idempotent():
     _prepare(eng)
     first = run_migrations(eng)
     assert first == [v for v, _, _ in migrations.MIGRATIONS]
-    assert first[-1] == 39
-    assert len(first) == 39
+    assert first[-1] == 40
+    assert len(first) == 40
     assert run_migrations(eng) == []  # nothing pending the second time
     with eng.connect() as c:
         idx = {r[0] for r in c.execute(text("SELECT name FROM sqlite_master WHERE type='index'"))}
@@ -146,7 +146,7 @@ def test_v32_aam_governance_tables_are_created_when_missing():
 
     applied = run_migrations(eng)
     # A database already at v31 now receives the complete pending suffix.
-    assert applied == [32, 33, 34, 35, 36, 37, 38, 39]
+    assert applied == [32, 33, 34, 35, 36, 37, 38, 39, 40]
 
     with eng.connect() as c:
         inspector = migrations.inspect(c)
@@ -268,7 +268,7 @@ def test_v38_v39_create_all_stage_a_tables_empty_and_idempotently():
     eng = _engine()
     _prepare(eng)
     applied = run_migrations(eng)
-    assert 38 in applied and 39 in applied and applied[-1] == 39
+    assert 38 in applied and 39 in applied and 40 in applied and applied[-1] == 40
     expected = set(migrations._STAGE_A_V38_TABLES) | set(migrations._STAGE_A_V39_TABLES)
     assert len(expected) == 27
     with eng.connect() as c:
@@ -291,13 +291,13 @@ def test_stage_a_v38_v39_chain_applies_after_partial_upgrade():
     _prepare(eng)
     with eng.begin() as c:
         migrations._apply_pending(c)
-        c.execute(text("DELETE FROM schema_migrations WHERE version IN (38, 39)"))
+        c.execute(text("DELETE FROM schema_migrations WHERE version IN (38, 39, 40)"))
         for table in migrations._STAGE_A_V39_TABLES:
             c.execute(text(f"DROP TABLE {table}"))
         for table in migrations._STAGE_A_V38_TABLES:
             c.execute(text(f"DROP TABLE {table}"))
     applied = run_migrations(eng)
-    assert applied == [38, 39]
+    assert applied == [38, 39, 40]
     with eng.connect() as c:
         present = set(migrations.inspect(c).get_table_names())
         assert set(migrations._STAGE_A_V38_TABLES) <= present

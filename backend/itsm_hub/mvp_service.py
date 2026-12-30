@@ -457,6 +457,30 @@ def get_problem(db: Session, problem_id: int) -> ItsmProblem:
     return _get_problem(db, problem_id)
 
 
+def _sync_problem_clocks(db: Session, problem_id: int, clock: datetime, *, reopen: bool) -> None:
+    # Manual pauses always have a reason. A null reason marks a lifecycle pause.
+    trackers = db.query(ItsmSlaTracker).filter_by(
+        subject_type="problem", subject_id=problem_id
+    ).with_for_update().all()
+    for tracker in trackers:
+        if not reopen:
+            if tracker.paused_at is None:
+                tracker.paused_at = max(clock, tracker.started_at)
+                tracker.pause_reason = None
+                tracker.last_state = "paused"
+            continue
+        if tracker.paused_at is None or tracker.pause_reason is not None:
+            continue
+        policy, calendar = _tracker_context(db, tracker)
+        spec = sla_core.calendar_spec_from_model(calendar)
+        at = max(clock, tracker.paused_at)
+        tracker.paused_seconds_total += sla_core.business_seconds_between(spec, tracker.paused_at, at)
+        tracker.paused_at = None
+        tracker.last_state = sla_core.evaluate_tracker(
+            tracker, policy, calendar, at, advance_escalation=False
+        ).state
+
+
 def transition_problem(
     db: Session,
     problem_id: int,
@@ -501,6 +525,8 @@ def transition_problem(
         db.rollback()
         raise HTTPException(status_code=409, detail="问题状态已被并发修改，请刷新后重试")
     try:
+        if target in {"resolved", "closed"}:
+            _sync_problem_clocks(db, problem_id, clock, reopen=False)
         _audit_commit(
             db,
             actor=actor,
@@ -560,6 +586,7 @@ def reopen_problem(
         raise HTTPException(status_code=409, detail="问题单已被并发重开，请刷新后重试")
     new_count = int(row.reopen_count or 0) + 1
     try:
+        _sync_problem_clocks(db, problem_id, clock, reopen=True)
         _audit_commit(
             db,
             actor=actor,
@@ -1070,9 +1097,11 @@ def _ensure_subject_exists(db: Session, subject_type: str, subject_id: int) -> N
     }
     if subject_type not in model_by_type:
         raise _invalid("subject_type 只能是 problem / improvement / knowledge")
-    row = db.get(model_by_type[subject_type], subject_id)
+    row = db.get(model_by_type[subject_type], subject_id, with_for_update=True)
     if row is None:
         raise _not_found(detail_by_type[subject_type])
+    if subject_type == "problem" and row.status in {"resolved", "closed"}:
+        raise HTTPException(status_code=409, detail="问题单已解决或关闭，不能启动或恢复 SLA")
 
 
 def _get_tracker(db: Session, tracker_id: int) -> ItsmSlaTracker:
@@ -1303,6 +1332,8 @@ def resume_sla_tracker(
     row = _get_tracker(db, tracker_id)
     if row.paused_at is None:
         raise HTTPException(status_code=409, detail="SLA tracker 当前未暂停")
+    if row.subject_type == "problem":
+        _ensure_subject_exists(db, row.subject_type, row.subject_id)
     paused_at = row.paused_at
     clock = _coerce_now(now)
     if clock < paused_at:

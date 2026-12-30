@@ -252,6 +252,16 @@ def test_smoke_script_full_password_sso_flow_passes_against_contract_mock(monkey
     assert "0 项延后" in output
 
 
+def test_smoke_requires_an_explicit_password(monkeypatch, capsys):
+    smoke = _load_smoke()
+    monkeypatch.delenv("OPS_ADMIN_PASS", raising=False)
+    args = argparse.Namespace(
+        local=True, gateway="", port_base=8181, admin_user="admin", admin_pass="", auto_approve=False
+    )
+    assert smoke.run(args) == 2
+    assert "需要管理员口令" in capsys.readouterr().err
+
+
 def test_smoke_defers_only_missing_itsm_spa_and_still_checks_itsm_backend(monkeypatch, capsys):
     smoke = _load_smoke()
     real_client = httpx.Client

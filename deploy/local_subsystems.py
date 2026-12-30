@@ -36,7 +36,6 @@ if str(ROOT) not in sys.path:
 
 from backend.scripts.sync_aam_clients import sync_clients  # noqa: E402
 
-LOCAL_ADMIN_PASS_DEFAULT = "admin123"
 LOCAL_EMAIL_DOMAINS = "aether-ops.io,bank.internal,bank.local"
 ROLE_MAP = '{"admin":"admin","operator":"operator","viewer":"viewer"}'
 
@@ -131,6 +130,25 @@ def local_origins(port_base: int) -> dict[str, str]:
     return {app["key"]: f"http://{app['host']}:{port_base + app['offset']}" for app in APPS}
 
 
+def resolve_local_admin_password(
+    explicit: str | None = None, *, environ: Mapping[str, str] | None = None
+) -> tuple[str, bool]:
+    """Resolve the local administrator password without shipping a shared credential.
+
+    The runner is intentionally convenient for a developer, so a missing password
+    creates a strong one-time value and prints it once at startup.  A fixed default
+    would be unsafe even though the database is temporary because copied shell
+    history, screenshots, and forwarded ports routinely outlive a local run.
+    """
+    source = dict(environ if environ is not None else os.environ)
+    supplied = (explicit or source.get("OPS_ADMIN_PASS") or "").strip()
+    if supplied:
+        return supplied, False
+    # Add explicit character classes so the generated value also passes the
+    # production password policy when it is reused for a local smoke run.
+    return f"{secrets.token_urlsafe(24)}Aa1!", True
+
+
 def local_client_specs(port_base: int, client_secrets: Mapping[str, str]) -> list[dict[str, Any]]:
     origins = local_origins(port_base)
     specs: list[dict[str, Any]] = []
@@ -159,7 +177,7 @@ def build_launch_plan(
     *,
     port_base: int = 8181,
     admin_user: str = "admin",
-    admin_pass: str = LOCAL_ADMIN_PASS_DEFAULT,
+    admin_pass: str | None = None,
     seed_demo: bool = True,
     run_collector: bool = True,
     database_url: str | None = None,
@@ -172,6 +190,7 @@ def build_launch_plan(
 ) -> list[dict[str, Any]]:
     """Build the six process definitions (pure; used by main and offline tests)."""
     root = Path(base_dir or ROOT)
+    resolved_admin_pass, _ = resolve_local_admin_password(admin_pass, environ=parent_env)
     origins = local_origins(port_base)
     secrets_map = dict(
         client_secrets or {app["client_id"]: secrets.token_urlsafe(24) for app in APPS if app["client_id"]}
@@ -203,7 +222,7 @@ def build_launch_plan(
                 "OPS_SECRET_KEY": shared_secret,
                 "OPS_DATA_KEY": shared_data_key,
                 "OPS_ADMIN_USER": admin_user,
-                "OPS_ADMIN_PASS": admin_pass,
+                "OPS_ADMIN_PASS": resolved_admin_pass,
                 "OPS_SEED_DEMO": "true" if seed_demo else "false",
                 "OPS_RUN_COLLECTOR": "false",
                 "OPS_REMOTE_METRICS_ENABLED": "false",
@@ -413,8 +432,7 @@ def run(args: argparse.Namespace) -> int:
     prepare_runtime_dirs(temp_dir)
     db_path = temp_dir / "ops_center.db"
     database_url = f"sqlite:///{db_path.as_posix()}"
-    admin_pass = args.admin_pass or os.getenv("OPS_ADMIN_PASS") or LOCAL_ADMIN_PASS_DEFAULT
-    using_demo_password = admin_pass == LOCAL_ADMIN_PASS_DEFAULT
+    admin_pass, generated_password = resolve_local_admin_password(args.admin_pass)
     client_secrets = {app["client_id"]: secrets.token_urlsafe(24) for app in APPS if app["client_id"]}
     plan = build_launch_plan(
         port_base=port_base,
@@ -471,8 +489,11 @@ def run(args: argparse.Namespace) -> int:
     print(f"临时数据库：{db_path}（不触碰仓库 data/）")
     if not args.no_seed:
         print("演示数据：OPS_SEED_DEMO=true（仅本地演示，非生产）")
-    if using_demo_password:
-        print(f"管理员登录：admin / {admin_pass}（本地演示口令；可用 --admin-pass 或 OPS_ADMIN_PASS 覆盖）")
+    if generated_password:
+        print(
+            f"管理员登录：admin / {admin_pass}（本次运行随机生成，退出后失效；"
+            "可用 --admin-pass 或 OPS_ADMIN_PASS 固定）"
+        )
     else:
         print("管理员登录：admin / ********（来自 --admin-pass / OPS_ADMIN_PASS）")
     print("=" * 72)
@@ -534,7 +555,7 @@ def run(args: argparse.Namespace) -> int:
             time.sleep(0.5)
             dead = [
                 (entry["key"], proc.returncode)
-                for entry, proc in zip(running_entries, procs)
+                for entry, proc in zip(running_entries, procs, strict=True)
                 if proc.poll() is not None
             ]
             if dead:
@@ -559,7 +580,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="AETHER 六子系统本地运行器（无 Docker）")
     parser.add_argument("--port-base", type=int, default=8181, help="AAM 端口，其余依次 +1..+5（默认 8181）")
     parser.add_argument(
-        "--admin-pass", default="", help="管理员 admin 的本地口令（默认读取 OPS_ADMIN_PASS，否则演示口令 admin123）"
+        "--admin-pass", default="", help="管理员 admin 的本地口令（可选；未提供时生成一次性随机口令）"
     )
     parser.add_argument("--no-seed", action="store_true", help="关闭演示数据种子（OPS_SEED_DEMO=false）")
     parser.add_argument("--no-collector", action="store_true", help="关闭采集循环（OPS_RUN_COLLECTOR=false）")

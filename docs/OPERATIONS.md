@@ -400,7 +400,7 @@ UDP 方式（有丢包风险，适合低价值日志）：
 
 - **冻结窗口**：管理员通过 `POST /api/v1/infra/change-windows` 创建（`name/reason/scope=all|batch|infra/starts_at/ends_at`），`GET /api/v1/infra/change-windows?active_only=true` 查询，`POST /api/v1/infra/change-windows/{id}/disable` 解除。只要存在生效且作用域匹配的窗口，`batch.execute` 与 infra_ops 关键写（主机、中间件参数、网络/网关策略、灾备演练创建/执行/回切）无有效 CR 时返回 `409`，错误码 `CHANGE_FREEZE_ACTIVE`，写 `CHANGE_FREEZE_BLOCKED` 失败审计。
 - **CR 变更单豁免**：管理员经 `POST /api/v1/infra/change-tickets` 登记经审批的 `ticket_no/title/scope/valid_from/valid_until`；`POST /api/v1/infra/change-tickets/{id}/revoke` 撤销。校验状态必须 `approved`、未过期且 scope 匹配。批量请求体传 `change_ticket`；infra_ops 写请求可在 JSON 中传 `change_ticket` 或使用 `X-Change-Ticket` 请求头（删除/执行/回切可用同名查询参数）。每次放行写 `CHANGE_CONTROL_ALLOWED`，无效/未知/撤销/过期写 `CHANGE_TICKET_REJECTED`。
-- **强制开关**：`OPS_REQUIRE_CHANGE_TICKET=true` 时，即使没有封网窗口，批量执行和 infra_ops 关键写也必须提供有效 CR；无 CR 返回 `409` / `CHANGE_TICKET_REQUIRED` 并写 `CHANGE_TICKET_REQUIRED` 审计。默认 `false` 保持兼容，生产建议按变更窗口逐步强制。
+- **强制开关**：`OPS_REQUIRE_CHANGE_TICKET=true` 时，即使没有封网窗口，批量执行和 infra_ops 关键写也必须提供有效 CR；无 CR 返回 `409` / `CHANGE_TICKET_REQUIRED` 并写 `CHANGE_TICKET_REQUIRED` 审计。开发和测试可保持 `false`，生产渲染产物与 HA 模板固定为 `true`。
 - **堡垒机命令拦截**：Web SSH 交互终端在输入到达本地 PTY/Paramiko/模拟 shell 前，以 `TerminalInputGuard` 还原命令行并匹配高风险规则（`rm -rf`/`mkfs`/`dd` 写块设备/关机重启/防火墙清空/下载即执行等）；命中后把回车替换为 Ctrl-C 使该行不执行，并写 `SSH_COMMAND_BLOCKED` 审计，记录规则编号（如 `SSH-BLOCK-01`）与会话 `session_id`，绝不记录密码、令牌或原始命令文本。RBAC 与会话吊销仍是主控制，正则拦截不是沙箱。
 
 ## 15. 备份恢复校验、SIEM 外送与 SBOM 门禁预留（D-19）

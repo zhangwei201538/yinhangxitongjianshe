@@ -1,10 +1,10 @@
-# 五子系统 Playwright E2E 冒烟套件（A-12 / A-23）
+# 六子系统 Playwright E2E 冒烟套件（A-12 / A-23）
 
-本套件独立于离线构建流程，可在 CI 或本地启动 5 个独立子系统（`deploy/local_subsystems.py`，默认端口 `8181–8185`）后执行。
+运行完整套件需要六个子系统（默认端口 8181–8186）和调度器。保留运行器默认配置，避免使用 `--no-collector`。该参数也会停用工作流超时扫描和知识发布事件处理，导致会签和超时用例失败。
 
 ## 覆盖场景
 
-1. 未登录访问任意业务子系统（DevRelease / ReleaseAudit / InfraOps / ObsCollab）跳转至 AAM 登录页
+1. 未登录访问任意业务子系统（DevRelease / ReleaseAudit / InfraOps / ObsCollab / ITSM）跳转至 AAM 登录页
 2. AAM 登录一次后跨子系统免密 SSO 切换
 3. 单点登出（`/oauth/logout`）后各子系统会话失效
 4. `viewer` 只读角色访问写接口被拒绝（`401/403`）
@@ -17,17 +17,17 @@
 ## 运行方式
 
 ```powershell
-# 1) 启动本地临时五进程栈（临时 SQLite 库，不影响生产或 data/ops_center.db）
-python deploy/local_subsystems.py --port-base 8181
-
-# 2) 安装依赖与 Playwright Chromium（内网环境请使用私有镜像或离线包）
+# 1) 在仓库根目录构建六个应用并启动临时环境
 cd frontend
 npm.cmd ci
 npx.cmd playwright install chromium
+npm.cmd run build
+cd ..
+python deploy/local_subsystems.py --port-base 8181
 
-# 3) 运行 E2E（本地默认管理员口令示例为 admin123，viewer 口令未配置时相关用例自动 skip）
-$env:E2E_ADMIN_PASS = "admin123"
-# $env:E2E_VIEWER_PASS = "<viewer-password>"
+# 2) 在另一个终端从仓库根目录执行，使用运行器显示的本次口令
+cd frontend
+$env:E2E_ADMIN_PASS = "<LOCAL_ADMIN_PASS>"
 npm.cmd run test:e2e
 ```
 
@@ -38,5 +38,7 @@ npm.cmd run test:e2e
 - `RELEASE_AUDIT_URL`（默认 `http://audit.localhost:8183`）
 - `INFRA_OPS_URL`（默认 `http://infra.localhost:8184`）
 - `OBS_COLLAB_URL`（默认 `http://obs.localhost:8185`）
-- `E2E_ADMIN_USER`（默认 `admin`）/ `E2E_ADMIN_PASS`（本地默认栈常用 `admin123`；未设置时需登录用例跳过）
-- `E2E_VIEWER_USER`（默认 `viewer`）/ `E2E_VIEWER_PASS`（未设置时 viewer RBAC 用例跳过）
+- `ITSM_URL`（默认 `http://itsm.localhost:8186`）
+- `E2E_ADMIN_USER`（默认 `admin`）和 `E2E_ADMIN_PASS`（设置为本次运行的管理员口令）
+
+全局初始化会创建测试账号。请使用临时数据库。

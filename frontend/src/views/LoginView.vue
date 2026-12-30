@@ -88,14 +88,6 @@ async function onForcedPasswordSaved(): Promise<void> {
   mfaRequired.value = false
   await auth.logout()
 }
-
-function fillDemoAccount(username: string, password: string): void {
-  form.username = username
-  form.password = password
-  form.otp = ''
-  mfaRequired.value = false
-  loginError.value = ''
-}
 </script>
 
 <template>
@@ -219,14 +211,9 @@ function fillDemoAccount(username: string, password: string): void {
         </p>
       </div>
 
-      <div v-if="auth.demoMode && auth.localLoginEnabled" class="mt-6 border-t border-line pt-4">
-        <div class="mb-2 text-xs text-ink-subtle">本地演示默认口令</div>
-        <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn btn-secondary btn-sm" @click="fillDemoAccount('admin', 'admin123')">
-            admin（本地演示默认口令）
-          </button>
-        </div>
-      </div>
+      <p v-if="auth.demoMode && auth.localLoginEnabled" class="info-callout mt-6 text-xs leading-5 text-ink-muted">
+        当前为本地演示模式。管理员口令由启动器按次生成并显示在启动日志中，请勿在页面或脚本中使用固定口令。
+      </p>
     </section>
 
     <p class="text-xs text-ink-subtle">登录与操作将写入统一安全审计</p>

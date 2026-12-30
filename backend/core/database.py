@@ -98,6 +98,7 @@ def get_db():
 
 def init_db():
     import backend.aam_portal.models  # noqa: F401
+    import backend.bank_governance.models  # noqa: F401
     import backend.domain_events.models  # noqa: F401
     import backend.dr_bcm.models  # noqa: F401
     import backend.itsm_hub.models  # noqa: F401

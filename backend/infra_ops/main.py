@@ -12,6 +12,7 @@ from fastapi import FastAPI
 
 from backend.aam_portal.router import aam_shared_router
 from backend.api import apps, auth, batch, cmdb, collaborations, metrics, pam, release_audit, ssh, system
+from backend.bank_governance.router import router as bank_governance_router
 from backend.core.config import settings
 from backend.core.correlation import install_correlation_middleware
 from backend.core.crypto import encrypt_legacy_credentials
@@ -84,6 +85,7 @@ def create_infra_app(frontend_dist: Optional[Path] = None) -> FastAPI:
     instance.include_router(dr_bcm_router, prefix=settings.API_PREFIX)
     instance.include_router(service_portal_router, prefix=settings.API_PREFIX)
     instance.include_router(finops_router, prefix=settings.API_PREFIX)
+    instance.include_router(bank_governance_router, prefix=settings.API_PREFIX)
     # 跨子系统共享的 AAM 端点（SSH 双人复核 challenge/approve/verify、审计链核验）。
     instance.include_router(aam_shared_router)
     # 旧基础设施页面（CMDB / 批量运维 / Web SSH / 环境资产纳管）所需路由。

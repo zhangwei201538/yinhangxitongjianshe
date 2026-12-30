@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from backend.aam_portal.main import app as aam_app
 from backend.aam_portal.models import AamAuditLog, AamSession
 from backend.aam_portal.service import compute_s256_challenge
+from backend.core.config import settings
 from backend.core.database import SessionLocal
 
 CALLBACK = "http://localhost:8000/api/v1/auth/aam/callback"
@@ -204,3 +205,22 @@ def test_admin_revokes_session_by_public_id_and_raw_cookie_never_in_url_or_audit
                     assert raw_sid not in (entry.detail or ""), f"raw session_id leaked in audit #{entry.id}"
         finally:
             db.close()
+
+
+def test_test_token_issue_is_disabled_in_production(monkeypatch):
+    previous_environment = settings.ENVIRONMENT
+    previous_admin_pass = settings.DEFAULT_ADMIN_PASS
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_PASS", "ProductionOnly!A57Strong")
+    try:
+        with TestClient(aam_app, follow_redirects=False) as client:
+            admin_headers, _ = _login_console(client, "admin", "ProductionOnly!A57Strong")
+            response = client.post(
+                "/api/v1/aam/tokens/test-issue",
+                headers=admin_headers,
+                json={"client_id": "bank-dev-release-hub", "username": "admin", "role": "admin"},
+            )
+            assert response.status_code == 404, response.text
+    finally:
+        settings.ENVIRONMENT = previous_environment
+        settings.DEFAULT_ADMIN_PASS = previous_admin_pass

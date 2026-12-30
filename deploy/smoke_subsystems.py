@@ -2,7 +2,7 @@
 """6 套独立子系统 + AAM 单点登录端到端冒烟测试（Docker 网关 或 本地六进程）。
 
 用法：
-  python deploy/smoke_subsystems.py --local --admin-pass admin123
+  python deploy/smoke_subsystems.py --local --admin-pass '<LOCAL_ADMIN_PASS>'
   python deploy/smoke_subsystems.py --gateway http://127.0.0.1 --admin-pass '<OPS_ADMIN_PASS>'
   python deploy/smoke_subsystems.py --local --auto-approve   # 仅当 AAM 显式开启 OPS_AAM_DEV_AUTO_APPROVE=true
 
@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import argparse
-import json
+import os
 import re
 import sys
 from http.cookies import SimpleCookie
@@ -383,7 +383,14 @@ def run(args: argparse.Namespace) -> int:
     checker = Checker()
     client = SubsystemClient(args.gateway, args.local, args.port_base)
     admin_user = args.admin_user
-    admin_pass = args.admin_pass or __import__("os").getenv("OPS_ADMIN_PASS") or "admin123"
+    admin_pass = (args.admin_pass or os.getenv("OPS_ADMIN_PASS") or "").strip()
+    if not admin_pass:
+        print(
+            "冒烟测试需要管理员口令，请通过 --admin-pass 或 OPS_ADMIN_PASS 提供，"
+            "拒绝使用固定默认口令。",
+            file=sys.stderr,
+        )
+        return 2
     try:
         check_health_and_pages(client, checker)
         check_auth_config_and_unauthenticated(client, checker)
@@ -461,7 +468,7 @@ def main() -> int:
     group.add_argument("--gateway", default="", help="Compose/Traefik 网关地址（如 http://127.0.0.1）")
     parser.add_argument("--port-base", type=int, default=8181, help="--local 模式下 AAM 端口（其余 +1..+5）")
     parser.add_argument("--admin-user", default="admin", help="AAM 登录用户名（默认 admin）")
-    parser.add_argument("--admin-pass", default="", help="AAM 登录密码（默认读取 OPS_ADMIN_PASS，否则本地演示口令 admin123）")
+    parser.add_argument("--admin-pass", default="", help="AAM 登录密码（可选参数；未提供时必须设置 OPS_ADMIN_PASS）")
     parser.add_argument("--auto-approve", action="store_true", help="使用 AAM 显式开启的 OPS_AAM_DEV_AUTO_APPROVE 测试钩子（跳过密码表单）")
     return run(parser.parse_args())
 

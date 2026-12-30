@@ -21,6 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from backend.api import alerts, apps, audit, auth, batch, cmdb, collaborations, compliance, dashboard, directory, metrics, observability, paas, packages, pam, permissions, pipelines, registries, release_audit, ssh, system, users, variables, wiki
 from backend.aam_portal.router import aam_api_router, oidc_router
+from backend.bank_governance.router import router as bank_governance_router
 from backend.dr_bcm.router import router as dr_bcm_router
 from backend.finops.router import router as finops_router
 from backend.infra_ops.router import router as infra_ops_router
@@ -341,6 +342,7 @@ app.include_router(obs_handover_router, prefix=settings.API_PREFIX)
 app.include_router(aiops_router, prefix=settings.API_PREFIX)
 app.include_router(finops_router, prefix=settings.API_PREFIX)
 app.include_router(secrets_router, prefix=settings.API_PREFIX)
+app.include_router(bank_governance_router, prefix=settings.API_PREFIX)
 
 # Register WebSocket Routers
 app.include_router(ssh.router)

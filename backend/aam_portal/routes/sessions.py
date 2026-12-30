@@ -25,6 +25,7 @@ from backend.aam_portal.service import (
     record_aam_audit,
     sign_rs256_jwt,
 )
+from backend.core.config import settings
 from backend.core.database import get_db
 from backend.core.security import get_current_user, hash_password, require_role
 from backend.core.time_utils import utc_iso_z, utc_now
@@ -354,6 +355,11 @@ def issue_test_token(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
+    # This endpoint exists for local console regression tests only.  It creates a
+    # signed token without an interactive OIDC authorization or MFA challenge, so
+    # exposing it in a production AAM instance would create an avoidable bypass.
+    if settings.is_production():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="测试令牌接口未在生产环境启用")
     ensure_seeded(db)
     session_id = f"test-sess-{secrets.token_hex(6)}"
     subject = f"aam-{hashlib.sha256(body.username.encode('utf-8')).hexdigest()[:12]}"

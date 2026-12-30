@@ -123,6 +123,13 @@ def render_compose_dict(compose_doc: dict, domain: str, *, include_monolith: boo
             service["command"][index] = "${OPS_FORWARDED_ALLOW_IPS:-" + FWD + "}"
         env["OPS_ENV"] = "production"
         env["OPS_SEED_DEMO"] = "false"
+        # A bank production bundle must not inherit the development-compatible
+        # defaults from the source compose file.  Keep these controls literal in
+        # the rendered artifact so an accidental .env override cannot disable
+        # change-ticket or supply-chain admission checks.
+        env["OPS_REQUIRE_CHANGE_TICKET"] = "true"
+        env["OPS_SUPPLY_CHAIN_GATE_ENABLED"] = "true"
+        env["OPS_SUPPLY_CHAIN_GATE_REQUIRED"] = "true"
         env["OPS_AAM_ISSUER"] = origins["aam"]
         env["OPS_CORS_ORIGINS"] = origin_list
         env["OPS_FORWARDED_ALLOW_IPS"] = FWD
